@@ -53,6 +53,10 @@ sudo KARMA_NAT=0 bash karma/et_karma_attack.sh          # 인터넷 공유(NAT) 
 | `KARMA_UPLINK` | config `internet_interface` > 자동 | NAT 업링크 NIC |
 | `KARMA_AP_IP` | `10.0.0.1` | at0 게이트웨이 IP |
 
+## Wi-Fi 탐색 요청과 응답 비교
+
+**KARMA → 학습**의 비교 표에서 각 Probe Request의 요청 SSID와 짝지은 Probe Response의 BSSID를 확인한다. 정상 예시에는 응답이 관측되지 않은 요청도 있다. 의심 예시에서는 서로 다른 세 이름에 같은 BSSID가 응답한다. 이 패턴은 탐색 단계의 단서이며, 재연결 여부는 기기 화면과 연결 프레임에서 확인한다.
+
 ## 피해 기기 재연결 관찰 기록
 
 1. **KARMA → 실습**에서 한 기기의 실습 전 Wi-Fi 이름을 적는다.

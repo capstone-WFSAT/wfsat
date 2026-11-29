@@ -165,6 +165,8 @@ sudo BF_BASE="Cafe_" BF_COUNT=50 BF_PPS=1000 BF_CHANNEL=6 bash beacon_flood/et_b
 
 ### KARMA 공격 — `karma/et_karma_attack.sh`
 
+**KARMA → 학습 → Wi-Fi 탐색 요청과 응답 비교**에서 Probe Request와 Probe Response의 예시 프레임 번호를 짝지어 본다. 정상 예시와 의심 예시에서 요청 SSID별 응답 BSSID가 어떻게 달라지는지 확인할 수 있다. [탐색 예시 읽는 방법](karma/README.md#wi-fi-탐색-요청과-응답-비교)
+
 **KARMA → 실습 → 피해 기기 재연결 관찰 기록**에서 한 기기의 실습 전 Wi-Fi와 실습 중 연결 결과를 기록한다. 수동 선택 없이 다시 연결됐는지, 연결된 SSID가 달라졌는지, 센서 PCAP에서 어떤 프레임이 관측됐는지를 함께 검토한다. 기록은 해당 브라우저에 한 건 저장된다. [관찰 기록 작성 방법](karma/README.md#피해-기기-재연결-관찰-기록)
 
 클라이언트가 자동 연결을 위해 과거 접속 네트워크(PNL)를 directed probe 로 계속 묻는 점을 악용한다. `airbase-ng -P` 로 **어떤 SSID 를 물어봐도 "여기 있다"고 응답**하는 가짜 AP(`at0`)를 띄워 자동 연결 기기를 끌어들이고, dnsmasq(DHCP)+선택적 NAT 로 실제 연결까지 재현한다.

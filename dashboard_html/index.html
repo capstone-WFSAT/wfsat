@@ -290,6 +290,33 @@
         <p>평소보다 Beacon 수가 얼마나 늘었는지와 증가분이 비슷한 이름에 집중됐는지를 함께 확인하세요.</p>
       </article>
 
+      <article id="karmaLearningPanel" class="panel association-panel" aria-labelledby="karmaLearningHeading" hidden>
+        <h3 id="karmaLearningHeading">KARMA · Wi‑Fi 탐색 요청과 응답 비교</h3>
+        <p>데이터 출처 · 학습용 예시. 각 행에서 기기가 찾은 Wi‑Fi 이름과 응답한 AP의 식별자(BSSID)를 확인하세요.</p>
+        <div class="table-scroll" tabindex="0" aria-label="정상·의심 Wi‑Fi 탐색 요청과 응답">
+          <table class="live-detect-table">
+            <thead>
+              <tr>
+                <th scope="col">예시</th>
+                <th scope="col">Probe Request 번호</th>
+                <th scope="col">요청 SSID</th>
+                <th scope="col">Probe Response 번호</th>
+                <th scope="col">응답 BSSID</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>정상</td><td>104</td><th scope="row"><code>Cafe_Free_WiFi</code></th><td>107</td><td><code>02:00:00:00:00:11</code></td></tr>
+              <tr><td>정상</td><td>112</td><th scope="row"><code>Library_Guest</code></th><td>115</td><td><code>02:00:00:00:00:22</code></td></tr>
+              <tr><td>정상</td><td>119</td><th scope="row"><code>Station_Guest</code></th><td colspan="2">응답 관측 안 됨</td></tr>
+              <tr><td>의심</td><td>208</td><th scope="row"><code>Cafe_Free_WiFi</code></th><td>210</td><td><code>02:00:00:00:00:33</code></td></tr>
+              <tr><td>의심</td><td>216</td><th scope="row"><code>Library_Guest</code></th><td>220</td><td><code>02:00:00:00:00:33</code></td></tr>
+              <tr><td>의심</td><td>225</td><th scope="row"><code>Station_Guest</code></th><td>227</td><td><code>02:00:00:00:00:33</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>정상 예시에서는 두 BSSID가 각자의 Wi‑Fi 이름에 응답합니다. 의심 예시에서는 같은 BSSID가 서로 다른 세 이름에 응답합니다. 실제 재연결 여부는 기기 화면과 연결 프레임에서 별도로 확인하세요.</p>
+      </article>
+
       <section id="checkpointSection" class="panel checkpoint-panel" aria-labelledby="checkpointHeading">
         <div class="checkpoint-heading">
           <div>
