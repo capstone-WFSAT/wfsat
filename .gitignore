@@ -12,5 +12,6 @@ desktop.ini
 __pycache__/
 *.pyc
 
-# 로컬 작업 진행 현황
+# 로컬 작업 지침과 진행 현황
+/AGENTS.md
 /진행 현황.md
