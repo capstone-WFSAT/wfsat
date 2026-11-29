@@ -830,6 +830,8 @@
     renderAssociationExample(scenario);
     const observationPanel = $("victimObservationPanel");
     if (observationPanel) observationPanel.hidden = scenario.id !== "evil-twin";
+    const beaconObservationPanel = $("beaconObservationPanel");
+    if (beaconObservationPanel) beaconObservationPanel.hidden = scenario.id !== "beacon-flood";
     updatePlaybackUi();
   }
 
@@ -969,26 +971,14 @@
 
   render({ recordCompletion: false });
 
-  (function initVictimObservation() {
-    const form = $("victimObservationForm");
+  function initObservationForm(id, storageKey, getHint) {
+    const form = $(`${id}Form`);
     if (!form) return;
-    const storageKey = "wfsat.evilTwinObservation";
-    const hint = $("victimObservationHint");
-    const status = $("victimObservationStatus");
+    const hint = $(`${id}Hint`);
+    const status = $(`${id}Status`);
 
     function updateHint() {
-      const data = new FormData(form);
-      const baseline = data.get("baselineSsid");
-      const observed = data.get("observedSsid");
-      let message = "같은 Wi‑Fi 이름을 사용하는지와 보안 유형이 바뀌었는지 비교해 보세요.";
-      if (baseline && baseline === observed && data.get("baselineSecurity") === "protected" && data.get("observedSecurity") === "open") {
-        message = "같은 Wi‑Fi 이름에서 보안 유형이 달라졌습니다. 관찰한 보안 유형과 시각을 의심 근거로 기록하세요.";
-      } else if (data.has("warning")) {
-        message = "보안 경고의 문구를 근거에 적고 평소 Wi‑Fi 설정과 비교하세요.";
-      } else if (data.has("disconnected")) {
-        message = "연결 끊김은 정상 환경에서도 발생할 수 있습니다. 재연결 후 Wi‑Fi 이름과 보안 유형도 확인하세요.";
-      }
-      hint.textContent = message;
+      hint.textContent = getHint(new FormData(form));
     }
 
     try {
@@ -1016,7 +1006,27 @@
         status.textContent = "브라우저에 기록을 저장할 수 없습니다.";
       }
     });
-  })();
+  }
+
+  initObservationForm("victimObservation", "wfsat.evilTwinObservation", (data) => {
+    const baseline = data.get("baselineSsid");
+    if (baseline && baseline === data.get("observedSsid") && data.get("baselineSecurity") === "protected" && data.get("observedSecurity") === "open") {
+      return "같은 Wi‑Fi 이름에서 보안 유형이 달라졌습니다. 관찰한 보안 유형과 시각을 의심 근거로 기록하세요.";
+    }
+    if (data.has("warning")) return "보안 경고의 문구를 근거에 적고 평소 Wi‑Fi 설정과 비교하세요.";
+    if (data.has("disconnected")) return "연결 끊김은 정상 환경에서도 발생할 수 있습니다. 재연결 후 Wi‑Fi 이름과 보안 유형도 확인하세요.";
+    return "같은 Wi‑Fi 이름을 사용하는지와 보안 유형이 바뀌었는지 비교해 보세요.";
+  });
+
+  initObservationForm("beaconObservation", "wfsat.beaconFloodObservation", (data) => {
+    if (data.has("newNetworks") && data.has("similarNames")) {
+      return "비슷한 이름이 여러 개 갑자기 보였다면 공통 이름이나 숫자 패턴을 의심 근거로 기록하세요.";
+    }
+    if (data.has("newNetworks") || data.has("similarNames") || data.has("hardToFind")) {
+      return "Wi‑Fi 목록의 변화만으로 원인을 특정하기 어렵습니다. 평소 목록과 비교해 관찰한 내용을 기록하세요.";
+    }
+    return "실습 전과 실습 중의 Wi‑Fi 목록을 비교하고 직접 확인한 항목을 표시하세요.";
+  });
 
   /* =====================================================================
    * 실습(라이브) 모드 — bridge.py 의 /api/state 를 폴링해 실제 수집 데이터를 표시.

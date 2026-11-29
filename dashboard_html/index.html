@@ -366,6 +366,37 @@
             <p id="victimObservationStatus" role="status"></p>
           </form>
         </section>
+        <section id="beaconObservationPanel" class="panel victim-observation" aria-labelledby="beaconObservationHeading" hidden>
+          <h3 id="beaconObservationHeading">Beacon Flood · 피해 기기 관찰 기록</h3>
+          <p>피해 기기의 Wi‑Fi 목록에서 직접 확인한 내용을 기록하세요. 기록은 이 브라우저에 저장됩니다.</p>
+          <form id="beaconObservationForm" autocomplete="off">
+            <fieldset>
+              <legend>실습 전 기준</legend>
+              <label>평소 사용하는 Wi‑Fi 이름<input name="baselineSsid" maxlength="64"></label>
+              <label>평소 주변 Wi‑Fi 목록<textarea name="baselineList" rows="3" maxlength="500"></textarea></label>
+            </fieldset>
+            <fieldset>
+              <legend>실습 중 Wi‑Fi 목록의 변화</legend>
+              <label>관찰 시각 (기기 현지 시간)<input name="observedAt" type="datetime-local"></label>
+              <label class="observation-check"><input name="newNetworks" type="checkbox"> 낯선 Wi‑Fi 이름이 갑자기 늘어남</label>
+              <label class="observation-check"><input name="similarNames" type="checkbox"> 비슷한 이름이 여러 개 보임</label>
+              <label class="observation-check"><input name="hardToFind" type="checkbox"> 평소 사용하는 Wi‑Fi를 찾기 어려웠음</label>
+              <label>실습 중 보인 이름 또는 목록 변화<textarea name="observedList" rows="3" maxlength="500"></textarea></label>
+            </fieldset>
+            <fieldset>
+              <legend>내 판단</legend>
+              <label>판단
+                <select name="judgment">
+                  <option value="">선택</option><option value="review">의심</option><option value="undetermined">판단 보류</option>
+                </select>
+              </label>
+              <label>직접 확인한 판단 근거<textarea name="notes" rows="3" maxlength="500"></textarea></label>
+            </fieldset>
+            <button type="submit">기록 저장</button>
+            <p id="beaconObservationHint"></p>
+            <p id="beaconObservationStatus" role="status"></p>
+          </form>
+        </section>
         <section class="panel live-status-panel" aria-labelledby="liveStatusHeading">
           <div class="panel-heading compact">
             <div>
@@ -418,6 +449,7 @@
           </article>
           <article class="panel beacon-panel" aria-labelledby="beaconHeading">
             <h3 id="beaconHeading">Beacon Flood 패킷 분석</h3>
+            <p>데이터 출처 · 센서 PCAP. 초당 Beacon 수는 캡처된 프레임 수입니다.</p>
             <p id="beaconEmpty" class="live-empty">시간대별 결과가 없습니다. 저장된 PCAP을 다시 분석하면 Beacon이 포함된 구간을 볼 수 있습니다.</p>
             <div id="beaconTimeline" hidden>
               <p>막대의 높이는 1초 동안 캡처된 Beacon 수입니다. 구간을 선택하면 프레임을 확인할 수 있습니다.</p>
