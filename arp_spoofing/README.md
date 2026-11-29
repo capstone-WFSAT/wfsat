@@ -46,6 +46,10 @@ ARP 테이블을 복구하고, `ip_forward` 도 원래 값으로 되돌린다.
 sudo tcpdump -i <ARP_IFACE> host <ARP_TARGET>
 ```
 
+## 게이트웨이 IP–MAC 매핑 비교
+
+**ARP 스푸핑 → 학습**에서 시간과 ARP Reply 번호를 따라 게이트웨이 IP에 보고된 MAC을 확인한다. 정상 구간에서는 기준 MAC이 유지되고, 의심 구간에서는 같은 IP에 두 MAC이 번갈아 관측된다. 표의 값은 각 프레임에서 보고된 주소다. 기기가 실제로 사용한 MAC은 기기의 ARP 테이블이나 연결 자료에서 별도로 확인한다.
+
 ## 대시보드 연동
 
 `et_logger.sh` 로 `attack_start` · `client_connected`(피해자) · `attack_stop` 을

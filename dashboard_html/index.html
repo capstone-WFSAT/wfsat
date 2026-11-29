@@ -317,6 +317,32 @@
         <p>정상 예시에서는 두 BSSID가 각자의 Wi‑Fi 이름에 응답합니다. 의심 예시에서는 같은 BSSID가 서로 다른 세 이름에 응답합니다. 실제 재연결 여부는 기기 화면과 연결 프레임에서 별도로 확인하세요.</p>
       </article>
 
+      <article id="arpLearningPanel" class="panel association-panel" aria-labelledby="arpLearningHeading" hidden>
+        <h3 id="arpLearningHeading">ARP 스푸핑 · 게이트웨이 IP–MAC 매핑 비교</h3>
+        <p>데이터 출처 · 학습용 예시. 시간순으로 나열한 ARP Reply에서 같은 게이트웨이 IP에 어떤 MAC 주소가 보고됐는지 확인하세요.</p>
+        <div class="table-scroll" tabindex="0" aria-label="시간순 ARP Reply와 게이트웨이 IP–MAC 매핑">
+          <table class="live-detect-table">
+            <thead>
+              <tr>
+                <th scope="col">경과 시간</th>
+                <th scope="col">ARP Reply 번호</th>
+                <th scope="col">보고된 게이트웨이 IP</th>
+                <th scope="col">보고된 MAC</th>
+                <th scope="col">기준과 비교</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">0.318초</th><td>21</td><td><code>192.168.10.1</code></td><td><code>AA:BB:CC:00:00:01</code></td><td>정상 기준</td></tr>
+              <tr><th scope="row">3.904초</th><td>49</td><td><code>192.168.10.1</code></td><td><code>AA:BB:CC:00:00:01</code></td><td>기준 MAC 유지</td></tr>
+              <tr><th scope="row">8.621초</th><td>103</td><td><code>192.168.10.1</code></td><td><code>DE:AD:BE:EF:77:01</code></td><td>다른 MAC 등장</td></tr>
+              <tr><th scope="row">9.156초</th><td>117</td><td><code>192.168.10.1</code></td><td><code>AA:BB:CC:00:00:01</code></td><td>기준 MAC도 관측됨</td></tr>
+              <tr><th scope="row">10.473초</th><td>131</td><td><code>192.168.10.1</code></td><td><code>DE:AD:BE:EF:77:01</code></td><td>다른 MAC이 다시 등장</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>정상 구간에서는 같은 IP에 기준 MAC만 보고됩니다. 의심 구간에서는 두 MAC이 같은 IP에 번갈아 보고됩니다. 게이트웨이 교체나 장애 조치로도 MAC이 바뀔 수 있으므로, 변경 이력과 기기가 실제로 사용한 MAC을 함께 확인하세요.</p>
+      </article>
+
       <section id="checkpointSection" class="panel checkpoint-panel" aria-labelledby="checkpointHeading">
         <div class="checkpoint-heading">
           <div>

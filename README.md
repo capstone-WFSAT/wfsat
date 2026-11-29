@@ -183,6 +183,8 @@ sudo interface=wlan1 bash karma/et_karma_attack.sh      # 공격 어댑터 지�
 
 ### ARP 스푸핑 공격 — `arp_spoofing/et_arp_spoof.sh`
 
+**ARP 스푸핑 → 학습 → 게이트웨이 IP–MAC 매핑 비교**에서 정상·의심 ARP Reply 예시를 시간순으로 살펴본다. 같은 게이트웨이 IP에 보고된 MAC을 기준 MAC과 비교할 수 있다. [학습 예시 읽는 방법](arp_spoofing/README.md#게이트웨이-ipmac-매핑-비교)
+
 LAN 에서 피해자에게 "게이트웨이 = 내 MAC", 게이트웨이에 "피해자 = 내 MAC" 이라고 위조 ARP 를 주입해 둘 사이 트래픽을 공격자로 끌어오는 **중간자(MITM)** 공격. `ip_forward` 로 트래픽을 중계하므로 피해자는 인터넷이 그대로 되는 것처럼 보인다.
 
 ```bash
