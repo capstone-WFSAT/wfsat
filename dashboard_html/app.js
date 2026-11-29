@@ -833,6 +833,8 @@
     if (observationPanel) observationPanel.hidden = scenario.id !== "evil-twin";
     const beaconObservationPanel = $("beaconObservationPanel");
     if (beaconObservationPanel) beaconObservationPanel.hidden = scenario.id !== "beacon-flood";
+    const karmaReconnectObservationPanel = $("karmaReconnectObservationPanel");
+    if (karmaReconnectObservationPanel) karmaReconnectObservationPanel.hidden = scenario.id !== "karma";
     updatePlaybackUi();
   }
 
@@ -1027,6 +1029,13 @@
       return "Wi‑Fi 목록의 변화만으로 원인을 특정하기 어렵습니다. 평소 목록과 비교해 관찰한 내용을 기록하세요.";
     }
     return "실습 전과 실습 중의 Wi‑Fi 목록을 비교하고 직접 확인한 항목을 표시하세요.";
+  });
+
+  initObservationForm("karmaReconnectObservation", "wfsat.karmaReconnectObservation", (data) => {
+    if (data.get("connectionResult") === "automatic") {
+      return "자동 재연결은 정상 환경에서도 일어납니다. 관찰 시각과 센서에서 확인한 응답 및 연결 내역을 대조하세요.";
+    }
+    return "Wi‑Fi 이름만으로는 어느 AP에 연결됐는지 구분하기 어려울 수 있습니다. 센서 자료가 있다면 연결 프레임의 BSSID를 함께 확인하세요.";
   });
 
   /* =====================================================================

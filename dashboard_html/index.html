@@ -419,6 +419,52 @@
             <p id="beaconObservationStatus" role="status"></p>
           </form>
         </section>
+        <section id="karmaReconnectObservationPanel" class="panel victim-observation" aria-labelledby="karmaReconnectObservationHeading" hidden>
+          <h3 id="karmaReconnectObservationHeading">KARMA · 피해 기기 재연결 관찰 기록</h3>
+          <p>한 기기의 Wi‑Fi 화면에서 실습 전 연결과 실습 중 변화를 확인하세요. 확인하지 못한 값은 비워 둘 수 있습니다. 기록은 이 브라우저에 저장됩니다.</p>
+          <form id="karmaReconnectObservationForm" autocomplete="off">
+            <fieldset>
+              <legend>피해 기기 · 실습 전</legend>
+              <label>기존 Wi‑Fi 이름 (SSID)<input name="baselineSsid" maxlength="64"></label>
+            </fieldset>
+            <fieldset>
+              <legend>피해 기기 · 실습 중</legend>
+              <label>관찰 시각 (기기 현지 시간)<input name="observedAt" type="datetime-local"></label>
+              <label>연결 결과
+                <select name="connectionResult">
+                  <option value="">미확인</option>
+                  <option value="unchanged">기존 연결 유지</option>
+                  <option value="automatic">수동 선택 없이 다시 연결됨</option>
+                  <option value="manual">직접 선택한 뒤 다시 연결됨</option>
+                  <option value="disconnected">연결이 끊긴 뒤 다시 연결되지 않음</option>
+                </select>
+              </label>
+              <label>관찰 시점에 연결된 Wi‑Fi 이름 (SSID)<input name="observedSsid" maxlength="64"></label>
+              <label>화면에 표시된 경고 또는 그 밖의 변화<textarea name="deviceNotes" rows="2" maxlength="500"></textarea></label>
+            </fieldset>
+            <fieldset>
+              <legend>센서 PCAP · 탐색 및 연결 프레임</legend>
+              <label>확인한 Probe Request·Response 또는 연결 프레임의 시각, 프레임 번호, 응답 BSSID
+                <textarea name="sensorNotes" rows="3" maxlength="500"></textarea>
+              </label>
+            </fieldset>
+            <fieldset>
+              <legend>내 판단</legend>
+              <label>판단
+                <select name="judgment">
+                  <option value="">선택</option>
+                  <option value="review">의심</option>
+                  <option value="undetermined">판단 보류</option>
+                  <option value="unchanged">관찰한 범위에서 이상 없음</option>
+                </select>
+              </label>
+              <label>판단 근거<textarea name="notes" rows="3" maxlength="500"></textarea></label>
+            </fieldset>
+            <button type="submit">기록 저장</button>
+            <p id="karmaReconnectObservationHint"></p>
+            <p id="karmaReconnectObservationStatus" role="status"></p>
+          </form>
+        </section>
         <section class="panel live-status-panel" aria-labelledby="liveStatusHeading">
           <div class="panel-heading compact">
             <div>
