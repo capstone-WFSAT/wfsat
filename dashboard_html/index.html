@@ -268,6 +268,28 @@
         </div>
       </article>
 
+      <article id="beaconLearningPanel" class="panel association-panel" aria-labelledby="beaconLearningHeading" hidden>
+        <h3 id="beaconLearningHeading">Beacon Flood · 정상 구간과 이상 구간 비교</h3>
+        <p>데이터 출처 · 학습용 예시. 센서가 같은 채널을 8초 동안 관측한 상황을 가정했습니다.</p>
+        <div class="table-scroll" tabindex="0" aria-label="초별 Beacon 수와 SSID 비교">
+          <table class="live-detect-table">
+            <thead><tr><th scope="col">경과 시간</th><th scope="col">Beacon 수</th><th scope="col">고유 SSID 수</th><th scope="col">번호가 붙은 SSID 묶음의 Beacon 수</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">0–1초</th><td>38</td><td>4</td><td>0</td></tr>
+              <tr><th scope="row">1–2초</th><td>36</td><td>4</td><td>0</td></tr>
+              <tr><th scope="row">2–3초</th><td>39</td><td>4</td><td>0</td></tr>
+              <tr><th scope="row">3–4초</th><td>184</td><td>37</td><td>147</td></tr>
+              <tr><th scope="row">4–5초</th><td>742</td><td>42</td><td>706</td></tr>
+              <tr><th scope="row">5–6초</th><td>681</td><td>42</td><td>647</td></tr>
+              <tr><th scope="row">6–7초</th><td>151</td><td>35</td><td>114</td></tr>
+              <tr><th scope="row">7–8초</th><td>37</td><td>4</td><td>0</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>정상인 0–3초에는 <code>Campus_WiFi</code>, <code>Library_Guest</code>, <code>Lab_Network</code>, <code>Printer_WiFi</code>가 반복해서 보입니다. 이상 구간인 4–5초에는 기존 네 이름과 함께 <code>Guest_Demo_01</code>부터 <code>Guest_Demo_38</code>까지 같은 접두어를 공유하는 이름들이 반복 등장합니다.</p>
+        <p>평소보다 Beacon 수가 얼마나 늘었는지와 증가분이 비슷한 이름에 집중됐는지를 함께 확인하세요.</p>
+      </article>
+
       <section id="checkpointSection" class="panel checkpoint-panel" aria-labelledby="checkpointHeading">
         <div class="checkpoint-heading">
           <div>

@@ -247,6 +247,7 @@
     elements.scenarioEnglish.textContent = scenario.english;
     elements.scenarioTitle.textContent = scenario.title;
     elements.scenarioSummary.textContent = scenario.summary;
+    $("beaconLearningPanel").hidden = scenario.id !== "beacon-flood";
     elements.learningDuration.textContent = `약 ${learning.estimatedMinutes}분`;
     elements.learningObjectiveList.innerHTML = learning.objectives.map((objective) => `<li>${escapeHtml(objective)}</li>`).join("");
   }
