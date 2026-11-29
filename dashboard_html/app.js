@@ -837,6 +837,8 @@
     if (beaconObservationPanel) beaconObservationPanel.hidden = scenario.id !== "beacon-flood";
     const karmaReconnectObservationPanel = $("karmaReconnectObservationPanel");
     if (karmaReconnectObservationPanel) karmaReconnectObservationPanel.hidden = scenario.id !== "karma";
+    const arpObservationPanel = $("arpObservationPanel");
+    if (arpObservationPanel) arpObservationPanel.hidden = scenario.id !== "arp-spoofing";
     updatePlaybackUi();
   }
 
@@ -1038,6 +1040,10 @@
       return "자동 재연결은 정상 환경에서도 일어납니다. 관찰 시각과 센서에서 확인한 응답 및 연결 내역을 대조하세요.";
     }
     return "Wi‑Fi 이름만으로는 어느 AP에 연결됐는지 구분하기 어려울 수 있습니다. 센서 자료가 있다면 연결 프레임의 BSSID를 함께 확인하세요.";
+  });
+
+  initObservationForm("arpObservation", "wfsat.arpObservation", () => {
+    return "확인할 수 없는 항목은 비워 두세요. 연결 이상에는 여러 원인이 있을 수 있으므로 기기에서 확인한 게이트웨이 정보와 센서의 ARP Reply를 관찰 시각에 맞춰 비교하세요.";
   });
 
   /* =====================================================================

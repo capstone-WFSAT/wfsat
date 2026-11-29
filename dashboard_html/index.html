@@ -518,6 +518,53 @@
             <p id="karmaReconnectObservationStatus" role="status"></p>
           </form>
         </section>
+        <section id="arpObservationPanel" class="panel victim-observation" aria-labelledby="arpObservationHeading" hidden>
+          <h3 id="arpObservationHeading">ARP 스푸핑 · 피해 기기 연결 관찰 기록</h3>
+          <p>같은 기기에서 실습 전과 실습 중의 연결 상태를 비교하세요. 게이트웨이 MAC은 기기의 ARP 테이블에서 직접 확인할 수 있을 때 입력하세요. 기록은 이 브라우저에 저장됩니다.</p>
+          <form id="arpObservationForm" autocomplete="off">
+            <fieldset>
+              <legend>피해 기기 · 실습 전</legend>
+              <label>기본 게이트웨이 IPv4 주소<input name="baselineGatewayIp" maxlength="15" spellcheck="false"></label>
+              <label>게이트웨이 MAC 주소<input name="baselineGatewayMac" maxlength="32" spellcheck="false"></label>
+            </fieldset>
+            <fieldset>
+              <legend>피해 기기 · 실습 중</legend>
+              <label>관찰 시각 (기기 현지 시간)<input name="observedAt" type="datetime-local"></label>
+              <label>연결 상태
+                <select name="connectionState">
+                  <option value="">미확인</option>
+                  <option value="unchanged">관찰한 범위에서 변화 없음</option>
+                  <option value="degraded">연결은 유지됐으나 접속이 느리거나 실패함</option>
+                  <option value="disconnected">네트워크 연결이 끊김</option>
+                </select>
+              </label>
+              <label>기본 게이트웨이 IPv4 주소<input name="observedGatewayIp" maxlength="15" spellcheck="false"></label>
+              <label>게이트웨이 MAC 주소<input name="observedGatewayMac" maxlength="32" spellcheck="false"></label>
+              <label>직접 관찰한 변화<textarea name="deviceNotes" rows="2" maxlength="500"></textarea></label>
+            </fieldset>
+            <fieldset>
+              <legend>센서 PCAP · ARP Reply</legend>
+              <label>확인한 프레임의 시각, 번호, 보고된 IP와 MAC
+                <textarea name="sensorNotes" rows="3" maxlength="500"></textarea>
+              </label>
+            </fieldset>
+            <fieldset>
+              <legend>내 판단</legend>
+              <label>판단
+                <select name="judgment">
+                  <option value="">선택</option>
+                  <option value="review">의심</option>
+                  <option value="undetermined">판단 보류</option>
+                  <option value="unchanged">관찰한 범위에서 이상 없음</option>
+                </select>
+              </label>
+              <label>판단 근거<textarea name="notes" rows="3" maxlength="500"></textarea></label>
+            </fieldset>
+            <button type="submit">기록 저장</button>
+            <p id="arpObservationHint"></p>
+            <p id="arpObservationStatus" role="status"></p>
+          </form>
+        </section>
         <section class="panel live-status-panel" aria-labelledby="liveStatusHeading">
           <div class="panel-heading compact">
             <div>
