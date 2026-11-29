@@ -113,7 +113,7 @@ ap                      # ① 피해 AP(test_lab) 생성 + 대상(bssid/essid/ch
 attack                  # ② 가짜 AP + deauth + 스니퍼 실행  [wlan1]
                         #    "All components running" 이면 동작 중, 실습 탭 상태/이벤트에 표시
 capture                 # ③ 비콘/프로브 캡처 → /tmp/et_logs/capture_*.pcap
-detect /tmp/et_logs/capture_*.pcap --json /tmp/et_logs/detect.json   # ④ 탐지 → "Evil Twin 탐지" 표
+detect capture.pcap --scenario evil-twin   # 해당 Evil Twin 실습의 PCAP 분석
 stop                    # ⑤ 공격 중지 (인터페이스/방화벽 자동 복구)
 ```
 
@@ -122,7 +122,7 @@ stop                    # ⑤ 공격 중지 (인터페이스/방화벽 자동 �
 sudo LAB_OPEN=1 bash evil_twin/lab_victim_ap.sh   # 피해 AP(개방형) — 대상 자동 등록
 sudo bash evil_twin/et_sniffing_attack.sh         # 공격 (인터페이스 자동, 또는 interface= 로 지정)
 sudo bash beacon_flood/et_capture.sh              # 캡처
-python3 detector/et_detector.py <pcap> --json /tmp/et_logs/detect.json
+python3 detector/et_detector.py capture.pcap --scenario evil-twin
 sudo bash et_stop.sh
 ```
 
@@ -141,7 +141,7 @@ sudo bash et_stop.sh
 ```
 beacon                  # ① 가짜 SSID 대량 송출 (기본 Free_WiFi_1..30)  [wlan1 또는 유일 어댑터]
 capture                 # ② 비콘 캡처 → /tmp/et_logs/capture_*.pcap   (flood 와 다른 어댑터 권장)
-detect /tmp/et_logs/capture_*.pcap --json /tmp/et_logs/detect.json   # ③ 탐지 → "Beacon Flood(BF)" 표시
+detect capture.pcap --scenario beacon-flood   # 해당 Beacon Flood 실습의 PCAP 분석
 stop                    # ④ 중지
 ```
 
@@ -223,14 +223,17 @@ sudo WPS_BSSID=AA:BB:CC:11:22:33 WPS_CHANNEL=6 bash wps/et_wps_attack.sh
 ```bash
 pip install -r requirements.txt
 python3 detector/et_detector.py capture.pcap                                  # 리포트만
-python3 detector/et_detector.py capture.pcap --json /tmp/et_logs/detect.json  # + 대시보드 연동
+python3 detector/et_detector.py capture.pcap --scenario evil-twin
 ```
-- `--json <경로>` — AP 목록, 탐지 항목, Beacon 및 연결 타임라인 저장. 브리지의 `WFSAT_DETECT_JSON`(기본 `<log_dir>/detect.json`)과 같은 경로면 실습 탭에서 AP 목록과 탐지 항목, Beacon 타임라인을 읽는다. 연결 타임라인은 오프라인 분석용 JSON에 포함된다.
+- `--scenario <ID>` — 캡처를 수집한 실습을 지정한다. 기본 출력 경로는 `<WFSAT_LOG_DIR>/scenarios/<ID>/detect.json`이며, `WFSAT_LOG_DIR`의 기본값은 `/tmp/et_logs`다. 예제의 `capture.pcap`은 그 실습에서 수집한 파일로 바꾼다.
+- `--json <경로>` — 분석 결과의 출력 경로를 지정한다. 실습 탭에서 읽으려면 해당 시나리오 디렉터리의 `detect.json`에 저장하고 `--scenario`도 지정한다.
 - `--quiet` — 리포트 없이 JSON만.
 
 실습 탭의 **Beacon Flood 패킷 분석**에서 1초 단위 막대를 선택하면 시각(UTC), SSID, 송신 주소, BSSID, 채널을 볼 수 있다. 캡처 파일에서 처음 읽은 Beacon을 기준으로 최대 120초를 집계하고, 각 구간의 상세 표에는 처음 24개 프레임을 표시한다. 기존 JSON에 타임라인이 없으면 원본 PCAP을 다시 분석한다. [탐지 결과 형식](detector/detector.md)
 
 Beacon Flood를 선택한 뒤 **실습 → 피해 기기 관찰 기록**에서 평소 Wi‑Fi 목록과 실습 중 직접 본 변화를 비교한다. 낯선 이름의 증가, 비슷한 이름의 반복, 평소 네트워크를 찾기 어려웠는지 표시하고 판단 근거를 저장할 수 있다. 기록은 브라우저에 한 건 저장된다. 아래 **Beacon Flood 패킷 분석**의 초당 수치는 센서 PCAP에서 집계한 프레임 수다.
+
+학습 탭은 시나리오별 예시와 해설을 표시한다. 실습 탭은 해당 시나리오의 호스트 상태, 이벤트, PCAP 분석 결과를 전용 디렉터리에서 읽으며 기기 관찰 기록도 시나리오별로 저장한다. 출처가 기록되지 않은 기존 공용 자료는 개별 실습 화면에 표시되지 않는다. AP 탐지 표는 Evil Twin과 Beacon Flood에, 연결·재연결 타임라인은 일반 브리지의 Evil Twin과 KARMA에 각각 표시한다. KARMA의 Probe, ARP 스푸핑의 ARP Reply, WPS의 등록 메시지는 해당 실습의 센서 자료를 확인한 뒤 관찰 양식에 직접 적는다.
 
 Evil Twin을 선택한 뒤 **실습 → 피해 기기 관찰 기록**에서 평소 Wi‑Fi 상태, 실습 중 관찰한 변화, 판단 근거를 입력한다. 기록은 브라우저에 한 건 저장되며, 관찰 항목을 입력하면 비교할 단서가 표시된다.
 

@@ -3,6 +3,7 @@
 # Source this file; requires bssid, essid, channel, interface, et_dos_attack, tmpdir globals.
 
 _log_dir="${log_dir:-/tmp/et_logs}"
+_log_scenario="evil-twin"
 _log_file=""
 _summary_file="${_log_dir}/et_summary.json"
 _log_start_epoch=0
@@ -24,14 +25,13 @@ function _log_event() {
 	local data_json="${2}"
 	local ts
 	ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-	printf '{"type":"%s","timestamp":"%s","data":%s}\n' \
-		"${event_type}" "${ts}" "${data_json}" >> "${_log_file}"
+	local payload
+	payload=$(printf '{"scenario":"%s","type":"%s","timestamp":"%s","data":%s}' \
+		"${_log_scenario}" "${event_type}" "${ts}" "${data_json}")
+	printf '%s\n' "${payload}" >> "${_log_file}"
 
 	# dashboard_url이 설정된 경우 백그라운드에서 비동기 전송
 	if [ -n "${dashboard_url:-}" ]; then
-		local payload
-		payload=$(printf '{"type":"%s","timestamp":"%s","data":%s}' \
-			"${event_type}" "${ts}" "${data_json}")
 		curl -sf -X POST "${dashboard_url}" \
 			-H "Content-Type: application/json" \
 			-d "${payload}" > /dev/null 2>&1 &
@@ -53,6 +53,7 @@ function _log_update_summary() {
 	escaped_essid=$(_json_escape "${essid}")
 	cat > "${_summary_file}" <<EOF
 {
+  "scenario": "${_log_scenario}",
   "status": "running",
   "bssid": "${bssid}",
   "essid": "${escaped_essid}",
@@ -70,13 +71,16 @@ EOF
 # 로그 디렉토리 생성, JSONL 파일 경로 확정, 공격 시작 이벤트(attack_start) 기록
 # ESSID의 특수문자를 파일명에서 제거해 안전한 파일명을 만든 뒤 _log_file 경로를 설정
 function log_init() {
-	mkdir -p "${_log_dir}" 2>/dev/null
+	_log_scenario="${1:-evil-twin}"
+	local scenario_dir="${_log_dir}/scenarios/${_log_scenario}"
+	mkdir -p -- "${scenario_dir}" 2>/dev/null
+	_summary_file="${scenario_dir}/et_summary.json"
 	_log_start_epoch=$(date +%s)
 	_log_start_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 	local safe_essid
 	safe_essid=$(printf '%s' "${essid}" | tr -cd '[:alnum:]_-')
-	_log_file="${_log_dir}/et_${safe_essid}_$(date +%Y%m%d_%H%M%S).jsonl"
+	_log_file="${scenario_dir}/et_${safe_essid}_$(date +%Y%m%d_%H%M%S)_${BASHPID}.jsonl"
 
 	local escaped_essid
 	escaped_essid=$(_json_escape "${essid}")
@@ -162,6 +166,7 @@ function log_credentials() {
 
 # DHCP 모니터를 종료하고 attack_stop 이벤트를 기록한 뒤 최종 상태의 et_summary.json을 작성
 function log_finalize() {
+	[ -n "${_log_file}" ] || return 0
 	log_stop_dhcp_monitor
 
 	local elapsed=$(( $(date +%s) - _log_start_epoch ))
@@ -183,6 +188,7 @@ function log_finalize() {
 	escaped_essid=$(_json_escape "${essid}")
 	cat > "${_summary_file}" <<EOF
 {
+  "scenario": "${_log_scenario}",
   "status": "stopped",
   "bssid": "${bssid}",
   "essid": "${escaped_essid}",

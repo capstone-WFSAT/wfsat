@@ -126,7 +126,7 @@ bssid="(beacon flood · 다수)"
 et_dos_attack="Beacon Flood"
 channel="${BF_CHANNEL}"
 if command -v log_init > /dev/null 2>&1; then
-	log_init
+	log_init "beacon-flood"
 fi
 
 echo "[*] Beacon flood 시작: ${mdk_command} ${interface} b -f <ssids> -c ${BF_CHANNEL} -s ${BF_PPS}"

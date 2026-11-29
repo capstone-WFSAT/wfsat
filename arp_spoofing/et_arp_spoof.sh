@@ -140,7 +140,7 @@ et_dos_attack="ARP Spoofing"
 channel=0                      # 유선/LAN 레벨 공격이라 채널 개념 없음(summary 숫자 필드용 0)
 interface="${ARP_IFACE}"
 if command -v log_init > /dev/null 2>&1; then
-	log_init
+	log_init "arp-spoofing"
 fi
 # 피해자를 "연결된 클라이언트"로 한 번 기록 → 실습 탭 이벤트/클라이언트 수 표시
 if command -v _log_event > /dev/null 2>&1; then

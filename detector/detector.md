@@ -41,7 +41,7 @@ S4는 숫자 접미사를 가진 유사 SSID가 여러 BSSID에 나타나는 Bea
 
 `association_timeline.frames`는 PCAP에서 처음 읽은 최대 500개의 802.11 연결·재연결 요청과 응답을 시각순으로 정렬한 목록이다. 시각은 Unix 밀리초로 저장하며, 클라이언트 MAC, AP BSSID, 프레임 유형, 응답 상태 코드를 함께 기록한다. 초과한 프레임 수는 `omitted`에 저장한다.
 
-이 목록은 오프라인 분석 결과 파일에 저장된다. Evil Twin 학습 화면에는 시나리오에 포함된 연결 프레임 예시를 표시한다.
+일반 브리지의 Evil Twin과 KARMA 실습 탭에는 각 실습의 PCAP에서 추출해 저장한 연결 타임라인이 표시된다. 원격 조회 전용 모드는 선택한 실습의 AP 탐지 결과와 Beacon 자료를 제공한다. Evil Twin 학습 화면에는 시나리오에 포함된 연결 프레임 예시를 표시한다.
 
 응답 상태 `0`은 AP가 연결 요청을 수락했다는 뜻이다. 암호화 키 교환이나 인터넷 접속 성공에는 별도의 증거가 필요하다. AP 보안 설정은 같은 PCAP에 관찰된 Beacon이나 Probe Response의 정보로 비교한다.
 
@@ -89,6 +89,8 @@ python et_detector.py capture-01.cap --json output/result.json
 - `findings` — Evil Twin 후보: `severity, ssid, suspect_bssid, legit_bssid, reasons` 등
 
 ## 대시보드 연동 (다음 단계)
+
+HTML 대시보드와 연동할 때는 해당 실습에서 수집한 PCAP을 분석하고 `--scenario`로 출처를 지정한다. 분석기는 `<WFSAT_LOG_DIR>/scenarios/<ID>/detect.json`에 시나리오 ID를 포함한 결과를 저장한다. 기본 로그 경로는 `/tmp/et_logs`다. 브리지는 선택한 시나리오의 경로와 파일에 기록된 ID가 일치할 때 결과를 읽는다.
 
 현재 `dashboard/app.py`는 mock 데이터로 동작한다. 이 분석기의 `ap_table`/`findings`
 JSON을 읽도록 대시보드의 mock 부분을 교체하면, 목업이 실제 탐지 대시보드가 된다.

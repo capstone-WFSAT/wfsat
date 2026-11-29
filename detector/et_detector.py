@@ -27,6 +27,7 @@
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections import defaultdict
@@ -574,9 +575,15 @@ def main() -> int:
     parser.add_argument("pcap", help="path to pcap/pcapng file to analyze")
     parser.add_argument("--json", metavar="PATH",
                         help="save AP, detection and frame timeline results as JSON")
+    parser.add_argument("--scenario", choices=("evil-twin", "beacon-flood", "karma", "arp-spoofing", "wps"),
+                        help="identify the exercise that produced the capture in the JSON report")
     parser.add_argument("--quiet", action="store_true",
                         help="suppress stdout report (save JSON only)")
     args = parser.parse_args()
+
+    if args.scenario and not args.json:
+        log_dir = Path(os.environ.get("WFSAT_LOG_DIR", "/tmp/et_logs"))
+        args.json = log_dir / "scenarios" / args.scenario / "detect.json"
 
     if not Path(args.pcap).is_file():
         sys.stderr.write(f"[!] file not found: {args.pcap}\n")
@@ -602,12 +609,12 @@ def main() -> int:
     if args.json:
         out_path = Path(args.json)
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        report = {"ap_table": rows, "findings": findings, "beacon_timeline": beacon_timeline,
+                  "association_timeline": association_timeline}
+        if args.scenario:
+            report["scenario"] = args.scenario
         with out_path.open("w", encoding="utf-8") as fh:
-            json.dump(
-                {"ap_table": rows, "findings": findings, "beacon_timeline": beacon_timeline,
-                 "association_timeline": association_timeline},
-                fh, ensure_ascii=False, indent=2,
-            )
+            json.dump(report, fh, ensure_ascii=False, indent=2)
         if not args.quiet:
             print(f"[+] JSON saved: {out_path}")
 

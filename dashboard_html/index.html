@@ -419,15 +419,15 @@
           <span class="live-banner-icon" aria-hidden="true">◉</span>
           <div>
             <p class="section-kicker">HANDS-ON · LIVE CAPTURE</p>
-            <h2>실습 모드 — 실제 수집 데이터</h2>
-            <p class="live-banner-sub">칼리에서 실행 중인 공격/탐지 결과를 <strong id="livePollInfo">3초</strong>마다 가져옵니다. 아직 데이터가 없으면 대기 상태로 표시됩니다.</p>
+            <h2>실습 모드 · <span id="liveScenarioTitle">실제 수집 데이터</span></h2>
+            <p class="live-banner-sub">실습 호스트 상태와 센서 분석 결과를 <strong id="livePollInfo">3초</strong>마다 가져옵니다. 기기 관찰 기록은 이 브라우저에 저장됩니다.</p>
           </div>
           <span id="liveConnBadge" class="live-conn-badge" data-state="connecting">연결 확인 중…</span>
         </div>
 
         <div class="live-layout">
         <div class="live-main">
-        <section id="victimObservationPanel" class="panel victim-observation" aria-labelledby="victimObservationHeading" hidden>
+        <section id="victimObservationPanel" class="panel victim-observation" aria-labelledby="victimObservationHeading" data-live-scenarios="evil-twin" hidden>
           <h3 id="victimObservationHeading">Evil Twin · 피해 기기 관찰 기록</h3>
           <p>피해 기기의 Wi‑Fi 화면에서 직접 확인한 내용을 기록하세요. 확인할 수 없는 항목은 비워 두세요. 기록은 이 브라우저에 저장됩니다.</p>
           <form id="victimObservationForm">
@@ -466,7 +466,7 @@
             <p id="victimObservationStatus" role="status"></p>
           </form>
         </section>
-        <section id="beaconObservationPanel" class="panel victim-observation" aria-labelledby="beaconObservationHeading" hidden>
+        <section id="beaconObservationPanel" class="panel victim-observation" aria-labelledby="beaconObservationHeading" data-live-scenarios="beacon-flood" hidden>
           <h3 id="beaconObservationHeading">Beacon Flood · 피해 기기 관찰 기록</h3>
           <p>피해 기기의 Wi‑Fi 목록에서 직접 확인한 내용을 기록하세요. 기록은 이 브라우저에 저장됩니다.</p>
           <form id="beaconObservationForm" autocomplete="off">
@@ -497,7 +497,7 @@
             <p id="beaconObservationStatus" role="status"></p>
           </form>
         </section>
-        <section id="karmaReconnectObservationPanel" class="panel victim-observation" aria-labelledby="karmaReconnectObservationHeading" hidden>
+        <section id="karmaReconnectObservationPanel" class="panel victim-observation" aria-labelledby="karmaReconnectObservationHeading" data-live-scenarios="karma" hidden>
           <h3 id="karmaReconnectObservationHeading">KARMA · 피해 기기 재연결 관찰 기록</h3>
           <p>한 기기의 Wi‑Fi 화면에서 실습 전 연결과 실습 중 변화를 확인하세요. 확인하지 못한 값은 비워 둘 수 있습니다. 기록은 이 브라우저에 저장됩니다.</p>
           <form id="karmaReconnectObservationForm" autocomplete="off">
@@ -543,7 +543,7 @@
             <p id="karmaReconnectObservationStatus" role="status"></p>
           </form>
         </section>
-        <section id="arpObservationPanel" class="panel victim-observation" aria-labelledby="arpObservationHeading" hidden>
+        <section id="arpObservationPanel" class="panel victim-observation" aria-labelledby="arpObservationHeading" data-live-scenarios="arp-spoofing" hidden>
           <h3 id="arpObservationHeading">ARP 스푸핑 · 피해 기기 연결 관찰 기록</h3>
           <p>같은 기기에서 실습 전과 실습 중의 연결 상태를 비교하세요. 게이트웨이 MAC은 기기의 ARP 테이블에서 직접 확인할 수 있을 때 입력하세요. 기록은 이 브라우저에 저장됩니다.</p>
           <form id="arpObservationForm" autocomplete="off">
@@ -590,7 +590,7 @@
             <p id="arpObservationStatus" role="status"></p>
           </form>
         </section>
-        <section id="wpsObservationPanel" class="panel victim-observation" aria-labelledby="wpsObservationHeading" hidden>
+        <section id="wpsObservationPanel" class="panel victim-observation" aria-labelledby="wpsObservationHeading" data-live-scenarios="wps" hidden>
           <h3 id="wpsObservationHeading">WPS · 등록 상태와 실패 알림 관찰 기록</h3>
           <p>장비의 화면이나 표시등에서 직접 확인한 내용을 기록하세요. 확인하기 어려운 항목은 비워 둘 수 있습니다. 기록은 이 브라우저에 저장됩니다.</p>
           <form id="wpsObservationForm" autocomplete="off">
@@ -641,7 +641,7 @@
             </div>
             <span id="liveStatusBadge" class="live-status-badge" data-state="idle">대기 중</span>
           </div>
-          <div id="liveStatusEmpty" class="live-empty">아직 실행된 공격이 없습니다. 칼리에서 <code>et_sniffing_attack.sh</code> 를 실행하면 상태가 채워집니다.</div>
+          <div id="liveStatusEmpty" class="live-empty">아직 수집된 실습 호스트 상태가 없습니다.</div>
           <dl id="liveStatusGrid" class="live-status-grid" hidden>
             <div><dt>대상 SSID</dt><dd id="liveEssid">—</dd></div>
             <div><dt>대상 BSSID</dt><dd id="liveBssid">—</dd></div>
@@ -667,7 +667,7 @@
             <ol id="liveEventList" class="live-event-list" hidden aria-live="polite"></ol>
           </article>
 
-          <article class="panel live-detect-panel" aria-labelledby="liveDetectHeading">
+          <article class="panel live-detect-panel" aria-labelledby="liveDetectHeading" data-live-scenarios="evil-twin beacon-flood" hidden>
             <div class="panel-heading compact">
               <div>
                 <p class="section-kicker">C · DETECTION</p>
@@ -675,15 +675,28 @@
               </div>
               <span id="liveDetectMeta" class="live-count">—</span>
             </div>
-            <div id="liveDetectEmpty" class="live-empty">탐지 결과 없음. <code>et_detector.py capture.pcap --json /tmp/et_logs/detect.json</code> 실행 후 표시됩니다.</div>
+            <p>데이터 출처 · 센서 PCAP. 이 시나리오에 저장된 분석 결과의 AP 목록과 탐지 신호입니다.</p>
+            <div id="liveDetectEmpty" class="live-empty">저장된 AP 분석 결과가 없습니다.</div>
             <div id="liveDetectWrap" class="table-scroll" tabindex="0" hidden aria-label="탐지 결과 표">
               <table class="live-detect-table">
-                <thead><tr><th scope="col">판정</th><th scope="col">SSID</th><th scope="col">의심 BSSID</th><th scope="col">CH</th><th scope="col">암호화</th><th scope="col">점수</th><th scope="col">신호</th></tr></thead>
+                <thead><tr><th scope="col">판정</th><th scope="col">SSID</th><th scope="col">BSSID</th><th scope="col">CH</th><th scope="col">암호화</th><th scope="col">점수</th><th scope="col">신호</th></tr></thead>
                 <tbody id="liveDetectBody"></tbody>
               </table>
             </div>
           </article>
-          <article class="panel beacon-panel" aria-labelledby="beaconHeading">
+          <article class="panel association-panel" aria-labelledby="liveAssociationHeading" data-live-scenarios="evil-twin karma" hidden>
+            <h3 id="liveAssociationHeading">Wi‑Fi 연결·재연결 타임라인</h3>
+            <p>데이터 출처 · 센서 PCAP. 응답 상태 0은 AP가 요청을 수락했음을 뜻합니다. 실제 연결 여부는 기기에서 확인하세요.</p>
+            <p id="liveAssociationEmpty" class="live-empty">표시할 연결·재연결 프레임이 없습니다.</p>
+            <p id="liveAssociationOmitted" class="live-empty" hidden></p>
+            <div id="liveAssociationWrap" class="table-scroll" tabindex="0" aria-label="연결 및 재연결 프레임" hidden>
+              <table class="live-detect-table">
+                <thead><tr><th scope="col">시각 (UTC)</th><th scope="col">프레임</th><th scope="col">기기 MAC</th><th scope="col">AP BSSID</th><th scope="col">응답 상태</th></tr></thead>
+                <tbody id="liveAssociationFrames"></tbody>
+              </table>
+            </div>
+          </article>
+          <article class="panel beacon-panel" aria-labelledby="beaconHeading" data-live-scenarios="beacon-flood" hidden>
             <h3 id="beaconHeading">Beacon Flood 패킷 분석</h3>
             <p>데이터 출처 · 센서 PCAP. 초당 Beacon 수는 캡처된 프레임 수입니다.</p>
             <p id="beaconEmpty" class="live-empty">시간대별 결과가 없습니다. 저장된 PCAP을 다시 분석하면 Beacon이 포함된 구간을 볼 수 있습니다.</p>
@@ -733,6 +746,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="scenarios.js?v=2" defer></script>
-  <script src="app.js?v=3" defer></script>
+  <script src="app.js?v=4" defer></script>
 </body>
 </html>

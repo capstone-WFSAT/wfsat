@@ -244,7 +244,7 @@ bssid="(karma · 모든 SSID 에 응답)"
 et_dos_attack="KARMA"
 channel="${KARMA_CHANNEL}"
 if command -v log_init > /dev/null 2>&1; then
-	log_init
+	log_init "karma"
 fi
 # clts.txt 를 감시해 client_connected 이벤트 + 클라이언트 수를 기록(기존 로거 재사용)
 if command -v log_start_dhcp_monitor > /dev/null 2>&1; then

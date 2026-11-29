@@ -2869,9 +2869,10 @@ footer button {
 /* --- 이벤트 + 탐지 2열 --- */
 .live-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
 }
+.live-grid:has(> .live-detect-panel[hidden]) > .live-events-panel { grid-column: 1 / -1; }
 @media (max-width: 960px) {
   .live-grid { grid-template-columns: 1fr; }
 }

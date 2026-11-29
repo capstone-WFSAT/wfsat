@@ -832,16 +832,10 @@
     renderGlossary(scenario);
     renderCheckpoint(scenario);
     renderAssociationExample(scenario);
-    const observationPanel = $("victimObservationPanel");
-    if (observationPanel) observationPanel.hidden = scenario.id !== "evil-twin";
-    const beaconObservationPanel = $("beaconObservationPanel");
-    if (beaconObservationPanel) beaconObservationPanel.hidden = scenario.id !== "beacon-flood";
-    const karmaReconnectObservationPanel = $("karmaReconnectObservationPanel");
-    if (karmaReconnectObservationPanel) karmaReconnectObservationPanel.hidden = scenario.id !== "karma";
-    const arpObservationPanel = $("arpObservationPanel");
-    if (arpObservationPanel) arpObservationPanel.hidden = scenario.id !== "arp-spoofing";
-    const wpsObservationPanel = $("wpsObservationPanel");
-    if (wpsObservationPanel) wpsObservationPanel.hidden = scenario.id !== "wps";
+    for (const panel of document.querySelectorAll("[data-live-scenarios]")) {
+      panel.hidden = !panel.dataset.liveScenarios.split(" ").includes(scenario.id);
+    }
+    $("liveScenarioTitle").textContent = scenario.title;
     updatePlaybackUi();
   }
 
@@ -880,6 +874,7 @@
 
   function selectScenario(scenarioId) {
     if (!scenarios.some((scenario) => scenario.id === scenarioId)) return;
+    const changed = state.scenarioId !== scenarioId;
     stopPlayback(false);
     state.scenarioId = scenarioId;
     state.phaseIndex = 0;
@@ -887,6 +882,7 @@
     state.checkpointResult = null;
     state.checkpointAttempts = 0;
     render({ recordCompletion: false });
+    if (changed) document.dispatchEvent(new Event("wfsat:scenariochange"));
     showToast(`${getScenario().title} 시나리오를 불러왔습니다.`);
   }
 
@@ -1108,6 +1104,7 @@
     if (!live.liveView || !live.liveButton || !live.learnButton) return;
 
     let pollTimer = null;
+    let pollController = null;
 
     function escapeHtml(value) {
       return String(value == null ? "" : value)
@@ -1233,6 +1230,38 @@
           <td class="mono">${escapeHtml(flags)}</td>
         </tr>`;
       }).join("");
+    }
+
+    const associationFrameLabels = {
+      association_request: "연결 요청",
+      association_response: "연결 응답",
+      reassociation_request: "재연결 요청",
+      reassociation_response: "재연결 응답"
+    };
+    let previousAssociationTimeline = "";
+
+    function renderAssociationTimeline(timeline) {
+      const signature = JSON.stringify(timeline ?? null);
+      if (signature === previousAssociationTimeline) return;
+
+      const frames = Array.isArray(timeline?.frames) ? timeline.frames : [];
+      $("liveAssociationEmpty").hidden = frames.length > 0;
+      $("liveAssociationWrap").hidden = frames.length === 0;
+      const omitted = $("liveAssociationOmitted");
+      omitted.hidden = !(timeline?.omitted > 0);
+      omitted.textContent = omitted.hidden ? "" : `표시 범위 밖 연결 프레임 ${timeline.omitted}개`;
+      $("liveAssociationFrames").innerHTML = frames.map((frame) => {
+        const timestamp = new Date(frame.timestamp_ms);
+        const time = Number.isFinite(frame.timestamp_ms) && Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : "—";
+        return `<tr>
+          <td>${escapeHtml(time)}</td>
+          <td>${escapeHtml(associationFrameLabels[frame.event] ?? "—")}</td>
+          <td class="mono">${escapeHtml(frame.client ?? "—")}</td>
+          <td class="mono">${escapeHtml(frame.bssid ?? "—")}</td>
+          <td>${escapeHtml(frame.status ?? "—")}</td>
+        </tr>`;
+      }).join("");
+      previousAssociationTimeline = signature;
     }
 
     const beaconTimeline = $("beaconTimeline");
@@ -1367,17 +1396,15 @@
       renderTopology({ nodes: flow.nodes }, flow.phase, LIVE_TOPO);
     }
 
-    let lastData = null;
-
     function renderLive(data) {
-      lastData = data;
       window.__wfsatLive = data; // 콘솔 help 가 현재 상황을 읽을 수 있도록 공유
-      renderFlow(data);
+      if (state.scenarioId === "evil-twin") renderFlow(data);
       renderStatus(data && data.summary ? data.summary : null);
       renderEvents(data ? data.events : []);
       renderDetections(data ? data.detections : null);
+      renderAssociationTimeline(data?.detections?.association_timeline);
       renderBeaconTimeline(data?.detections?.beacon_timeline);
-      live.updated.textContent = new Date().toLocaleTimeString();
+      live.updated.textContent = data ? new Date().toLocaleTimeString() : "—";
     }
 
     function showLiveDisconnected(message) {
@@ -1385,15 +1412,21 @@
       // 연결이 끊겨도 마지막으로 그려진 값은 유지(화면이 비워지지 않도록)
     }
 
-    async function pollLive() {
+    async function pollLive(scenario, signal) {
       // 1) 통신 단계: 여기서 실패해야만 "연결 실패" 로 표시한다.
       let data;
       try {
-        const res = await fetch(LIVE_ENDPOINT, { cache: "no-store" });
+        const res = await fetch(`${LIVE_ENDPOINT}?scenario=${encodeURIComponent(scenario)}`, { cache: "no-store", signal });
+        if (signal.aborted) return;
         if (!res.ok) { showLiveDisconnected(`서버 응답 오류 (${res.status})`); return; }
         data = await res.json();
       } catch (err) {
-        showLiveDisconnected("브리지 서버에 연결할 수 없습니다");
+        if (!signal.aborted) showLiveDisconnected("브리지 서버에 연결할 수 없습니다");
+        return;
+      }
+      if (signal.aborted) return;
+      if (data?.scenario !== scenario) {
+        showLiveDisconnected("시나리오별 실습 데이터를 확인할 수 없습니다");
         return;
       }
       // 2) 렌더 단계: 연결은 성공했으므로 렌더 오류를 연결 실패로 표시하지 않는다.
@@ -1408,12 +1441,18 @@
     function startLivePolling() {
       stopLivePolling();
       setConn("connecting", "연결 확인 중…");
-      pollLive();
-      pollTimer = window.setInterval(pollLive, POLL_MS);
+      pollController = new AbortController();
+      const { signal } = pollController;
+      const scenario = state.scenarioId;
+      const poll = () => pollLive(scenario, signal);
+      poll();
+      pollTimer = window.setInterval(poll, POLL_MS);
     }
 
     function stopLivePolling() {
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      pollController?.abort();
+      pollController = null;
     }
 
     function setMode(mode) {
@@ -1431,6 +1470,12 @@
 
     live.learnButton.addEventListener("click", () => setMode("learn"));
     live.liveButton.addEventListener("click", () => setMode("live"));
+
+    document.addEventListener("wfsat:scenariochange", () => {
+      stopLivePolling();
+      renderLive(null);
+      if (!live.liveView.hidden && !document.hidden) startLivePolling();
+    });
 
     // 탭이 백그라운드일 때는 폴링을 멈춰 불필요한 요청을 줄임
     document.addEventListener("visibilitychange", () => {
@@ -1503,34 +1548,25 @@
     const HELP_WORDS = new Set(["help", "?", "h", "도움말", "도움", "명령", "명령어"]);
 
     // 단계별 진행 추적: 사용자가 실제로 실행한 단계 명령을 기억(신호가 없는 단계용).
-    const RAN_KEY = "wfsat.ranSteps";
     const STEP_KEYS = [
       "bash evil_twin/lab_victim_ap.sh", "bash evil_twin/et_scan.sh",
       "bash evil_twin/et_sniffing_attack.sh", "python3 detector/et_detector.py",
       "bash beacon_flood/et_beacon_flood.sh", "bash beacon_flood/et_capture.sh"
     ];
-    let ranSteps = new Set();
-    try {
-      const v = JSON.parse(localStorage.getItem(RAN_KEY) || "[]");
-      if (Array.isArray(v)) ranSteps = new Set(v);
-    } catch (e) {}
+    const ranStepsByScenario = new Map();
 
-    function markRan(cmd) {
+    function markRan(cmd, scenario) {
       let core = (cmd || "").trim();
       while (core.toLowerCase().startsWith("sudo ")) core = core.slice(5).trimStart();
       // 별칭이면 실제 명령으로 바꿔 STEP_KEYS(실제 prefix)와 비교
       const first = core.split(/\s+/)[0];
       const c = findCmd(first);
       const resolved = c ? (c.prefix + core.slice(first.length)) : core;
-      let changed = false;
-      STEP_KEYS.forEach((k) => {
-        if (resolved === k || resolved.startsWith(k + " ")) {
-          if (!ranSteps.has(k)) { ranSteps.add(k); changed = true; }
-        }
-      });
-      if (changed) {
-        try { localStorage.setItem(RAN_KEY, JSON.stringify([...ranSteps])); } catch (e) {}
-      }
+      const step = STEP_KEYS.find((key) => resolved === key || resolved.startsWith(key + " "));
+      if (!step) return;
+      const ranSteps = ranStepsByScenario.get(scenario) || new Set();
+      ranSteps.add(step);
+      ranStepsByScenario.set(scenario, ranSteps);
     }
 
     function setBadge(startState, text) {
@@ -1539,13 +1575,27 @@
       badge.textContent = text;
     }
 
-    function clearEmpty() {
-      const empty = logEl.querySelector(".exec-log-empty");
-      if (empty) empty.remove();
+    const emptyLog = logEl.querySelector(".exec-log-empty");
+
+    function updateConsoleVisibility() {
+      let hasEntries = false;
+      for (const entry of logEl.querySelectorAll("[data-console-scenario]")) {
+        entry.hidden = entry.dataset.consoleScenario !== state.scenarioId;
+        if (!entry.hidden) hasEntries = true;
+      }
+      if (emptyLog) emptyLog.hidden = hasEntries;
+      logEl.scrollTop = logEl.scrollHeight;
     }
 
+    function appendConsoleRecord(entry) {
+      entry.dataset.consoleScenario = state.scenarioId;
+      logEl.appendChild(entry);
+      updateConsoleVisibility();
+    }
+
+    document.addEventListener("wfsat:scenariochange", updateConsoleVisibility);
+
     function appendEntry(cmd) {
-      clearEmpty();
       const entry = document.createElement("div");
       entry.className = "exec-entry is-pending";
       const cmdEl = document.createElement("code");
@@ -1556,8 +1606,7 @@
       meta.textContent = "실행 중…";
       entry.appendChild(cmdEl);
       entry.appendChild(meta);
-      logEl.appendChild(entry);
-      logEl.scrollTop = logEl.scrollHeight;
+      appendConsoleRecord(entry);
       return { entry, meta };
     }
 
@@ -1648,7 +1697,7 @@
         const res = await fetch(EXEC_ENDPOINT, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ command: cmd }),
+          body: JSON.stringify({ command: cmd, scenario: ref.entry.dataset.consoleScenario }),
         });
         let data;
         try {
@@ -1661,7 +1710,7 @@
         } else {
           fillEntry(ref, data);
         }
-        if (data && data.ok) markRan(cmd); // 성공한 단계 명령을 진행 상황에 반영
+        if (data && data.ok) markRan(cmd, ref.entry.dataset.consoleScenario);
       } catch (err) {
         fillEntry(ref, { ok: false, error: "브리지 서버에 연결할 수 없습니다." });
       } finally {
@@ -1754,7 +1803,7 @@
         desc: "공격이 도는 동안 수집된 pcap을 분석해 가짜 AP를 탐지합니다. 탐지를 한 번 실행하면 다음 단계로 넘어갑니다.",
         actions: [
           { cmd: "capture", desc: "① 관리 프레임 캡처 → pcap" },
-          { cmd: "detect", desc: "② pcap 분석 (예: detect /tmp/et_logs/capture_*.pcap --json /tmp/et_logs/detect.json)" }
+          { cmd: "detect", desc: "② 해당 실습의 PCAP 분석 (예: detect capture.pcap --scenario evil-twin)" }
         ],
         status: (s) => s.attackRunning
           ? ("공격 진행 중" + (s.essid ? " (대상 " + s.essid + (s.elapsedText ? ", 경과 " + s.elapsedText : "") + ")" : "") + ". 캡처 후 탐지를 실행하세요.")
@@ -1800,7 +1849,7 @@
         title: "③ Beacon Flood 탐지",
         desc: "캡처한 pcap을 분석합니다. 같은 base 이름의 숫자형 SSID가 서로 다른 BSSID로 다수(기본 8개+) 잡히면 Beacon Flood로 탐지됩니다(신호 S4).",
         actions: [
-          { cmd: "detect", desc: "pcap 분석 (예: detect /tmp/et_logs/capture_*.pcap --json /tmp/et_logs/detect.json)" }
+          { cmd: "detect", desc: "해당 실습의 PCAP 분석 (예: detect capture.pcap --scenario beacon-flood)" }
         ],
         status: (s) => s.beaconFindings > 0
           ? ("Beacon Flood " + s.beaconFindings + "건 탐지됨.")
@@ -1831,8 +1880,9 @@
       return null;
     }
 
-    function readState() {
-      const d = window.__wfsatLive || null;
+    function readState(scenario) {
+      const d = window.__wfsatLive?.scenario === scenario ? window.__wfsatLive : null;
+      const ranSteps = ranStepsByScenario.get(scenario) || new Set();
       const summary = (d && d.summary) || null;
       const det = (d && d.detections) || {};
       const findings = Array.isArray(det.findings) ? det.findings : [];
@@ -1919,16 +1969,17 @@
     }
 
     function printHelp(forceTrack) {
-      clearEmpty();
       if (commandInfo?.report_only) {
         const hint = document.createElement("p");
         hint.className = "exec-log-empty";
         hint.textContent = "report를 입력하면 저장된 탐지 결과를 조회합니다.";
-        logEl.appendChild(hint);
-        logEl.scrollTop = logEl.scrollHeight;
+        appendConsoleRecord(hint);
         return;
       }
-      const state = readState();
+      const defaultTrack = { "evil-twin": "evil", "beacon-flood": "beacon" }[state.scenarioId];
+      const selectedTrack = forceTrack || defaultTrack;
+      const guideScenario = { evil: "evil-twin", beacon: "beacon-flood" }[selectedTrack] || state.scenarioId;
+      const progress = readState(guideScenario);
 
       const wrap = document.createElement("div");
       wrap.className = "exec-entry is-help";
@@ -1937,16 +1988,15 @@
       cmdEl.textContent = "help" + (forceTrack ? " " + forceTrack : "");
       wrap.appendChild(cmdEl);
 
-      const track = forceTrack || chooseTrack(state);
+      const track = selectedTrack || chooseTrack(progress);
       if (!track || !TRACKS[track]) {
-        renderChooser(wrap, state);
-        logEl.appendChild(wrap);
-        logEl.scrollTop = logEl.scrollHeight;
+        renderChooser(wrap, progress);
+        appendConsoleRecord(wrap);
         return;
       }
 
       const steps = TRACKS[track].steps;
-      const idx = currentStepIndex(steps, state);
+      const idx = currentStepIndex(steps, progress);
       const step = steps[idx];
 
       // 트랙 라벨 + 진행 위치
@@ -1965,7 +2015,7 @@
       title.textContent = "단계 " + (idx + 1) + "/" + steps.length + " · " + step.title;
       now.appendChild(title);
 
-      if (!state.liveKnown) {
+      if (!progress.liveKnown) {
         const warn = document.createElement("p");
         warn.className = "exec-help-note";
         warn.textContent = "※ 실습 데이터를 아직 못 불러왔습니다. 실습 모드에서 잠시 후 다시 help 를 입력하면 진행 상황이 반영됩니다.";
@@ -1974,7 +2024,7 @@
 
       const statusP = document.createElement("p");
       statusP.className = "exec-help-status";
-      statusP.textContent = "지금: " + (typeof step.status === "function" ? step.status(state) : step.status);
+      statusP.textContent = "지금: " + (typeof step.status === "function" ? step.status(progress) : step.status);
       now.appendChild(statusP);
 
       const descP = document.createElement("p");
@@ -2003,18 +2053,15 @@
       now.appendChild(hint);
 
       wrap.appendChild(now);
-      logEl.appendChild(wrap);
-      logEl.scrollTop = logEl.scrollHeight;
+      appendConsoleRecord(wrap);
     }
 
     function resetProgress() {
-      ranSteps.clear();
-      try { localStorage.removeItem(RAN_KEY); } catch (e) {}
-      clearEmpty();
+      ranStepsByScenario.delete(state.scenarioId);
       const p = document.createElement("p");
       p.className = "exec-log-empty";
       p.textContent = "진행 상황을 처음으로 되돌렸습니다. help 를 입력해 1단계부터 시작하세요.";
-      logEl.appendChild(p);
+      appendConsoleRecord(p);
     }
 
     form.addEventListener("submit", (event) => {

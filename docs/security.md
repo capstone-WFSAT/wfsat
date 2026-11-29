@@ -2,7 +2,7 @@
 
 본인 기기에서 원격 열람할 때는 브리지를 일반 사용자로 실행하고 `WFSAT_ENABLE_EXEC=0`을 설정한다. 브리지 HTTP 포트는 루프백에 유지하고, 접속은 SSH 키 인증을 거친다. [SSH 원격 열람 가이드](remote-access.md)
 
-콘솔에서 저장된 탐지 결과도 조회하려면 `WFSAT_REPORT_ONLY=1`과 `WFSAT_ENABLE_EXEC=1`을 함께 설정한다. 이 모드는 루프백에서만 시작할 수 있으며, `report`는 서버에서 지정한 탐지 파일을 읽어 표시한다.
+콘솔에서 저장된 탐지 결과도 조회하려면 `WFSAT_REPORT_ONLY=1`과 `WFSAT_ENABLE_EXEC=1`을 함께 설정한다. 이 모드는 루프백에서만 시작할 수 있으며, 실습 탭의 `report`는 선택한 시나리오의 서버 측 탐지 파일을 읽는다.
 
 > 대시보드 명령 콘솔(`/api/exec`)을 root 권한으로 운영할 때의 보안 이슈와 완화 방법 정리.
 > 관련 코드: `bridge.py` (명령 실행), `dashboard_html/` (콘솔 UI)

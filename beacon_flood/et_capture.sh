@@ -96,4 +96,4 @@ if [ ! -s "${_pcap}" ]; then
 fi
 
 echo "[+] 캡처 완료: ${_pcap}"
-echo "    분석:  detect ${_pcap} --json ${_log_dir}/detect.json"
+echo "    분석 결과를 실습 탭에 표시하려면 --scenario에 캡처를 수집한 시나리오 ID를 지정하세요."

@@ -164,7 +164,7 @@ else
 fi
 channel="${WPS_CHANNEL:-0}"
 if command -v log_init > /dev/null 2>&1; then
-	log_init
+	log_init "wps"
 fi
 
 # --- reaver 출력 파싱: WPS PIN / WPA PSK 획득 시 credential_captured 기록 ---

@@ -14,7 +14,7 @@
 
 환경변수로 경로 조정 가능:
   WFSAT_LOG_DIR      기본 /tmp/et_logs          (et_config.conf 의 log_dir 과 맞출 것)
-  WFSAT_DETECT_JSON  기본 <LOG_DIR>/detect.json (et_detector.py --json 저장 경로)
+  WFSAT_DETECT_JSON  시나리오를 생략한 기존 조회용 파일 (기본 <LOG_DIR>/detect.json)
   WFSAT_STATIC_DIR   기본 <스크립트 폴더>/dashboard_html
   WFSAT_HOST         기본 127.0.0.1
   WFSAT_PORT         기본 5000
@@ -44,6 +44,7 @@ import threading
 import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -64,6 +65,7 @@ else:
 
 LOG_DIR = os.environ.get("WFSAT_LOG_DIR", "/tmp/et_logs")
 DETECT_JSON = os.environ.get("WFSAT_DETECT_JSON", os.path.join(LOG_DIR, "detect.json"))
+LAB_SCENARIOS = {"evil-twin", "beacon-flood", "karma", "arp-spoofing", "wps"}
 STATIC_DIR = os.environ.get("WFSAT_STATIC_DIR", _DEFAULT_STATIC)
 HOST = os.environ.get("WFSAT_HOST", "127.0.0.1")
 PORT = int(os.environ.get("WFSAT_PORT", "5000"))
@@ -301,13 +303,13 @@ def exec_job_log(job_id, offset):
             "offset": new_offset, "running": bool(running), "returncode": returncode}
 
 
-def run_command(cmd):
+def run_command(cmd, *, scenario=None):
     """화이트리스트 검증 후 명령을 실행하고 결과 dict 를 반환한다."""
     cmd = (cmd or "").strip()
     if REPORT_ONLY:
         if cmd != "report":
             return {"ok": False, "command": cmd, "error": "report 명령만 사용할 수 있습니다."}
-        report = read_detections()
+        report = read_detections(scenario=scenario)
         report.pop("beacon_timeline", None)
         report = json.dumps(report, ensure_ascii=False, indent=2)
         return {"ok": True, "command": cmd, "stdout": _clip_output(report)}
@@ -366,9 +368,8 @@ def exec_commands_info():
         ],
     }
 
-# 웹훅으로 들어온 이벤트를 담아두는 링 버퍼(최근 500개). 서버 재시작 시 비며,
-# 그 경우 GET /api/state 는 로그 디렉토리의 최신 .jsonl 파일에서 이벤트를 복원한다.
-_EVENTS = deque(maxlen=500)
+# 웹훅 이벤트는 시나리오별로 최근 500개를 보관한다.
+_EVENTS = {scenario: deque(maxlen=500) for scenario in (*LAB_SCENARIOS, None)}
 _EVENTS_LOCK = threading.Lock()
 
 MAX_EVENTS_OUT = 100  # 응답에 포함할 최근 이벤트 개수
@@ -383,27 +384,38 @@ def _read_json_file(path):
         return None
 
 
-def read_summary():
+def read_summary(scenario=None):
     """et_summary.json 을 읽는다. 없으면 None."""
-    return _read_json_file(os.path.join(LOG_DIR, "et_summary.json"))
+    directory = os.path.join(LOG_DIR, "scenarios", scenario) if scenario else LOG_DIR
+    summary = _read_json_file(os.path.join(directory, "et_summary.json"))
+    if scenario is not None and (not isinstance(summary, dict) or summary.get("scenario") != scenario):
+        return None
+    return summary
 
 
-def read_detections():
+def read_detections(*, scenario=None, include_association=False):
     """et_detector.py --json 결과를 읽는다. 없으면 빈 구조."""
-    data = _read_json_file(DETECT_JSON)
-    if not isinstance(data, dict):
+    if scenario is not None and scenario not in LAB_SCENARIOS:
         return {"ap_table": [], "findings": []}
-    return {
+    path = os.path.join(LOG_DIR, "scenarios", scenario, "detect.json") if scenario else DETECT_JSON
+    data = _read_json_file(path)
+    if not isinstance(data, dict) or (scenario is not None and data.get("scenario") != scenario):
+        return {"ap_table": [], "findings": []}
+    detections = {
         "ap_table": data.get("ap_table") or [],
         "findings": data.get("findings") or [],
         "beacon_timeline": data.get("beacon_timeline"),
     }
+    if include_association:
+        detections["association_timeline"] = data.get("association_timeline")
+    return detections
 
 
-def _events_from_logfile():
+def _events_from_logfile(scenario=None):
     """웹훅 버퍼가 비었을 때, 로그 디렉토리의 최신 .jsonl 에서 이벤트를 복원한다."""
     try:
-        files = glob.glob(os.path.join(LOG_DIR, "*.jsonl"))
+        directory = os.path.join(LOG_DIR, "scenarios", scenario) if scenario else LOG_DIR
+        files = glob.glob(os.path.join(directory, "*.jsonl"))
         if not files:
             return []
         newest = max(files, key=os.path.getmtime)
@@ -414,39 +426,40 @@ def _events_from_logfile():
                 if not line:
                     continue
                 try:
-                    events.append(json.loads(line))
+                    event = json.loads(line)
                 except ValueError:
                     continue
+                if isinstance(event, dict) and event.get("scenario") == scenario:
+                    events.append(event)
         return events[-MAX_EVENTS_OUT:]
     except OSError:
         return []
 
 
-def read_events():
+def read_events(scenario=None):
     """실시간 이벤트 목록.
 
     로그 파일(.jsonl)을 우선 소스로 삼는다. 로거가 파일에 동기적으로 기록하므로
     브리지를 공격 도중 재시작해도 전체 이력이 보인다. 로그 파일이 없을 때
     (예: 브리지를 로그와 다른 호스트에서 실행)만 웹훅 버퍼로 폴백한다.
     """
-    events = _events_from_logfile()
+    events = _events_from_logfile(scenario)
     if events:
         return events
     with _EVENTS_LOCK:
-        return list(_EVENTS)[-MAX_EVENTS_OUT:]
+        return list(_EVENTS[scenario])[-MAX_EVENTS_OUT:]
 
 
-def build_state():
-    """대시보드가 폴링하는 통합 상태. 데이터가 없어도 항상 유효한 구조."""
-    summary = read_summary()
-    status = "idle"
-    if isinstance(summary, dict) and summary.get("status"):
-        status = summary["status"]  # running | stopped
+def build_state(scenario=None):
+    """선택한 시나리오의 실습 상태. 출처가 없는 자료는 레거시 요청에서만 읽는다."""
+    show_host = not REPORT_ONLY and (scenario is None or scenario in LAB_SCENARIOS)
+    summary = read_summary(scenario) if show_host else None
     return {
-        "status": status,
-        "summary": summary,          # dict 또는 None
-        "events": read_events(),     # list (빈 배열 가능)
-        "detections": read_detections(),
+        "scenario": scenario,
+        "status": summary.get("status", "idle") if isinstance(summary, dict) else "idle",
+        "summary": summary,
+        "events": read_events(scenario) if show_host else [],
+        "detections": read_detections(scenario=scenario, include_association=not REPORT_ONLY),
     }
 
 
@@ -494,22 +507,18 @@ class Handler(BaseHTTPRequestHandler):
             if REPORT_ONLY or not EXEC_ENABLED:
                 self._send_json({"ok": False, "error": "비활성화됨"}, code=403)
                 return
-            from urllib.parse import urlparse, parse_qs
             q = parse_qs(urlparse(self.path).query)
             job_id = (q.get("job") or [""])[0]
             offset = (q.get("offset") or ["0"])[0]
             self._send_json(exec_job_log(job_id, offset))
             return
         if path == "/api/state":
+            scenario = parse_qs(urlparse(self.path).query, keep_blank_values=True).get("scenario", [None])[0]
             try:
-                if REPORT_ONLY:
-                    state = {"status": "idle", "summary": None, "events": [], "detections": read_detections()}
-                else:
-                    state = build_state()
-                self._send_json(state)
+                self._send_json(build_state(scenario))
             except Exception as exc:  # 어떤 경우에도 500 대신 빈 상태
                 self._send_json({
-                    "status": "idle", "summary": None,
+                    "scenario": scenario, "status": "idle", "summary": None,
                     "events": [], "detections": {"ap_table": [], "findings": []},
                     "error": str(exc),
                 })
@@ -534,8 +543,14 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._send_json({"error": "invalid json"}, code=400)
             return
+        scenario = event.get("scenario") if isinstance(event, dict) else None
+        if not isinstance(event, dict) or (scenario is not None and (
+            not isinstance(scenario, str) or scenario not in LAB_SCENARIOS
+        )):
+            self._send_json({"error": "invalid event scenario"}, code=400)
+            return
         with _EVENTS_LOCK:
-            _EVENTS.append(event)
+            _EVENTS[scenario].append(event)
         self._send_json({"ok": True})
 
     def _handle_exec(self):
@@ -563,7 +578,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         cmd = payload["command"]
         try:
-            result = run_command(cmd)
+            scenario = payload.get("scenario")
+            if scenario is not None and not isinstance(scenario, str):
+                self._send_json({"ok": False, "error": "invalid scenario"}, code=400)
+                return
+            result = run_command(cmd, scenario=scenario)
         except Exception as exc:  # 어떤 실행 오류도 500 대신 JSON 으로
             result = {"ok": False, "command": cmd,
                       "error": "실행 중 오류: %s" % exc}

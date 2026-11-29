@@ -26,7 +26,7 @@
 WFSAT_HOST=127.0.0.1 WFSAT_PORT=5000 WFSAT_REPORT_ONLY=1 WFSAT_ENABLE_EXEC=1 python3 bridge.py
 ```
 
-실습 탭 콘솔에서 `report`를 입력하면 `WFSAT_DETECT_JSON`에 지정된 탐지 결과의 AP 목록과 탐지 항목이 표시된다. 기본 경로는 `/tmp/et_logs/detect.json`이다. 결과가 없으면 빈 목록을 표시한다. 이 모드는 인자 없는 `report`만 허용하고, 이벤트 입력 및 실행 로그 조회에는 `403`을 반환한다.
+실습 탭 콘솔에서 `report`를 입력하면 선택한 시나리오의 `<WFSAT_LOG_DIR>/scenarios/<ID>/detect.json`에서 AP 목록과 탐지 항목을 읽는다. 결과가 없으면 빈 목록을 표시한다. 기존 API에서 시나리오를 생략한 `report` 요청은 `WFSAT_DETECT_JSON`에 지정된 파일을 읽는다. 이 모드는 인자 없는 `report`만 허용하고, 이벤트 입력 및 실행 로그 조회에는 `403`을 반환한다.
 
 탐지 결과에 Beacon 타임라인이 포함되어 있으면 같은 실습 탭의 **Beacon Flood 패킷 분석**에서 초별 프레임을 열람할 수 있다.
 
