@@ -840,6 +840,8 @@
     if (karmaReconnectObservationPanel) karmaReconnectObservationPanel.hidden = scenario.id !== "karma";
     const arpObservationPanel = $("arpObservationPanel");
     if (arpObservationPanel) arpObservationPanel.hidden = scenario.id !== "arp-spoofing";
+    const wpsObservationPanel = $("wpsObservationPanel");
+    if (wpsObservationPanel) wpsObservationPanel.hidden = scenario.id !== "wps";
     updatePlaybackUi();
   }
 
@@ -1045,6 +1047,10 @@
 
   initObservationForm("arpObservation", "wfsat.arpObservation", () => {
     return "확인할 수 없는 항목은 비워 두세요. 연결 이상에는 여러 원인이 있을 수 있으므로 기기에서 확인한 게이트웨이 정보와 센서의 ARP Reply를 관찰 시각에 맞춰 비교하세요.";
+  });
+
+  initObservationForm("wpsObservation", "wfsat.wpsObservation", () => {
+    return "등록 실패에는 여러 원인이 있을 수 있습니다. 알림이 반복됐는지 확인하고, 같은 시각의 관리 기록이나 센서 메시지가 있다면 함께 검토하세요.";
   });
 
   /* =====================================================================

@@ -590,6 +590,49 @@
             <p id="arpObservationStatus" role="status"></p>
           </form>
         </section>
+        <section id="wpsObservationPanel" class="panel victim-observation" aria-labelledby="wpsObservationHeading" hidden>
+          <h3 id="wpsObservationHeading">WPS · 등록 상태와 실패 알림 관찰 기록</h3>
+          <p>장비의 화면이나 표시등에서 직접 확인한 내용을 기록하세요. 확인하기 어려운 항목은 비워 둘 수 있습니다. 기록은 이 브라우저에 저장됩니다.</p>
+          <form id="wpsObservationForm" autocomplete="off">
+            <fieldset>
+              <legend>피해 장비 · 화면 및 표시등</legend>
+              <label>관찰 시각 (현지 시간)<input name="observedAt" type="datetime-local"></label>
+              <label>표시된 등록 상태
+                <select name="registrationState">
+                  <option value="">미확인</option>
+                  <option value="in-progress">등록 진행 중</option>
+                  <option value="completed">등록 완료 표시</option>
+                  <option value="failed">등록 실패 표시</option>
+                  <option value="no-indicator">등록 관련 표시를 보지 못함</option>
+                </select>
+              </label>
+              <label>실패 알림 문구나 표시등의 변화<textarea name="deviceNotes" rows="3" maxlength="500"></textarea></label>
+            </fieldset>
+            <fieldset>
+              <legend>공유기 관리 화면</legend>
+              <label>확인한 메뉴, 등록 상태 또는 실패 기록과 시각<textarea name="adminNotes" rows="3" maxlength="500"></textarea></label>
+            </fieldset>
+            <fieldset>
+              <legend>센서 PCAP · WPS 메시지</legend>
+              <label>확인한 메시지 종류와 시각 또는 프레임 번호<textarea name="sensorNotes" rows="3" maxlength="500"></textarea></label>
+            </fieldset>
+            <fieldset>
+              <legend>내 판단</legend>
+              <label>판단
+                <select name="judgment">
+                  <option value="">선택</option>
+                  <option value="review">의심</option>
+                  <option value="undetermined">판단 보류</option>
+                  <option value="unchanged">관찰한 범위에서 이상 없음</option>
+                </select>
+              </label>
+              <label>판단 근거<textarea name="notes" rows="3" maxlength="500"></textarea></label>
+            </fieldset>
+            <button type="submit">기록 저장</button>
+            <p id="wpsObservationHint"></p>
+            <p id="wpsObservationStatus" role="status"></p>
+          </form>
+        </section>
         <section class="panel live-status-panel" aria-labelledby="liveStatusHeading">
           <div class="panel-heading compact">
             <div>
