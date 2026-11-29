@@ -37,6 +37,10 @@ sudo WPS_PIXIE=0 WPS_BSSID=AA:BB:CC:11:22:33 bash wps/et_wps_attack.sh
 종료는 **Ctrl+C**(또는 `stop`). reaver 종료, 인터페이스 managed 복구,
 `attack_stop` 기록까지 자동 정리된다.
 
+## 정상 등록과 반복 실패 비교
+
+**WPS → 학습**의 비교 표는 등록 시도별 대표 메시지를 순서대로 보여 준다. 정상 예시에서는 완료 메시지(`WSC_Done`), 반복 실패 예시에서는 거절 메시지(`WSC_NACK`)가 관측된다. 실패가 반복되면 장비의 등록 표시나 관리 기록을 함께 확인한다. [WSC 메시지 유형](https://www.w1.fi/wpa_supplicant/devel/wps_8h.html)
+
 ## 대시보드 연동
 
 reaver 출력에서 **WPS PIN / WPA PSK** 를 찾으면 `credential_captured` 이벤트로

@@ -343,6 +343,31 @@
         <p>정상 구간에서는 같은 IP에 기준 MAC만 보고됩니다. 의심 구간에서는 두 MAC이 같은 IP에 번갈아 보고됩니다. 게이트웨이 교체나 장애 조치로도 MAC이 바뀔 수 있으므로, 변경 이력과 기기가 실제로 사용한 MAC을 함께 확인하세요.</p>
       </article>
 
+      <article id="wpsLearningPanel" class="panel association-panel" aria-labelledby="wpsLearningHeading" hidden>
+        <h3 id="wpsLearningHeading">WPS · 정상 등록과 반복 실패 비교</h3>
+        <p>데이터 출처 · 학습용 예시. 각 등록 시도에서 관측한 대표 메시지를 순서대로 확인하세요.</p>
+        <div class="table-scroll" tabindex="0" aria-label="WPS 등록 시도별 메시지 순서와 결과">
+          <table class="live-detect-table">
+            <thead>
+              <tr>
+                <th scope="col">등록 시도</th>
+                <th scope="col">시작</th>
+                <th scope="col">등록 메시지 교환</th>
+                <th scope="col">결과를 보여 주는 메시지</th>
+                <th scope="col">등록 결과</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">정상 예시</th><td><code>WSC_Start</code></td><td><code>WSC_MSG</code> 교환</td><td><code>WSC_Done</code></td><td>등록 완료</td></tr>
+              <tr><th scope="row">실패 예시 · 첫 시도</th><td><code>WSC_Start</code></td><td><code>WSC_MSG</code> 교환</td><td><code>WSC_NACK</code></td><td>등록 실패</td></tr>
+              <tr><th scope="row">실패 예시 · 두 번째 시도</th><td><code>WSC_Start</code></td><td><code>WSC_MSG</code> 교환</td><td><code>WSC_NACK</code></td><td>등록 실패</td></tr>
+              <tr><th scope="row">실패 예시 · 세 번째 시도</th><td><code>WSC_Start</code></td><td><code>WSC_MSG</code> 교환</td><td><code>WSC_NACK</code></td><td>등록 실패</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>두 예시 모두 등록 메시지를 교환합니다. 정상 예시에서는 완료 메시지가 보이고, 실패 예시에서는 교환 도중 거절이 반복됩니다. 원인을 판단할 때는 장비의 등록 표시나 관리 기록도 함께 확인하세요.</p>
+      </article>
+
       <section id="checkpointSection" class="panel checkpoint-panel" aria-labelledby="checkpointHeading">
         <div class="checkpoint-heading">
           <div>

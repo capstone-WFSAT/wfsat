@@ -199,6 +199,8 @@ sudo ARP_TARGET=192.168.10.24 ARP_GATEWAY=192.168.10.1 ARP_IFACE=eth0 bash arp_s
 
 ### WPS 공격 — `wps/et_wps_attack.sh`
 
+**WPS → 학습 → 정상 등록과 반복 실패 비교**에서 등록 시도별 대표 메시지와 결과를 살펴본다. 시작과 메시지 교환은 공통이며, 예시에 따라 완료 또는 거절 메시지가 관측된다. [학습 예시 읽는 방법](wps/README.md#정상-등록과-반복-실패-비교)
+
 WPS PIN(8자리)의 설계 약점을 공격해 WPA/WPA2 비밀번호(PSK)를 얻는다. 기본은 **pixie-dust**(오프라인, 빠름), `WPS_PIXIE=0` 이면 온라인 PIN brute.
 
 ```bash

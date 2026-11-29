@@ -250,6 +250,7 @@
     $("beaconLearningPanel").hidden = scenario.id !== "beacon-flood";
     $("karmaLearningPanel").hidden = scenario.id !== "karma";
     $("arpLearningPanel").hidden = scenario.id !== "arp-spoofing";
+    $("wpsLearningPanel").hidden = scenario.id !== "wps";
     elements.learningDuration.textContent = `약 ${learning.estimatedMinutes}분`;
     elements.learningObjectiveList.innerHTML = learning.objectives.map((objective) => `<li>${escapeHtml(objective)}</li>`).join("");
   }
