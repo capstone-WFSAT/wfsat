@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import queue
 import shutil
+import shlex
 import signal
 import subprocess
 import sys
@@ -44,6 +45,7 @@ class Session:
         self.queue = queue.Queue(maxsize=20000)
         self.evidence = Evidence(started=now())
         self.processes, self.logs, self.ready = {}, {}, {}
+        self.commands = []
         self.readers = []
         self.capture_started = {}
         self.stopping = False
@@ -73,6 +75,7 @@ class Session:
         finally:
             log.close()
         self.processes[name] = proc
+        self.commands.append({"name": name, "time": now(), "command": shlex.join([str(arg) for arg in argv])})
         return proc
 
     def _read_capture(self, proc, name, filename):
@@ -248,7 +251,7 @@ class Session:
                 "cleanup_complete": self.cleanup_complete,
                 "updated": now(), "started": self.evidence.started, "pid": os.getpid(),
                 "roles": self.pool.describe(), "uplink": getattr(self, "uplink", None),
-                "host_ready": self.ready,
+                "host_ready": self.ready, "commands": self.commands[-30:],
                 "attack_status": self.attack_status, "errors": self.errors[-20:], "warnings": self.warnings[-40:],
                 "evidence": self.evidence.snapshot(), "files": [p.name for p in (self.output / "private").glob("*.pcapng")],
                 "capture": {source: {"started": started, "status": "stopped" if self.status in ("finished", "failed") else

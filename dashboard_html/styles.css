@@ -3178,3 +3178,13 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
 /* 패킷에서 확인한 관련 근거만 강조 */
 .live-status-pair .is-evidence,
 .evil-experience .is-evidence { color: var(--red); }
+
+.practice-command-guide { padding: 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--panel-soft); }
+.practice-command-guide h4 { margin: 10px 0; font-size: 0.95rem; }
+.practice-command-guide p { font-size: 0.84rem; line-height: 1.65; }
+#practiceGuideCommand { display: block; padding: 10px; margin: 12px 0; color: var(--cyan); background: var(--bg); border-radius: 6px; overflow-wrap: anywhere; }
+#practiceGuideCommand[hidden] { display: none; }
+.practice-command-details { margin: 16px 0; font-size: 0.8rem; }
+.practice-command-details summary { cursor: pointer; }
+.practice-command-details pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); padding: 10px; border-radius: 6px; }
+.practice-command-details article + article { border-top: 1px solid var(--border); margin-top: 12px; }

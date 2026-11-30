@@ -1687,8 +1687,23 @@
     }
     document.addEventListener("wfsat:practicestate", updateNormalApControls);
     for (const [id, action] of [["evilApStart", "start"], ["evilApReset", "stop"], ["evilAttackStart", "attack"], ["evilAttackStop", "stop-attack"], ["practiceStart", "start"], ["practiceStop", "stop"]]) {
-      $(id)?.addEventListener("click", () => { if (!$(id).disabled) runCommand(`session ${action}`); });
+      $(id)?.addEventListener("click", () => {
+        if ($(id).disabled) return;
+        if (state.scenarioId === "evil-twin" && ["start", "attack"].includes(action)) fillCommand(`session ${action}`);
+        else runCommand(`session ${action}`);
+      });
     }
+
+    function fillCommand(command) {
+      if (running || input.disabled) return;
+      input.value = command;
+      input.focus();
+      input.setSelectionRange(command.length, command.length);
+    }
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest?.("[data-command-value]");
+      if (button && !button.disabled) fillCommand(button.dataset.commandValue);
+    });
 
     async function runCommand(cmd) {
       if (running) return;
@@ -1756,7 +1771,7 @@
         real.textContent = "실행 → " + c.prefix;
         b.appendChild(real);
       }
-      b.addEventListener("click", () => runOrFill(token));
+      b.addEventListener("click", () => state.scenarioId === "evil-twin" ? fillCommand(token) : runOrFill(token));
       return b;
     }
 
@@ -1772,10 +1787,10 @@
     // 신호가 없는 단계(AP 띄우기 등)는 사용자가 그 명령을 실제로 실행했는지로 판단한다.
     // ── 트랙 1: Evil Twin (스니핑) ─────────────────────────
     const STEPS_EVIL = [
-      {key: "ap", stage: "setup", name: "AP 광고", title: "① 정상 AP와 캡처 시작", desc: "오른쪽 세션 시작 버튼으로 장치를 배정하고 정상 AP와 연속 캡처를 시작하세요.", status: () => "프로세스 상태가 아닌 Beacon 패킷을 확인합니다.", done: () => !!evilPractice.view(practiceSession).normal},
+      {key: "ap", stage: "setup", name: "AP 광고", title: "① 정상 AP와 캡처 시작", desc: "오른쪽 안내의 session start를 입력하고 실행해 정상 AP와 연속 캡처를 시작하세요.", status: () => "프로세스 상태가 아닌 Beacon 패킷을 확인합니다.", done: () => !!evilPractice.view(practiceSession).normal},
       {key: "client", stage: "setup", name: "피해자 연결", title: "② 피해자 연결 관측", desc: "피해자를 정상 AP에 연결하세요. Authentication·Association·EAPOL 프레임을 확인합니다.", status: () => "이용자 입력 없이 캡처에서 추적합니다.", done: () => !!practiceSession?.evidence?.victim},
       {key: "baseline", stage: "setup", name: "정상 기준", title: "③ 패킷 기준 자동 확보", desc: "AP 광고와 연결 수락, 키 교환 또는 데이터 관측이 모이면 정상 기준을 자동 확보합니다.", status: () => "DHCP/IP 통신은 AP 측 별도 캡처에서 확인합니다.", done: () => !!practiceSession?.evidence?.baseline},
-      {key: "attack", stage: "attack", name: "공격", title: "④ 직접 공격 시작", desc: "기준 확보 후 공격 시작 버튼을 누르세요. 정상 AP와 무선 캡처는 유지됩니다.", status: () => "가짜 AP 등장과 실제 피해자 데이터 경로는 별도 증거입니다.", actions: [{cmd: "attack", desc: "Evil Twin 세션 공격 시작"}], done: () => !!practiceSession?.evidence?.attack_at},
+      {key: "attack", stage: "attack", name: "공격", title: "④ 직접 공격 시작", desc: "기준 확보 후 session attack을 입력하고 실행하세요. 정상 AP와 무선 캡처는 유지됩니다.", status: () => "가짜 AP 등장과 실제 피해자 데이터 경로는 별도 증거입니다.", actions: [{cmd: "attack", desc: "Evil Twin 세션 공격 시작"}], done: () => !!practiceSession?.evidence?.attack_at},
       {key: "compare", stage: "detect", name: "프레임 비교", title: "⑤ 근거 프레임과 전후 필드 비교", desc: "SSID 원본·BSSID·RSN·Sequence·Retry·Reason/Status Code와 EAPOL을 확인하고, 정상 로밍 등 다른 원인을 검토하세요.", status: () => "프레임 번호를 선택하면 원본 필드를 볼 수 있습니다.", actions: [{cmd: "session stop-attack", desc: "공격만 중지"}, {cmd: "session stop", desc: "전체 종료·장치 복원"}], done: () => false}
     ];
 
@@ -2073,7 +2088,7 @@
       practiceEnabled = !!info.practice_sessions && !info.report_only;
       if (info.normal_ap_job) normalApActionStatus.textContent = "이전 방식의 정상 AP 작업이 있습니다. 기존 작업을 종료한 뒤 세션을 시작하세요.";
       updateNormalApControls();
-      input.placeholder = info.report_only ? "report (저장된 탐지 결과)" : "명령 입력 (예: help)";
+      input.placeholder = info.report_only ? "report (저장된 탐지 결과)" : "안내된 명령 입력 (예: session start · help)";
       renderHint();
     }
 

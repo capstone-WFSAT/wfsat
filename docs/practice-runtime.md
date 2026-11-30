@@ -20,7 +20,7 @@ sudo --preserve-env=DISPLAY,XAUTHORITY python3 bridge.py
 - `session stop-attack`: 가짜 AP와 deauth만 중지한다. 정상 AP와 radio 캡처는 유지한다.
 - `session stop`: 모든 세션 작업을 정리하고 배정 장치의 변경 전 모드·주소·관리 상태를 복원한다. 정리 완료 전에는 재배정하지 않는다.
 
-위 명령은 대시보드 명령창에서 사용하며 오른쪽 버튼과 같다. Evil Twin의 `ap`, `attack`, `stop`도 세션 경로로 연결된다. `stop all`은 전체 종료이다. 호환용 `ap --observe wlan1`/`ap --dashboard wlan1` 명령은 종전 단독 AP 작업이므로 새 세션과 섞어 실행하지 않는다.
+오른쪽 안내는 현재 패킷 관측 단계에 맞춰 명령·의미·관측할 프레임을 보여준다. `입력란에 넣기`는 명령을 채우기만 하며 Enter 또는 실행을 눌러야 전송된다. 피해자 접속과 패킷 확보 단계는 추가 명령 없이 진행한다. `내부 실행 명령 펼치기`에서 실제 시작한 프로세스의 시각·역할·명령을 확인한다. 전체 종료 버튼은 즉시 정리용으로 유지한다. 위 명령은 대시보드 명령창에서 사용한다. Evil Twin의 `ap`, `attack`, `stop`도 세션 경로로 연결된다. `stop all`은 전체 종료이다. 호환용 `ap --observe wlan1`/`ap --dashboard wlan1` 명령은 종전 단독 AP 작업이므로 새 세션과 섞어 실행하지 않는다.
 
 한 세션은 공격 구간을 한 번만 시작한다. 다시 공격하려면 전체 종료 후 새 세션을 만든다. 다른 시나리오를 시작하기 전에도 이전 세션을 전체 종료한다. Beacon Flood/KARMA/WPS/ARP의 기본 공격 명령은 공통 세션 관리자를 거쳐 실행된다. 공격별 세부 판정 UI 전체가 Evil Twin 수준으로 확장된 것은 아니다.
 
