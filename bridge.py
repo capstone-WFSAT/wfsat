@@ -222,6 +222,15 @@ def _run_foreground(argv, cmd):
 _EXEC_JOBS = {}          # job_id -> {"proc": Popen, "log": path, "cmd": str}
 _EXEC_JOBS_LOCK = threading.Lock()
 _EXEC_JOB_SEQ = [0]
+_NORMAL_AP_LOCK = threading.Lock()
+
+
+def _active_normal_ap():
+    with _EXEC_JOBS_LOCK:
+        for job_id, job in _EXEC_JOBS.items():
+            if job.get("normal_ap") and job["proc"].poll() is None:
+                return job_id, job["proc"]
+    return None, None
 
 
 def _new_job_id():
@@ -229,7 +238,7 @@ def _new_job_id():
     return "job_%d_%d" % (int(time.time()), _EXEC_JOB_SEQ[0])
 
 
-def _run_background(argv, cmd):
+def _run_background(argv, cmd, *, normal_ap=False):
     try:
         os.makedirs(LOG_DIR, exist_ok=True)
     except OSError:
@@ -258,7 +267,7 @@ def _run_background(argv, cmd):
         except Exception:
             pass
     with _EXEC_JOBS_LOCK:
-        _EXEC_JOBS[job_id] = {"proc": proc, "log": logpath, "cmd": cmd}
+        _EXEC_JOBS[job_id] = {"proc": proc, "log": logpath, "cmd": cmd, "normal_ap": normal_ap}
     return {"ok": True, "command": cmd, "background": True, "pid": proc.pid,
             "job": job_id, "running": True, "returncode": None, "log": logpath,
             "stdout": "실행을 시작했습니다. (PID %d) — 아래에 진행 로그가 실시간으로 "
@@ -340,6 +349,14 @@ def run_command(cmd, *, scenario=None):
     else:
         argv = tokens
     eff_cmd = " ".join(shlex.quote(a) for a in argv)
+    if tokens == ["bash", "evil_twin/lab_victim_ap.sh", "--observe", "wlan1"]:
+        if scenario != "evil-twin":
+            return {"ok": False, "error": "Evil Twin 실습에서만 정상 AP를 준비할 수 있습니다."}
+        with _NORMAL_AP_LOCK:
+            job_id, _ = _active_normal_ap()
+            if job_id:
+                return {"ok": True, "job": job_id, "running": True}
+            return _run_background(argv, eff_cmd, normal_ap=True)
     if entry.get("background"):
         return _run_background(argv, eff_cmd)
     return _run_foreground(argv, eff_cmd)
@@ -356,6 +373,7 @@ def exec_commands_info():
         }
     return {
         "enabled": EXEC_ENABLED,
+        "normal_ap_job": _active_normal_ap()[0] if EXEC_ENABLED else None,
         "timeout": EXEC_TIMEOUT,
         "commands": [
             {"label": e["label"], "prefix": e["prefix"],
@@ -527,6 +545,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        if path == "/api/normal-ap/stop":
+            if REPORT_ONLY or not EXEC_ENABLED:
+                self._send_json({"ok": False, "error": "명령 실행이 꺼져 있습니다."}, code=403)
+                return
+            self._stop_normal_ap()
+            return
         if path == "/api/exec":
             self._handle_exec()
             return
@@ -551,6 +575,26 @@ class Handler(BaseHTTPRequestHandler):
             return
         with _EVENTS_LOCK:
             _EVENTS[scenario].append(event)
+        self._send_json({"ok": True})
+
+    def _stop_normal_ap(self):
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc != self.headers.get("Host"):
+            self._send_json({"ok": False, "error": "같은 대시보드에서만 정상 AP를 종료할 수 있습니다."}, code=403)
+            return
+        requested_job = parse_qs(urlparse(self.path).query).get("job", [None])[0]
+        with _NORMAL_AP_LOCK:
+            job_id, proc = _active_normal_ap()
+            if not requested_job or requested_job != job_id:
+                self._send_json({"ok": False, "error": "해당 정상 AP가 이미 종료됐거나 다른 작업으로 바뀌었습니다."}, code=409)
+                return
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+            except OSError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, code=500)
+                return
         self._send_json({"ok": True})
 
     def _handle_exec(self):

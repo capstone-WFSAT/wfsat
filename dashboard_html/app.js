@@ -1257,7 +1257,8 @@
         latest ? "다른 AP와의 연결 프레임 관측 · 실제 접속 미확인" :
         client ? "정상 AP 접속 확인 · 이후 연결 증거 대기 중" : "증거 대기 중";
       const values = {
-        evilStepAp: run?.logUnavailable ? "AP 로그 연결 끊김" : run?.active ? (ap ? "동작 확인" : "준비 중") :
+        evilStepAp: run?.stopping ? "종료 중" :
+          run?.logUnavailable ? "AP 로그 연결 끊김" : run?.active ? (ap ? "동작 확인" : "준비 중") :
           run ? (ap ? "종료됨" : "준비 실패 · 실행 로그 확인") : "대기 중",
         evilStepClient: client ? clientState : "대기 중",
         evilStepSensor: latest ? "다른 BSSID 프레임 관측" :
@@ -1592,6 +1593,8 @@
     const input = $("execInput");
     const sendBtn = $("execSend");
     const normalApButton = $("evilApStart");
+    const normalApStop = $("evilApStop");
+    const normalApActionStatus = $("evilApActionStatus");
     if (!form || !input || !logEl) return; // 콘솔 마크업이 없으면 아무것도 안 함
 
     let running = false;
@@ -1650,8 +1653,8 @@
       logEl.scrollTop = logEl.scrollHeight;
     }
 
-    function appendConsoleRecord(entry) {
-      entry.dataset.consoleScenario = state.scenarioId;
+    function appendConsoleRecord(entry, scenario = state.scenarioId) {
+      entry.dataset.consoleScenario = scenario;
       logEl.appendChild(entry);
       updateConsoleVisibility();
     }
@@ -1661,7 +1664,7 @@
       updateConsoleVisibility();
     });
 
-    function appendEntry(cmd) {
+    function appendEntry(cmd, scenario) {
       const entry = document.createElement("div");
       entry.className = "exec-entry is-pending";
       const cmdEl = document.createElement("code");
@@ -1672,7 +1675,7 @@
       meta.textContent = "실행 중…";
       entry.appendChild(cmdEl);
       entry.appendChild(meta);
-      appendConsoleRecord(entry);
+      appendConsoleRecord(entry, scenario);
       return { entry, meta };
     }
 
@@ -1719,8 +1722,12 @@
       let stopped = false;
       let pendingLine = "";
 
-      function finishObservation() {
+      function finishObservation(terminated) {
         if (!observedRun) return;
+        if (observedRun.stopping) {
+          normalApActionStatus.textContent = terminated ? "정상 AP 작업이 종료됐습니다." : "정상 AP 종료 여부를 확인할 수 없습니다.";
+        }
+        observedRun.stopping = false;
         observedRun.active = false;
         updateNormalApControls();
       }
@@ -1769,13 +1776,13 @@
             meta.textContent = (rc === null || rc === undefined)
               ? "종료됨" : ("종료 코드 " + rc);
             if (!pre.textContent) pre.textContent = "(출력 없음)";
-            finishObservation();
+            finishObservation(true);
             return;
           }
         } else if (observedRun) {
           entry.classList.remove("is-running");
           meta.textContent = "AP 작업 로그를 찾을 수 없습니다";
-          finishObservation();
+          finishObservation(false);
           return;
         }
         window.setTimeout(tick, 1000);
@@ -1803,13 +1810,37 @@
       if (normalApButton) {
         normalApButton.disabled = running || !findCmd("ap") || !!normalApRun?.active;
       }
+      if (normalApStop) {
+        const canStop = Boolean(normalApRun?.active && normalApRun.job);
+        normalApStop.hidden = !canStop;
+        normalApStop.disabled = !canStop || normalApRun.stopping;
+      }
       document.dispatchEvent(new Event("wfsat:normalapchange"));
     }
 
     normalApButton?.addEventListener("click", () => {
       if (normalApButton.disabled || state.scenarioId !== "evil-twin") return;
+      normalApActionStatus.textContent = "";
       normalApRun = { active: true };
       runCommand("ap --observe wlan1", normalApRun);
+    });
+
+    normalApStop?.addEventListener("click", async () => {
+      const run = normalApRun;
+      if (normalApStop.disabled || state.scenarioId !== "evil-twin") return;
+      run.stopping = true;
+      normalApActionStatus.textContent = "";
+      updateNormalApControls();
+      try {
+        const res = await fetch(`/api/normal-ap/stop?job=${encodeURIComponent(run.job)}`, { method: "POST" });
+        const result = await res.json();
+        if (!res.ok || !result.ok) throw new Error(result.error || "정상 AP 종료 요청에 실패했습니다.");
+      } catch (error) {
+        if (!run.active) return;
+        run.stopping = false;
+        normalApActionStatus.textContent = error.message;
+        updateNormalApControls();
+      }
     });
 
     async function runCommand(cmd, observedRun) {
@@ -1832,6 +1863,7 @@
           data = { ok: false, error: "서버 응답을 해석할 수 없습니다 (" + res.status + ")" };
         }
         if (data && data.ok && data.job) {
+          if (observedRun) observedRun.job = data.job;
           streamJob(ref, data, observedRun);
         } else {
           fillEntry(ref, data);
@@ -2245,6 +2277,11 @@
       input.disabled = false;
       sendBtn.disabled = false;
       commandInfo = info;
+      if (info.normal_ap_job && !normalApRun) {
+        normalApRun = { active: true, job: info.normal_ap_job };
+        const ref = appendEntry("정상 AP 실행 기록 복원", "evil-twin");
+        streamJob(ref, { job: info.normal_ap_job }, normalApRun);
+      }
       updateNormalApControls();
       input.placeholder = info.report_only ? "report (저장된 탐지 결과)" : "명령 입력 (예: help)";
       renderHint();

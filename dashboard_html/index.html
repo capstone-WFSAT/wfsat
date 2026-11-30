@@ -709,7 +709,9 @@
               <div class="evil-ap-controls">
                 <span>Wi‑Fi 인터페이스 <code>wlan1</code></span>
                 <button id="evilApStart" class="exec-send" type="button" disabled>정상 AP 준비</button>
+                <button id="evilApStop" class="exec-send" type="button" hidden disabled>정상 AP 종료</button>
               </div>
+              <p id="evilApActionStatus" class="exec-note" role="status"></p>
               <ol class="evil-practice-steps" aria-live="polite">
                 <li>정상 AP 준비 · <strong id="evilStepAp">대기 중</strong></li>
                 <li>실습 기기 연결 · <strong id="evilStepClient">대기 중</strong></li>
@@ -738,6 +740,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="scenarios.js?v=2" defer></script>
-  <script src="app.js?v=8" defer></script>
+  <script src="app.js?v=9" defer></script>
 </body>
 </html>
