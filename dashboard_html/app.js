@@ -1723,14 +1723,16 @@
       let stopped = false;
       let pendingLine = "";
 
-      function finishObservation(terminated) {
+      function finishObservation(terminated, succeeded = true) {
         if (!observedRun) return;
         if (observedRun.stopping) {
-          if (terminated) {
+          if (terminated && succeeded) {
             clearNormalApProgress("정상 AP를 종료하고 진행 상황을 초기화했습니다.");
             return;
           }
-          normalApActionStatus.textContent = "정상 AP 종료 여부를 확인할 수 없습니다.";
+          normalApActionStatus.textContent = terminated
+            ? "정상 AP 정리 중 오류가 발생했습니다. 실행 로그에서 랜카드 복원 결과를 확인하세요."
+            : "정상 AP 종료 여부를 확인할 수 없습니다.";
         }
         observedRun.stopping = false;
         observedRun.active = false;
@@ -1781,7 +1783,7 @@
             meta.textContent = (rc === null || rc === undefined)
               ? "종료됨" : ("종료 코드 " + rc);
             if (!pre.textContent) pre.textContent = "(출력 없음)";
-            finishObservation(true);
+            finishObservation(true, ok);
             return;
           }
         } else if (observedRun) {

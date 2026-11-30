@@ -60,6 +60,9 @@ _dnsmasq_pid=""
 _nat_added=0
 _orig_ip_forward=""
 _nm_was_managed=0
+_ap_interface_prepared=0
+
+source "$(dirname "${BASH_SOURCE[0]}")/lab_ap_interface.sh" || exit 1
 
 # et_config.conf 의 특정 key 값을 안전하게 갱신(특수문자 포함 ESSID 대응)
 # 공격용 interface 값은 건드리지 않는다(피해 AP와 별개 어댑터이므로).
@@ -148,6 +151,8 @@ fi
 # 정리(cleanup): 종료 시 원래 상태로 복원
 # ============================================================
 function _cleanup() {
+	local exit_code=$?
+	trap '' INT TERM HUP
 	echo
 	echo "[*] Cleaning up victim AP..."
 
@@ -165,12 +170,9 @@ function _cleanup() {
 		echo "${_orig_ip_forward}" > /proc/sys/net/ipv4/ip_forward 2>/dev/null
 	fi
 
-	ip addr flush dev "${LAB_IFACE}" 2>/dev/null
-	ip link set "${LAB_IFACE}" down 2>/dev/null
-
-	# NetworkManager 관리 복원
-	if [ "${_nm_was_managed}" -eq 1 ] && command -v nmcli > /dev/null 2>&1; then
-		nmcli dev set "${LAB_IFACE}" managed yes 2>/dev/null
+	# hostapd 종료 후 AP 모드를 해제한 다음 NetworkManager에 돌려준다.
+	if ! _ap_restore_interface; then
+		exit_code=1
 	fi
 
 	# preserve_external_aps 를 원래대로(0) 되돌린다: 다음번 실제 대상 공격 때는
@@ -179,11 +181,17 @@ function _cleanup() {
 		_write_config_value "preserve_external_aps" "0" 2>/dev/null
 	fi
 
-	echo "[+] Cleanup complete."
+	if [ "$exit_code" -eq 0 ]; then
+		echo "[+] Cleanup complete."
+	else
+		echo "[!] AP stopped with an error (code ${exit_code}); check cleanup messages above."
+	fi
+	exit "$exit_code"
 }
 trap _cleanup EXIT
 trap 'exit 130' INT
-trap 'exit 143' TERM
+# The dashboard reset uses SIGTERM; restoration failures still exit nonzero.
+trap 'exit 0' TERM
 
 # ============================================================
 # 인터페이스 준비
@@ -209,23 +217,10 @@ echo
 
 mkdir -p "${_workdir}"
 
-# NetworkManager가 이 인터페이스를 잡고 있으면 hostapd가 실패하므로 관리 해제
-if command -v nmcli > /dev/null 2>&1; then
-	_nm_state=$(nmcli -t -f GENERAL.STATE dev show "${LAB_IFACE}" 2>/dev/null)
-	if [ -n "${_nm_state}" ]; then
-		_nm_was_managed=1
-		nmcli dev set "${LAB_IFACE}" managed no 2>/dev/null
-	fi
+if ! _ap_release_interface; then
+	echo "[!] Failed to prepare ${LAB_IFACE}; check NetworkManager, supplicant and device state." >&2
+	exit 1
 fi
-
-# 이 인터페이스에 붙은 wpa_supplicant 종료(있으면)
-pkill -f "wpa_supplicant.*${LAB_IFACE}" 2>/dev/null
-
-ip link set "${LAB_IFACE}" down 2>/dev/null
-iw dev "${LAB_IFACE}" set type managed 2>/dev/null
-ip addr flush dev "${LAB_IFACE}" 2>/dev/null
-ip addr add "${LAB_AP_IP}/${LAB_CIDR}" dev "${LAB_IFACE}" 2>/dev/null
-ip link set "${LAB_IFACE}" up 2>/dev/null
 
 # ============================================================
 # hostapd 설정 생성
