@@ -63,6 +63,7 @@ _nm_was_managed=0
 _ap_interface_prepared=0
 
 source "$(dirname "${BASH_SOURCE[0]}")/lab_ap_interface.sh" || exit 1
+source "$(dirname "${BASH_SOURCE[0]}")/lab_ap_window.sh" || exit 1
 
 # et_config.conf 의 특정 key 값을 안전하게 갱신(특수문자 포함 ESSID 대응)
 # 공격용 interface 값은 건드리지 않는다(피해 AP와 별개 어댑터이므로).
@@ -155,6 +156,7 @@ function _cleanup() {
 	trap '' INT TERM HUP
 	echo
 	echo "[*] Cleaning up victim AP..."
+	_ap_close_info_window
 
 	[ -n "${_hostapd_pid}" ] && kill "${_hostapd_pid}" 2>/dev/null
 	[ -n "${_dnsmasq_pid}" ] && kill "${_dnsmasq_pid}" 2>/dev/null
@@ -326,6 +328,8 @@ echo "     BSSID   : ${_bssid}"
 echo "     Channel : ${LAB_CHANNEL}"
 echo "     DHCP    : ${LAB_DHCP_START} - ${LAB_DHCP_END}"
 echo "================================================================"
+
+_ap_open_info_window
 
 if [ "${_observe_only}" -eq 1 ]; then
 	exec 3< "${_workdir}/hostapd.log"
