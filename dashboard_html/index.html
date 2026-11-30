@@ -427,20 +427,6 @@
 
         <div class="live-layout">
         <div class="live-main">
-        <section class="panel evil-experience" aria-labelledby="practiceSessionHeading">
-          <h3 id="practiceSessionHeading">실습 세션 · 장치 배정과 실제 캡처</h3>
-          <p id="practiceSessionStatus" role="status">실습 세션 대기</p>
-          <div class="evil-ap-controls" data-live-scenarios="beacon-flood karma arp-spoofing wps" hidden>
-            <button id="practiceStart" class="exec-send" type="button" disabled>세션 시작 · 장치 배정 및 실행</button>
-            <button id="practiceStop" class="exec-chip" type="button" disabled>전체 종료 · 복원</button>
-          </div>
-          <div class="table-scroll" tabindex="0" aria-label="세션별 실제 장치 배정">
-            <table class="live-detect-table"><thead><tr><th>슬롯</th><th>역할</th><th>현재 이름</th><th>PHY</th><th>장치 경로</th></tr></thead><tbody id="practiceRoles"></tbody></table>
-          </div>
-          <p id="practiceCaptureStatus">캡처 시작 전</p>
-          <p id="practiceErrors" class="practice-errors" role="status"></p>
-          <p id="practiceFiles" class="exec-note">원본 PCAP과 분석 근거는 세션별로 보존됩니다.</p>
-        </section>
         <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilExperienceHeading">
           <p class="section-kicker">직접 진행하는 네트워크 실습</p>
           <h3 id="evilExperienceHeading">정상 연결과 공격 이후 · 무선 패킷 증거 비교</h3>
@@ -771,6 +757,21 @@
             <p class="exec-log-empty">이 실습의 명령 실행 기록이 없습니다.</p>
           </div>
         </details>
+        <section class="panel evil-experience" aria-labelledby="practiceSessionHeading">
+          <h3 id="practiceSessionHeading">실습 세션 · 장치 배정과 실제 캡처</h3>
+          <p id="practiceSessionStatus" role="status">실습 세션 대기</p>
+          <div class="evil-ap-controls" data-live-scenarios="beacon-flood karma arp-spoofing wps" hidden>
+            <button id="practiceStart" class="exec-send" type="button" disabled>세션 시작 · 장치 배정 및 실행</button>
+            <button id="practiceStop" class="exec-chip" type="button" disabled>전체 종료 · 복원</button>
+          </div>
+          <div class="table-scroll" tabindex="0" aria-label="세션별 실제 장치 배정">
+            <table class="live-detect-table"><thead><tr><th>슬롯</th><th>역할</th><th>현재 이름</th><th>PHY</th><th>장치 경로</th></tr></thead><tbody id="practiceRoles"></tbody></table>
+          </div>
+          <p id="practiceCaptureStatus">캡처 시작 전</p>
+          <p id="practiceErrors" class="practice-errors" role="status"></p>
+          <p id="practiceFiles" class="exec-note">원본 PCAP과 분석 근거는 세션별로 보존됩니다.</p>
+        </section>
+
         <p class="live-updated">마지막 갱신 <span id="liveUpdated">—</span></p>
         </div><!-- /.live-main -->
 
