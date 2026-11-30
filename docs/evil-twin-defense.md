@@ -1,5 +1,7 @@
 # Evil Twin (기본 공격) 방어 설계 문서
 
+> 이전 설계 자료이다. 최신 실습 요구사항과 장비 검증은 [Evil Twin 실습 문서](evil-twin-practice.md)를 참고한다. 아래의 도구별 지문·신뢰도·점수화는 설계 제안이며 일반적인 Evil Twin의 단독 확정 기준으로 취급하지 않는다.
+
 > 대상 공격: `wfast.sh`(airgeddon 기반)의 **기본 evil twin 모드 `et_onlyap`**
 > — 오픈 가짜 AP 복제 + deauth 유인 + DHCP/라우팅 장악.
 > 범위: **탐지(Detection) + 능동 대응(Active Response)**. 본 문서는 설계만 다루며 구현 코드는 포함하지 않는다.
