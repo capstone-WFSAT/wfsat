@@ -65,12 +65,7 @@
     put("practiceGuideDescription", guide.description);
     put("practiceGuideCommand", guide.command || "");
     if ($("practiceGuideCommand")) $("practiceGuideCommand").hidden = !guide.command;
-    if ($("practiceGuideFill")) {
-      $("practiceGuideFill").hidden = !guide.command;
-      $("practiceGuideFill").dataset.commandValue = guide.command || "";
-      $("practiceGuideFill").disabled = busy || !enabled || !!guide.blocked;
-    }
-    put("practiceGuideCondition", !enabled ? "명령 콘솔 연결 또는 실행 권한이 필요합니다." : guide.condition || "입력란에 넣은 뒤 Enter 또는 실행을 누르세요.");
+    put("practiceGuideCondition", !enabled ? "명령 콘솔 연결 또는 실행 권한이 필요합니다." : guide.condition || "안내된 명령을 직접 입력한 뒤 Enter 또는 실행을 누르세요.");
     put("practiceGuideObserve", guide.observe);
     const guideRef = v.findings.at(-1)?.ref || baseline?.ref || normal?.ref;
     html("practiceGuideEvidence", guideRef ? `<button type="button" class="exec-chip" data-packet-ref="${escape(guideRef)}">관측 근거 프레임 열기 · ${escape(guideRef)}</button>` : "");
