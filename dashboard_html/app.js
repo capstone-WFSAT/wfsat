@@ -2111,7 +2111,7 @@
       input.disabled = false;
       sendBtn.disabled = false;
       commandInfo = info;
-      input.placeholder = info.report_only ? "report (저장된 탐지 결과)" : "예: scan   ( help 입력 )";
+      input.placeholder = info.report_only ? "report (저장된 탐지 결과)" : "명령 입력 (예: help)";
       renderHint();
     }
 

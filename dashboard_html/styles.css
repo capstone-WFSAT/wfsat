@@ -93,8 +93,9 @@ summary:focus-visible,
 }
 
 .app-shell {
+  --sidebar-width: 266px;
   display: grid;
-  grid-template-columns: 266px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   min-height: 100vh;
   transition: grid-template-columns 0.25s ease;
 }
@@ -164,7 +165,7 @@ summary:focus-visible,
    사이드바를 숨기지 않고 64px 레일로 좁혀 공격 아이콘을 세로로 남긴다.
    본문은 레일 폭만큼 밀리고(겹치지 않음), 아이콘은 그대로 클릭/선택 가능하며
    현재 선택된 공격은 열렸을 때와 동일한 하이라이트로 표시된다. */
-.app-shell.sidebar-collapsed { grid-template-columns: 64px minmax(0, 1fr); }
+.app-shell.sidebar-collapsed { --sidebar-width: 64px; }
 .app-shell.sidebar-collapsed .sidebar {
   padding: 18px 10px 16px;
   overflow-x: hidden;
@@ -2327,22 +2328,44 @@ footer button {
   animation: exec-pulse 1.2s ease-in-out infinite;
 }
 @keyframes exec-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+html:has(.live-view:not([hidden])) {
+  --exec-dock-clearance: calc(80px + env(safe-area-inset-bottom, 0px));
+  scroll-padding-bottom: var(--exec-dock-clearance);
+}
+body:has(.live-view:not([hidden])) {
+  padding-bottom: var(--exec-dock-clearance);
+}
+body:has(.live-view:not([hidden])) .toast {
+  bottom: var(--exec-dock-clearance);
+}
 .exec-form {
+  position: fixed;
+  z-index: 20;
+  inset-inline: var(--sidebar-width) 0;
+  bottom: 0;
+  transition: inset-inline-start 0.25s ease;
   display: flex;
-  gap: 6px;
-  margin-top: 10px;
+  gap: 10px;
+  padding: 10px max(16px, env(safe-area-inset-right, 0px))
+    calc(10px + env(safe-area-inset-bottom, 0px))
+    max(16px, env(safe-area-inset-left, 0px));
+  border-top: 1px solid #526f87;
+  background: #0c1e30;
+  box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.35);
 }
 .exec-input {
   flex: 1;
   min-width: 0;
+  min-height: 44px;
   background: rgba(3, 12, 22, 0.85);
-  border: 1px solid var(--border);
+  border: 1px solid #526f87;
   border-radius: 10px;
   color: var(--text);
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-  font-size: 12px;
-  padding: 8px 10px;
+  font-size: 16px;
+  padding: 8px 12px;
 }
+.exec-input::placeholder { color: #adc0d2; }
 .exec-input:focus-visible { outline: none; border-color: var(--cyan); }
 .exec-input:disabled { opacity: 0.5; }
 .exec-send {
@@ -2350,8 +2373,8 @@ footer button {
   background: rgba(12, 40, 60, 0.9);
   color: var(--cyan);
   font-weight: 800;
-  font-size: 12px;
-  padding: 8px 14px;
+  font-size: 14px;
+  padding: 8px 18px;
   border-radius: 10px;
   cursor: pointer;
   transition: background 0.15s;
@@ -2562,7 +2585,7 @@ footer button {
 }
 
 @media (max-width: 1180px) {
-  .app-shell { grid-template-columns: 222px minmax(0, 1fr); }
+  .app-shell { --sidebar-width: 222px; }
   .main-content { padding-inline: 20px; }
   .primary-grid { grid-template-columns: minmax(0, 1.45fr) minmax(300px, 0.8fr); }
   .topology-node { width: 111px; }
@@ -2576,6 +2599,7 @@ footer button {
 
 @media (max-width: 980px) {
   .app-shell { display: block; }
+  .exec-form { inset-inline-start: 0; transition: none; }
   .sidebar {
     position: relative;
     width: 100%;

@@ -720,21 +720,21 @@
 
           <aside class="panel exec-console-panel" aria-labelledby="execHeading">
             <div class="panel-heading compact">
-              <div><p class="section-kicker">D · SERVER CONSOLE</p><h3 id="execHeading">명령 콘솔</h3></div>
+              <div><h3 id="execHeading">실습 안내 및 진행 상황</h3></div>
               <span id="execStatusBadge" class="live-count" data-state="connecting">확인 중…</span>
             </div>
             <p class="exec-note"><strong>허용된 명령만</strong> 실행됩니다.</p>
             <div id="execChips" class="exec-chips" aria-label="빠른 명령"></div>
             <div id="execLog" class="exec-log" role="log" aria-live="polite" aria-label="명령 실행 결과">
-              <p class="exec-log-empty"><code>help</code> 를 입력하면 단계별 명령어와 지금 할 일을 안내합니다.</p>
+              <p class="exec-log-empty">하단 입력창에 <code>help</code>를 입력하면 실습 안내를 볼 수 있습니다.</p>
             </div>
-            <form id="execForm" class="exec-form" autocomplete="off">
-              <input id="execInput" class="exec-input" type="text" spellcheck="false"
-                     placeholder="예: scan" aria-label="실행할 명령" disabled>
-              <button id="execSend" class="exec-send" type="submit" disabled>실행</button>
-            </form>
           </aside>
         </div><!-- /.live-layout -->
+        <form id="execForm" class="exec-form" autocomplete="off" aria-label="실습 명령 입력">
+          <input id="execInput" class="exec-input" type="text" spellcheck="false"
+                 placeholder="명령 입력 (예: help)" aria-label="실행할 명령" disabled>
+          <button id="execSend" class="exec-send" type="submit" disabled>실행</button>
+        </form>
       </section>
 
       <footer>
