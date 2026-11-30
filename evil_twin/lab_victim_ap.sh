@@ -34,17 +34,7 @@ LAB_COUNTRY="${LAB_COUNTRY:-}"           # 국가코드(예: KR, US). 비우면 
                                          # 주의: '00'은 일부 hostapd 버전에서 거부됨 -> 비워두는 게 안전
 LAB_WRITE_CONFIG="${LAB_WRITE_CONFIG:-1}" # 1=et_config.conf에 대상(bssid/essid/channel) 자동 기록 -> et_scan 불필요
 
-_observe_only=0
-if [ "${1:-}" = "--observe" ]; then
-	if [ "$#" -ne 2 ] || [[ ! "${2:-}" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]] || [[ "$2" == -* ]]; then
-		echo "[!] Select a Wi-Fi interface for the normal AP." >&2
-		exit 1
-	fi
-	_observe_only=1
-	LAB_IFACE="$2"
-	LAB_NAT=0
-	LAB_WRITE_CONFIG=0
-fi
+source "$(dirname "${BASH_SOURCE[0]}")/lab_ap_options.sh" "$@" || exit 1
 
 _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # et_config.conf 는 스크립트와 같은 폴더 또는 상위(프로젝트 루트)에 있다.
@@ -86,6 +76,9 @@ _missing_deps=""
 for _bin in hostapd dnsmasq iw ip flock; do
 	command -v "${_bin}" > /dev/null 2>&1 || _missing_deps="${_missing_deps} ${_bin}"
 done
+if [ "${LAB_NAT}" = 1 ]; then
+	command -v iptables >/dev/null 2>&1 || _missing_deps="${_missing_deps} iptables"
+fi
 if [ -n "${_missing_deps}" ]; then
 	echo "[!] Missing required tools:${_missing_deps}" >&2
 	echo "    Install: sudo apt update && sudo apt install -y hostapd dnsmasq iw" >&2
@@ -99,7 +92,7 @@ if ! flock -n 9; then
 	exit 1
 fi
 
-if [ "${_observe_only}" -eq 1 ] && [ ! -d "/sys/class/net/${LAB_IFACE}/wireless" ]; then
+if [ "${_dashboard_mode}" -eq 1 ] && [ ! -d "/sys/class/net/${LAB_IFACE}/wireless" ]; then
 	echo "[!] The selected interface is not a Wi-Fi interface." >&2
 	exit 1
 fi
@@ -142,9 +135,12 @@ fi
 # --- 업링크(NAT) 자동 감지 ------------------------------------------
 if [ "${LAB_NAT}" = "1" ] && [ -z "${LAB_UPLINK}" ]; then
 	LAB_UPLINK=$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}')
-	if [ -z "${LAB_UPLINK}" ] || [ "${LAB_UPLINK}" = "${LAB_IFACE}" ]; then
-		echo "[!] Could not auto-detect an uplink; disabling internet sharing (NAT)."
-		LAB_NAT=0
+fi
+if [ "${LAB_NAT}" = 1 ]; then
+	if [ -z "${LAB_UPLINK}" ] || [ "${LAB_UPLINK}" = "${LAB_IFACE}" ] ||
+		[ "${LAB_UPLINK}" = "${_attack_iface}" ] || ! ip link show dev "${LAB_UPLINK}" >/dev/null 2>&1; then
+		echo "[!] Internet sharing requires a separate working uplink (LAB_UPLINK), outside the AP and attack adapters." >&2
+		exit 1
 	fi
 fi
 
@@ -164,9 +160,9 @@ function _cleanup() {
 	wait "${_dnsmasq_pid}" 2>/dev/null
 
 	if [ "${_nat_added}" -eq 1 ]; then
-		iptables -t nat -D POSTROUTING -s "${LAB_NET}/${LAB_CIDR}" -o "${LAB_UPLINK}" -j MASQUERADE 2>/dev/null
-		iptables -D FORWARD -i "${LAB_UPLINK}" -o "${LAB_IFACE}" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null
-		iptables -D FORWARD -i "${LAB_IFACE}" -o "${LAB_UPLINK}" -j ACCEPT 2>/dev/null
+		iptables -t nat -D POSTROUTING -s "${LAB_NET}/${LAB_CIDR}" -o "${LAB_UPLINK}" -m comment --comment wfsat-normal-ap -j MASQUERADE 2>/dev/null
+		iptables -D FORWARD -i "${LAB_UPLINK}" -o "${LAB_IFACE}" -m state --state RELATED,ESTABLISHED -m comment --comment wfsat-normal-ap -j ACCEPT 2>/dev/null
+		iptables -D FORWARD -i "${LAB_IFACE}" -o "${LAB_UPLINK}" -m comment --comment wfsat-normal-ap -j ACCEPT 2>/dev/null
 	fi
 	if [ -n "${_orig_ip_forward}" ]; then
 		echo "${_orig_ip_forward}" > /proc/sys/net/ipv4/ip_forward 2>/dev/null
@@ -202,7 +198,7 @@ echo "[*] Victim AP configuration"
 echo "    ESSID     : ${LAB_ESSID}"
 if [ "${LAB_OPEN}" = "1" ]; then
 	echo "    Security  : OPEN"
-elif [ "${_observe_only}" -eq 0 ]; then
+elif [ "${_dashboard_mode}" -eq 0 ]; then
 	echo "    Security  : WPA2 (passphrase: ${LAB_PASS})"
 else
 	echo "    Security  : WPA2"
@@ -218,6 +214,9 @@ fi
 echo
 
 mkdir -p "${_workdir}"
+chmod 700 "${_workdir}"
+# Old leases are not evidence of a connection in this run.
+rm -f -- "${_dnsmasq_lease}"
 
 if ! _ap_release_interface; then
 	echo "[!] Failed to prepare ${LAB_IFACE}; check NetworkManager, supplicant and device state." >&2
@@ -264,16 +263,18 @@ fi
 
 # ============================================================
 # NAT(인터넷 공유) 설정 — 공격 전 "정상" 상태를 만들기 위함
-# 주의: et_sniffing_attack.sh 는 시작 시 iptables 를 flush 할 수 있어
-#       공격을 켜면 이 NAT 규칙이 사라질 수 있다(피해자 인터넷이 끊김 = 정상 시연).
+# preserve_external_aps 모드의 공격은 정상 AP의 NAT 규칙을 보존한다.
 # ============================================================
 if [ "${LAB_NAT}" = "1" ]; then
 	_orig_ip_forward=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)
-	echo "1" > /proc/sys/net/ipv4/ip_forward 2>/dev/null
-	iptables -t nat -A POSTROUTING -s "${LAB_NET}/${LAB_CIDR}" -o "${LAB_UPLINK}" -j MASQUERADE 2>/dev/null
-	iptables -A FORWARD -i "${LAB_UPLINK}" -o "${LAB_IFACE}" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null
-	iptables -A FORWARD -i "${LAB_IFACE}" -o "${LAB_UPLINK}" -j ACCEPT 2>/dev/null
+	echo "1" > /proc/sys/net/ipv4/ip_forward || exit 1
 	_nat_added=1
+	if ! iptables -t nat -A POSTROUTING -s "${LAB_NET}/${LAB_CIDR}" -o "${LAB_UPLINK}" -m comment --comment wfsat-normal-ap -j MASQUERADE ||
+		! iptables -I FORWARD 1 -i "${LAB_UPLINK}" -o "${LAB_IFACE}" -m state --state RELATED,ESTABLISHED -m comment --comment wfsat-normal-ap -j ACCEPT ||
+		! iptables -I FORWARD 1 -i "${LAB_IFACE}" -o "${LAB_UPLINK}" -m comment --comment wfsat-normal-ap -j ACCEPT; then
+		echo "[!] Failed to configure internet sharing; AP startup cancelled." >&2
+		exit 1
+	fi
 fi
 
 # ============================================================
@@ -312,6 +313,9 @@ if [ "${LAB_WRITE_CONFIG}" = "1" ] && [ -f "${_config_file}" ]; then
 	_write_config_value "bssid"   "${_bssid}"
 	_write_config_value "essid"   "${LAB_ESSID}"
 	_write_config_value "channel" "${LAB_CHANNEL}"
+	if [ "${_dashboard_mode}" = 1 ]; then
+		_write_config_value "internet_interface" "${LAB_UPLINK}"
+	fi
 	# 전역 check kill 대신 공격 인터페이스만 NM 해제하도록 해서
 	# 스캔/공격이 이 피해 AP(hostapd)를 죽이지 않게 한다.
 	_write_config_value "preserve_external_aps" "1"
@@ -331,9 +335,11 @@ echo "================================================================"
 
 _ap_open_info_window
 
-if [ "${_observe_only}" -eq 1 ]; then
+if [ "${_dashboard_mode}" -eq 1 ]; then
+	printf 'WFSAT-NET\t%s\t%s\t%s\t%s\n' "$(date +%s%3N)" "${LAB_AP_IP}" "${LAB_UPLINK:-none}" "${LAB_NAT}"
 	exec 3< "${_workdir}/hostapd.log"
 	_ap_ready=0
+	declare -A _known_leases=()
 	while kill -0 "${_hostapd_pid}" 2>/dev/null && kill -0 "${_dnsmasq_pid}" 2>/dev/null; do
 		while IFS= read -r _line <&3; do
 			if [ "${_ap_ready}" -eq 0 ] && [[ "${_line}" == *"AP-ENABLED"* ]]; then
@@ -345,6 +351,15 @@ if [ "${_observe_only}" -eq 1 ]; then
 				printf 'WFSAT-AP\t%s\t%s\t%s\n' "${_event}" "$(date +%s%3N)" "${_client}"
 			fi
 		done
+		if [ -f "${_dnsmasq_lease}" ]; then
+			while read -r _expiry _mac _ip _rest; do
+				[[ "${_mac}" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || continue
+				if [ "${_known_leases[${_mac}]:-}" != "${_ip}" ]; then
+					_known_leases["${_mac}"]="${_ip}"
+					printf 'WFSAT-LEASE\t%s\t%s\t%s\n' "$(date +%s%3N)" "${_mac}" "${_ip}"
+				fi
+			done < "${_dnsmasq_lease}"
+		fi
 		sleep 1
 	done
 	exit

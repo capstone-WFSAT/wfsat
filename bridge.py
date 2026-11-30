@@ -349,7 +349,8 @@ def run_command(cmd, *, scenario=None):
     else:
         argv = tokens
     eff_cmd = " ".join(shlex.quote(a) for a in argv)
-    if tokens == ["bash", "evil_twin/lab_victim_ap.sh", "--observe", "wlan1"]:
+    if tokens in (["bash", "evil_twin/lab_victim_ap.sh", option, "wlan1"]
+                  for option in ("--dashboard", "--observe")):
         if scenario != "evil-twin":
             return {"ok": False, "error": "Evil Twin 실습에서만 정상 AP를 준비할 수 있습니다."}
         with _NORMAL_AP_LOCK:

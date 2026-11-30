@@ -1045,6 +1045,13 @@
    * 오류 없이 "대기 상태" 로만 표시된다.
    * ===================================================================== */
   let normalApRun = null;
+  const evilPractice = window.WFSATEvilPractice;
+  function saveEvilSession() {
+    if (!normalApRun?.job) return;
+    const { job, baseline, phone, attackAt, attackJob, attackRunning, history } = normalApRun;
+    try { sessionStorage.setItem("wfsat.evilPractice", JSON.stringify({ job, baseline, phone, attackAt, attackJob, attackRunning, history })); }
+    catch (_) { /* The live exercise also works when browser storage is unavailable. */ }
+  }
 
   (function initLiveMode() {
     const LIVE_ENDPOINT = "/api/state";
@@ -1244,9 +1251,8 @@
       ) : [];
       const latest = alternateFrames.at(-1);
       const accepted = latest?.event?.endsWith("_response") && latest.status === 0;
-      const sameName = ap ? (detections?.ap_table ?? []).filter((row) =>
-        row.ssid === ap.ssid && row.bssid && row.bssid.toLowerCase() !== ap.bssid
-      ).map((row) => row.bssid) : [];
+      const evidence = evilPractice.derive(run, detections);
+      const sameName = evidence.others.map((row) => row.bssid);
       const time = (timestamp) => {
         const date = new Date(timestamp);
         return Number.isFinite(date.getTime()) ? date.toISOString() : "—";
@@ -1282,9 +1288,62 @@
         const element = $(id);
         if (element && element.textContent !== value) element.textContent = value;
       }
+      const put = (id, text) => { if ($(id)) $(id).textContent = text; };
+      const baseline = run?.baseline;
+      const guides = [
+        "정상 AP를 생성하세요. 인터넷 공유 설정 실패 시 실행 로그를 확인하세요.",
+        "휴대폰을 정상 AP에 연결하고 IP가 할당되는 모습을 확인하세요.",
+        "모바일 데이터를 끄고 Wi-Fi로 웹페이지를 열어 보세요. 확인 결과를 기록하고 정상 상태를 저장하세요.",
+        "정상 기준이 저장됐습니다. 공격 전 센서 캡처도 남긴 뒤 직접 공격을 시작하세요.",
+        "공격 명령 이후의 관측을 정상 기준과 비교하세요. 휴대폰 인터넷 상태도 다시 기록하세요."
+      ];
+      put("evilCurrentGuide", run?.logUnavailable ? "AP 로그 연결이 끊겼습니다. 화면의 값은 마지막 관측이며 현재 상태는 미확인입니다." :
+        run && !run.active ? "정상 AP 관측이 종료됐습니다. 마지막 기록을 비교하거나 초기화 후 다시 시작하세요." : guides[evidence.stage]);
+      $("evilPhaseSteps")?.querySelectorAll("li").forEach((item, index) => {
+        item.classList.toggle("is-done", index < evidence.stage);
+        if (index === evidence.stage) item.setAttribute("aria-current", "step");
+        else item.removeAttribute("aria-current");
+      });
+      put("evilNetworkUplink", run?.network ? `${run.network.uplink}\nNAT ${run.network.nat ? "설정됨" : "꺼짐"}\n휴대폰: ${evidence.internet}` : "공유 설정 대기");
+      put("evilNetworkReal", ap ? `${ap.ssid}\n${ap.bssid}\n채널 ${ap.channel} · ${run.active ? "준비 로그 확인" : "관측 종료"}` : run?.active ? "생성 중 · 준비 로그 대기" : "생성 대기");
+      put("evilNetworkClient", client ? `${client.mac}\nIP 임대: ${evidence.ip || "대기 중"}` : "접속 대기");
+      put("evilNetworkConnection", evidence.connection);
+      const certainNormal = run?.active && !run.logUnavailable && client?.connected && (!evidence.latest || evidence.latest.timestamp_ms <= client.lastSeen);
+      put("evilNetworkLink", certainNormal ? "↔ 접속 관측" : "연결 미확인");
+      put("evilNetworkOther", evidence.others.length ? evidence.others.map((row) => `${row.bssid} · ${row.enc} · CH ${row.channel}\n마지막 캡처 ${time(row.last_seen_ms)}`).join("\n") : "이번 실습에서 확인된 동일 이름의 다른 AP 없음 · 센서 범위 내");
+      if (!evidence.rows.length) put("evilNetworkOther", "이번 실습의 센서 관측 대기 · 현재 AP 수 미확인");
+      const current = {
+        ssid: ap?.ssid || "—", bssid: ap?.bssid || "—", channel: ap?.channel || "—",
+        aps: evidence.rows.length ? `${evidence.rows.length}개 (캡처 범위)` : "센서 미수집",
+        connection: evidence.connection, ip: evidence.ip || "임대 미확인",
+        gateway: run?.network?.gateway || "—", internet: run?.phone ? `${evidence.internet} · ${time(run.phone.at)}` : evidence.internet,
+        phoneBssid: run?.phone?.bssid || "미확인"
+      };
+      const comparisons = [
+        ["ssid", "정상 AP SSID · hostapd"], ["bssid", "정상 AP BSSID · hostapd"], ["channel", "정상 AP 채널 · hostapd"],
+        ["aps", "동일 이름 AP 수 · 센서 PCAP"], ["connection", "기기 연결 증거 · hostapd / 센서 PCAP"],
+        ["ip", "정상 AP의 IP 임대 · dnsmasq (현재 접속과 별도)"], ["gateway", "정상 AP 게이트웨이 · 호스트 설정"],
+        ["phoneBssid", "휴대폰 연결 BSSID · 직접 확인"], ["internet", "휴대폰 인터넷 · 직접 확인"]
+      ];
+      const body = $("evilCompareBody");
+      const markup = comparisons.map(([key, label]) => `<tr><th scope="row">${escapeHtml(label)}</th><td>${escapeHtml(String(baseline?.values[key] ?? "저장 전"))}</td><td class="${baseline && baseline.values[key] !== current[key] ? "is-changed" : ""}">${escapeHtml(String(current[key]))}</td></tr>`).join("");
+      if (body && body.innerHTML !== markup) body.innerHTML = markup;
+      if (run) run.currentValues = current;
+      put("evilBaselineInfo", baseline ? `정상 기준 저장: ${time(baseline.at)} · 기기 ${baseline.mac}` : "휴대폰 접속·IP 할당·인터넷 이용을 확인한 뒤 정상 상태를 저장하세요.");
+      put("evilBaselineHint", baseline ? "정상 기준 저장 완료. 공격은 직접 시작할 때만 실행됩니다." : evidence.canSave ? "정상 기준을 저장할 수 있습니다." : "정상 AP 접속·IP 임대·최근 인터넷 성공 확인이 필요합니다. 동일 이름의 다른 AP가 관측되면 먼저 환경을 확인하세요.");
+      if ($("evilBaselineSave")) $("evilBaselineSave").disabled = !evidence.canSave || !!baseline;
+      for (const row of evidence.others) evilPractice.addEvent(run, row.last_seen_ms, `동일 이름의 다른 AP 관측 · ${row.bssid}`, `센서 PCAP · ${row.enc} · CH ${row.channel}`);
+      for (const frame of evidence.alternate) evilPractice.addEvent(run, frame.timestamp_ms, `다른 AP와 ${associationFrameLabels[frame.event] || frame.event} · ${frame.bssid}`, `센서 PCAP · 기기 ${frame.client} · 응답 상태 ${frame.status ?? "없음"} · 실제 접속은 별도 확인`);
+      const history = $("evilHistory");
+      const historySignature = JSON.stringify(run?.history ?? []);
+      if (history && history.dataset.signature !== historySignature) {
+        history.dataset.signature = historySignature;
+        history.innerHTML = (run?.history ?? []).map((item) => `<details><summary>${escapeHtml(item.label)}</summary><p>${escapeHtml(time(item.time))} · ${escapeHtml(item.source)}</p></details>`).join("") || '<p class="live-empty">아직 관측된 변화가 없습니다.</p>';
+      }
+      saveEvilSession();
     }
     document.addEventListener("wfsat:normalapchange", () => {
-      if (state.scenarioId === "evil-twin") renderEvilPractice(window.__wfsatLive?.detections);
+      if (state.scenarioId === "evil-twin") renderEvilPractice(window.__wfsatLive?.scenario === "evil-twin" ? window.__wfsatLive.detections : null);
     });
     let previousAssociationTimeline = "";
 
@@ -1754,6 +1813,8 @@
             observedRun.logUnavailable = true;
             updateNormalApControls();
             window.setTimeout(tick, 2000);
+          } else {
+            window.setTimeout(tick, 2000);
           }
           return;
         }
@@ -1775,6 +1836,11 @@
           if (observedRun) updateNormalApControls();
           if (typeof d.offset === "number") offset = d.offset;
           if (!d.running) {
+            if (normalApRun?.attackJob === data.job) {
+              normalApRun.attackRunning = false;
+              evilPractice.addEvent(normalApRun, Date.now(), "공격 작업 종료", `브리지 종료 코드 ${d.returncode ?? "미확인"}`);
+              updateNormalApControls();
+            }
             stopped = true;
             entry.classList.remove("is-running");
             const rc = d.returncode;
@@ -1798,19 +1864,7 @@
     }
 
     function recordNormalApLine(run, line) {
-      const [prefix, event, time, address, channel, ...ssid] = line.trimEnd().split("\t");
-      const timestamp = Number(time);
-      if (prefix !== "WFSAT-AP" || !/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(address) ||
-          !Number.isFinite(new Date(timestamp).getTime()) || timestamp <= 0) return;
-      const mac = address.toLowerCase();
-      if (event === "ready") {
-        run.ap = { bssid: mac, channel, ssid: ssid.join("\t") };
-      } else if (run.ap && event === "CONNECTED" && !run.client) {
-        run.client = { mac, firstSeen: timestamp, lastSeen: timestamp, connected: true };
-      } else if (run.client?.mac === mac && (event === "CONNECTED" || event === "DISCONNECTED")) {
-        run.client.lastSeen = timestamp;
-        run.client.connected = event === "CONNECTED";
-      }
+      evilPractice.recordLine(run, line);
     }
 
     function updateNormalApControls() {
@@ -1818,28 +1872,68 @@
         normalApButton.disabled = running || resettingNormalAp || !findCmd("ap") || !!normalApRun?.active;
       }
       if (normalApReset) {
-        normalApReset.disabled = running || resettingNormalAp || !findCmd("ap") || !!normalApRun?.stopping;
+        normalApReset.disabled = running || resettingNormalAp || !findCmd("ap") || !!normalApRun?.stopping || !!normalApRun?.attackRunning;
       }
+      $("evilAttackStart").disabled = running || !findCmd("attack") || !normalApRun?.active ||
+        !normalApRun?.baseline || normalApRun?.attackRunning || normalApRun?.logUnavailable;
+      $("evilAttackStop").disabled = running || !findCmd("stop") || !normalApRun?.attackAt;
       document.dispatchEvent(new Event("wfsat:normalapchange"));
     }
 
     function clearNormalApProgress(message) {
       normalApRun = null;
+      try { sessionStorage.removeItem("wfsat.evilPractice"); } catch (_) { /* optional */ }
       ranStepsByScenario.delete("evil-twin");
       normalApActionStatus.textContent = message;
       updateNormalApControls();
     }
 
     function restoreNormalApJob(job) {
-      normalApRun = { active: true, job };
+      let saved = {};
+      try {
+        const stored = JSON.parse(sessionStorage.getItem("wfsat.evilPractice") || "{}");
+        if (stored.job === job) saved = stored;
+      } catch (_) { /* Ignore unavailable or invalid saved observations. */ }
+      normalApRun = { ...saved, active: true, job };
       streamJob(appendEntry("정상 AP 실행 기록 복원", "evil-twin"), { job }, normalApRun);
+      if (saved.attackJob) streamJob(appendEntry("공격 작업 기록 복원", "evil-twin"), { job: saved.attackJob });
     }
 
     normalApButton?.addEventListener("click", () => {
       if (normalApButton.disabled || state.scenarioId !== "evil-twin") return;
       normalApActionStatus.textContent = "";
       normalApRun = { active: true };
-      runCommand("ap --observe wlan1", normalApRun);
+      runCommand("ap --dashboard wlan1", normalApRun);
+    });
+
+    $("evilPhoneForm")?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!normalApRun?.active || !normalApRun.client) {
+        normalApActionStatus.textContent = "정상 AP에서 실습 기기 접속이 관측된 뒤 기록하세요.";
+        return;
+      }
+      const bssid = $("evilPhoneBssid").value.trim().toLowerCase();
+      if (bssid && !evilPractice.macPattern.test(bssid)) {
+        normalApActionStatus.textContent = "BSSID는 aa:bb:cc:dd:ee:ff 형식으로 입력하세요.";
+        return;
+      }
+      normalApRun.phone = { internet: $("evilPhoneInternet").value, bssid, at: Date.now() };
+      evilPractice.addEvent(normalApRun, normalApRun.phone.at, `휴대폰 인터넷 ${$("evilPhoneInternet").selectedOptions[0].textContent}`, `실행자 직접 확인${bssid ? ` · 연결 BSSID ${bssid}` : " · 연결 BSSID 미확인"}`);
+      normalApActionStatus.textContent = "휴대폰 확인 결과를 기록했습니다.";
+      updateNormalApControls();
+    });
+    $("evilBaselineSave")?.addEventListener("click", () => {
+      const evidence = evilPractice.derive(normalApRun, window.__wfsatLive?.scenario === "evil-twin" ? window.__wfsatLive.detections : null);
+      if (!evidence.canSave || normalApRun.baseline) return;
+      normalApRun.baseline = { at: Date.now(), mac: normalApRun.client.mac, values: { ...normalApRun.currentValues } };
+      evilPractice.addEvent(normalApRun, normalApRun.baseline.at, "정상 기준 저장", "정상 AP 로그 · DHCP 임대 · 휴대폰 인터넷 직접 확인");
+      updateNormalApControls();
+    });
+    $("evilAttackStart")?.addEventListener("click", () => {
+      if (!$("evilAttackStart").disabled) runCommand("attack");
+    });
+    $("evilAttackStop")?.addEventListener("click", () => {
+      if (!$("evilAttackStop").disabled) runCommand("stop");
     });
 
     normalApReset?.addEventListener("click", async () => {
@@ -1880,6 +1974,21 @@
 
     async function runCommand(cmd, observedRun) {
       if (running) return;
+      if (state.scenarioId === "evil-twin" && /^(ap|bash evil_twin\/lab_victim_ap\.sh)$/.test(cmd.trim())) {
+        if (normalApRun?.active) {
+          normalApActionStatus.textContent = "정상 AP가 이미 실행 중입니다.";
+          return;
+        }
+        normalApRun = { active: true };
+        observedRun = normalApRun;
+        cmd = "ap --dashboard wlan1";
+      }
+      const core = cmd.trim().replace(/^sudo\s+/, "");
+      const isEvilAttack = state.scenarioId === "evil-twin" && /^(attack|bash evil_twin\/et_sniffing_attack\.sh)(\s|$)/.test(core);
+      if (isEvilAttack && (!normalApRun?.baseline || !normalApRun.active || normalApRun.logUnavailable)) {
+        normalApActionStatus.textContent = "정상 AP와 휴대폰의 인터넷 연결을 확인하고 정상 기준을 저장한 뒤 공격을 시작하세요.";
+        return;
+      }
       running = true;
       input.disabled = true;
       sendBtn.disabled = true;
@@ -1898,6 +2007,14 @@
           data = { ok: false, error: "서버 응답을 해석할 수 없습니다 (" + res.status + ")" };
         }
         if (data && data.ok && data.job) {
+          if (isEvilAttack) {
+            normalApRun.attackAt = Date.now();
+            normalApRun.attackJob = data.job;
+            normalApRun.attackRunning = true;
+            // Pre-attack device observations cannot establish post-attack connectivity.
+            normalApRun.phone = null;
+            evilPractice.addEvent(normalApRun, normalApRun.attackAt, "공격 실행 명령 접수", "브리지 작업 등록 · 가짜 AP 동작 여부는 관측 증거로 확인");
+          }
           if (observedRun) observedRun.job = data.job;
           streamJob(ref, data, observedRun);
         } else {
@@ -1975,51 +2092,24 @@
     // 신호가 없는 단계(AP 띄우기 등)는 사용자가 그 명령을 실제로 실행했는지로 판단한다.
     // ── 트랙 1: Evil Twin (스니핑) ─────────────────────────
     const STEPS_EVIL = [
-      {
-        key: "ap", stage: "setup", name: "피해 AP",
-        title: "① 실습용 피해 AP 띄우기",
-        desc: "공격 대상이 될 정상 AP를 실습 환경에 먼저 띄웁니다. 이때 그 AP 정보(BSSID·ESSID·채널)가 공격 대상으로 자동 등록되므로, 따로 스캔할 필요가 없습니다.",
-        actions: [{ cmd: "ap", desc: "피해 AP 생성 + 대상 자동 등록" }],
-        status: () => "아직 시작 전입니다. 피해 AP부터 띄워 보세요.",
-        done: (s) => s.ranAp || s.attackEver || s.detectRan || s.hasFindings
-      },
-      {
-        key: "attack", stage: "attack", name: "공격 실행",
-        title: "② 가짜 AP로 공격 실행",
-        desc: "피해 AP를 띄우면 그 AP가 공격 대상으로 이미 등록되어 있습니다. 바로 가짜 AP(Evil Twin)를 띄워 공격을 시작하세요. 공격이 돌기 시작하면 자동으로 다음 단계로 넘어갑니다.",
-        actions: [
-          { cmd: "attack", desc: "가짜 AP + deauth + 스니퍼 실행" }
-        ],
-        status: () => "피해 AP 준비 완료(대상 자동 등록). 이제 공격을 시작하세요.",
-        done: (s) => s.attackEver || s.ranAttack || s.detectRan || s.evilFindings > 0
-      },
-      {
-        key: "detect", stage: "detect", name: "탐지",
-        title: "③ Evil Twin 탐지",
-        desc: "공격이 도는 동안 수집된 pcap을 분석해 가짜 AP를 탐지합니다. 탐지를 한 번 실행하면 다음 단계로 넘어갑니다.",
-        actions: [
-          { cmd: "capture", desc: "① 관리 프레임 캡처 → pcap" },
-          { cmd: "detect", desc: "② 해당 실습의 PCAP 분석 (예: detect capture.pcap --scenario evil-twin)" }
-        ],
-        status: (s) => s.attackRunning
-          ? ("공격 진행 중" + (s.essid ? " (대상 " + s.essid + (s.elapsedText ? ", 경과 " + s.elapsedText : "") + ")" : "") + ". 캡처 후 탐지를 실행하세요.")
-          : "공격 기록이 있습니다. 수집된 pcap으로 탐지를 실행하세요.",
-        done: (s) => s.evilFindings > 0
-      },
-      {
-        key: "defense", stage: "defense", name: "방어",
-        title: "④ 방어 조치",
-        desc: "탐지된 위조 BSSID를 차단하고, 정상 AP의 BSSID·채널을 확인해 클라이언트를 보호합니다. PMF(802.11w) 적용도 검토하세요.",
-        actions: [
-          { cmd: "config", desc: "정상 AP 설정 확인" },
-          { cmd: "stop", desc: "공격 중지 (정리)" }
-        ],
-        status: (s) => s.evilFindings > 0
-          ? ("Evil Twin " + s.evilFindings + "건 탐지됨" + (s.creds ? ", 자격증명 탈취 정황도 있습니다." : ".") + " 방어 조치로 마무리하세요.")
-          : "탐지를 마쳤습니다. 위조 AP 차단 등 방어 조치로 마무리하세요.",
-        note: "방어 절차 자세히 → docs/evil-twin-defense.md",
-        done: () => false
-      }
+      { key: "ap", stage: "setup", name: "정상 AP", title: "① 인터넷을 공유하는 정상 AP 생성",
+        desc: "오른쪽 정상 AP 생성 버튼을 누르고 실제 준비 로그를 확인하세요. 접속 정보는 칼리의 AP 정보 창에서 확인합니다.",
+        status: () => normalApRun?.ap ? "정상 AP 준비 로그 확인" : "정상 AP 준비 대기", done: () => !!normalApRun?.ap },
+      { key: "phone", stage: "setup", name: "휴대폰 접속", title: "② 정상 AP에 휴대폰 연결",
+        desc: "휴대폰 연결과 DHCP IP 임대를 확인하세요. 모바일 데이터를 끄고 Wi-Fi로 웹페이지가 열리는지 직접 확인합니다.",
+        status: () => normalApRun?.client?.connected ? "접속 관측 · IP와 인터넷 확인" : "휴대폰 접속 대기",
+        done: () => !!(normalApRun?.client?.connected && normalApRun.leases?.[normalApRun.client.mac]) },
+      { key: "baseline", stage: "setup", name: "정상 기준", title: "③ 정상 상태 저장",
+        desc: "휴대폰 인터넷 확인 결과를 기록하고 정상 상태 저장 버튼을 누르세요. 공격 전 캡처도 별도 센서로 남길 수 있습니다.",
+        status: () => normalApRun?.baseline ? "기준 저장 완료" : "기준 저장 대기", done: () => !!normalApRun?.baseline },
+      { key: "attack", stage: "attack", name: "공격 실행", title: "④ 직접 공격 시작",
+        desc: "오른쪽 공격 시작 버튼을 누르세요. 명령 접수와 가짜 AP의 실제 관측은 각각 표시됩니다.",
+        actions: [{ cmd: "attack", desc: "Evil Twin 실행" }],
+        status: () => normalApRun?.attackAt ? "공격 명령 접수 · 관측 결과 확인" : "실행 대기", done: () => !!normalApRun?.attackAt },
+      { key: "compare", stage: "detect", name: "변화 비교", title: "⑤ 정상 기준과 공격 이후 비교",
+        desc: "별도 센서로 capture --interface wlan2 실행 후 detect <pcap 경로> --scenario evil-twin 으로 분석하세요. 휴대폰 상태도 다시 기록합니다. 다른 AP 발견과 실제 연결 여부를 구분하세요.",
+        actions: [{ cmd: "detect", desc: "센서 PCAP 분석" }, { cmd: "stop", desc: "공격 중지 · 정상 AP 유지" }],
+        status: () => "전후 비교표와 근거 타임라인에서 변화를 확인하세요.", done: () => false }
     ];
 
     // ── 트랙 2: Beacon Flood ──────────────────────────────

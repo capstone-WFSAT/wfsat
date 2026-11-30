@@ -668,9 +668,12 @@ function save_iptables_nftables() {
 function clean_this_instance_iptables_nftables() {
 	debug_print
 	if [ "${iptables_nftables}" -eq 1 ]; then
-		"${iptables_cmd}" delete table filter_"${airgeddon_instance_name}" 2> /dev/null
-		"${iptables_cmd}" delete table nat_"${airgeddon_instance_name}" 2> /dev/null
+		"${iptables_cmd}" delete table ip filter_"${airgeddon_instance_name}" 2> /dev/null
+		"${iptables_cmd}" delete table ip nat_"${airgeddon_instance_name}" 2> /dev/null
 	else
+		if [ "${preserve_external_aps:-0}" = 1 ] && [ -n "${et_ip_range:-}" ] && [ -n "${internet_interface:-}" ]; then
+			"${iptables_cmd}" -t nat -D POSTROUTING -s "${et_ip_range}/${std_c_mask}" -o "${internet_interface}" -j MASQUERADE 2> /dev/null
+		fi
 		"${iptables_cmd}" -D INPUT -j input_"${airgeddon_instance_name}" 2> /dev/null
 		"${iptables_cmd}" -D FORWARD -j forward_"${airgeddon_instance_name}" 2> /dev/null
 		"${iptables_cmd}" -F input_"${airgeddon_instance_name}" 2> /dev/null
@@ -715,11 +718,19 @@ function prepare_iptables_nftables() {
 		"${iptables_cmd}" add chain ip nat_"${airgeddon_instance_name}" prerouting_"${airgeddon_instance_name}" '{type nat hook prerouting priority -100;}'
 		"${iptables_cmd}" add chain ip nat_"${airgeddon_instance_name}" postrouting_"${airgeddon_instance_name}" '{type nat hook postrouting priority 100;}'
 	else
-		"${iptables_cmd}" -P FORWARD ACCEPT
+		if [ "${preserve_external_aps:-0}" != 1 ]; then
+			"${iptables_cmd}" -P FORWARD ACCEPT
+		fi
 		"${iptables_cmd}" -t filter -N input_"${airgeddon_instance_name}"
 		"${iptables_cmd}" -A INPUT -j input_"${airgeddon_instance_name}"
 		"${iptables_cmd}" -t filter -N forward_"${airgeddon_instance_name}"
-		"${iptables_cmd}" -A FORWARD -j forward_"${airgeddon_instance_name}"
+		if [ "${preserve_external_aps:-0}" = 1 ]; then
+			"${iptables_cmd}" -I FORWARD 1 -j forward_"${airgeddon_instance_name}"
+			"${iptables_cmd}" -A forward_"${airgeddon_instance_name}" -i "${interface}" -o "${internet_interface}" -j ACCEPT
+			"${iptables_cmd}" -A forward_"${airgeddon_instance_name}" -i "${internet_interface}" -o "${interface}" -m state --state RELATED,ESTABLISHED -j ACCEPT
+		else
+			"${iptables_cmd}" -A FORWARD -j forward_"${airgeddon_instance_name}"
+		fi
 	fi
 }
 
@@ -728,12 +739,12 @@ function prepare_iptables_nftables() {
 function clean_initialize_iptables_nftables() {
 	debug_print
 	if [ "${1}" = "start" ]; then
-		if [[ "${clean_all_iptables_nftables}" -eq 1 ]] && is_first_routing_modifier_airgeddon_instance; then
+		if [[ "${preserve_external_aps:-0}" != 1 && "${clean_all_iptables_nftables}" -eq 1 ]] && is_first_routing_modifier_airgeddon_instance; then
 			clean_all_iptables_nftables
 		fi
 		prepare_iptables_nftables
 	else
-		if is_last_airgeddon_instance; then
+		if [[ "${preserve_external_aps:-0}" != 1 ]] && is_last_airgeddon_instance; then
 			clean_all_iptables_nftables
 		else
 			clean_this_instance_iptables_nftables
@@ -1006,11 +1017,20 @@ function launch_fake_ap() {
 	# 공격 인터페이스만 NM 관리 해제 + 해당 wpa_supplicant만 종료한다.
 	# (전역 kill은 hostapd까지 죽여 다른 어댑터의 실습용 AP를 중단시킴)
 	if [ "${preserve_external_aps:-0}" = "1" ]; then
-		command -v nmcli > /dev/null 2>&1 && nmcli dev set "${interface}" managed no > /dev/null 2>&1
-		# wpa_supplicant는 전역 종료(NM이 띄운 것은 cmdline에 인터페이스명이 없어
-		# 패턴 매칭으로 안 죽음). 클라이언트 데몬이라 hostapd(피해 AP)엔 영향 없음.
-		pkill -x wpa_supplicant > /dev/null 2>&1
-		nm_processes_killed=1
+		if command -v nmcli >/dev/null 2>&1; then
+			_et_nm_was_managed=$(LC_ALL=C nmcli -g GENERAL.NM-MANAGED dev show "${interface}" 2>/dev/null)
+			nmcli dev set "${interface}" managed no || return 1
+		fi
+		# Keep supplicant running for Wi-Fi internet uplinks on other adapters.
+		local attempt
+		for (( attempt=0; attempt<50; attempt++ )); do
+			[ -e "/run/wpa_supplicant/${interface}" ] || break
+			sleep 0.1
+		done
+		if [ -e "/run/wpa_supplicant/${interface}" ]; then
+			echo "[!] Attack interface is still owned by supplicant; refusing to interrupt other uplinks." >&2
+			return 1
+		fi
 	elif "${AIRGEDDON_FORCE_NETWORK_MANAGER_KILLING:-true}"; then
 		${airmon} check kill > /dev/null 2>&1
 		nm_processes_killed=1
@@ -1420,6 +1440,9 @@ function restore_et_interface() {
 		fi
 	fi
 	control_routing_status "end"
+	if [ "${preserve_external_aps:-0}" = 1 ] && [ "${_et_nm_was_managed:-}" = yes ]; then
+		nmcli dev set "${interface}" managed yes
+	fi
 }
 
 # ============================================================
@@ -1449,7 +1472,7 @@ function _et_cleanup() {
 	echo "[*] Cleaning up temp files..."
 	clean_tmpfiles "exit_script"
 	echo "[+] Cleanup complete."
-	exit 0
+	exit "${1:-0}"
 }
 
 # 메인 공격 함수: 가짜 AP → DHCP → 라우팅 → deauth → ettercap 스니퍼 → 컨트롤 창 순으로 실행
@@ -1471,7 +1494,7 @@ function exec_et_sniffing_attack() {
 	echo "[*] Generating hostapd config (Fake AP: ${essid} on ch${channel})..."
 	set_hostapd_config
 	echo "[*] Launching Fake AP..."
-	launch_fake_ap
+	launch_fake_ap || _et_cleanup 1
 	echo "[+] Fake AP launched."
 
 	echo "[*] Configuring network interface..."

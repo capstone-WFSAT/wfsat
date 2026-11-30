@@ -106,6 +106,8 @@ class AccessPoint:
     enc: str = "UNKNOWN"           # OPEN / WEP / WPA / WPA2 / WPA3
     rssi: int | None = None        # 가장 강한 신호값
     beacon_count: int = 0
+    first_seen_ms: int | None = None
+    last_seen_ms: int | None = None
     # 탐지 신호 (True/False)
     s1_zero_width: bool = False
     s2_twin_bssid: bool = False
@@ -277,6 +279,9 @@ def parse_pcap(path: str, beacon_timeline: dict | None = None,
                 aps[bssid] = ap
 
             ap.beacon_count += 1
+            timestamp_ms = int(pkt.time * 1000)
+            ap.first_seen_ms = min(ap.first_seen_ms, timestamp_ms) if ap.first_seen_ms is not None else timestamp_ms
+            ap.last_seen_ms = max(ap.last_seen_ms, timestamp_ms) if ap.last_seen_ms is not None else timestamp_ms
 
             ssid_raw = extract_ssid(pkt)
             if ssid_raw and not ap.ssid_raw:
@@ -437,6 +442,8 @@ def to_dashboard_rows(aps: dict) -> list:
             "enc": ap.enc,
             "status": ap.status,
             "pkt_rate": ap.beacon_count,   # P0 에서는 beacon 수를 대용(proxy)으로 사용
+            "first_seen_ms": ap.first_seen_ms,
+            "last_seen_ms": ap.last_seen_ms,
             # 분석 부가 정보 (대시보드는 무시 가능)
             "score": ap.score,
             "signals": {

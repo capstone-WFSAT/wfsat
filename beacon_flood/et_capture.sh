@@ -24,6 +24,13 @@ if [ -f "${_config_file}" ]; then
 	source <(tr -d '\r' < "${_config_file}")
 fi
 [ -n "${_cli_interface}" ] && interface="${_cli_interface}"
+if [ "$#" -ne 0 ]; then
+	if [ "$#" -ne 2 ] || [ "$1" != --interface ] || [[ ! "$2" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]] || [[ "$2" == -* ]]; then
+		echo 'Usage: et_capture.sh [--interface <sensor-interface>]' >&2
+		exit 1
+	fi
+	interface="$2"
+fi
 
 CAP_SECS="${CAP_SECS:-15}"
 CAP_CHANNEL="${CAP_CHANNEL:-${channel:-6}}"
@@ -61,6 +68,14 @@ fi
 
 if [ ! -d "/sys/class/net/${interface}/wireless" ]; then
 	echo "[!] '${interface}' 는 무선 인터페이스가 아닙니다." >&2
+	exit 1
+fi
+
+# Observation must not reconfigure a running normal/fake AP or internet uplink.
+_existing_mode=$(iw "${interface}" info 2>/dev/null | awk '/type/{print $2; exit}')
+_uplink=$(ip route show default 2>/dev/null | awk '/default/{print $5; exit}')
+if [ "${_existing_mode}" = AP ] || [ "${interface}" = "${_uplink}" ]; then
+	echo "[!] ${interface} is an active AP or uplink. Use capture --interface <separate-sensor-interface>." >&2
 	exit 1
 fi
 
