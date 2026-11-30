@@ -2982,6 +2982,11 @@ body:has(.live-view:not([hidden])) .toast {
   grid-column: 1 / -1;
 }
 .live-status-pair .panel-heading { flex-wrap: wrap; }
+.live-status-pair h3 { font-size: 1rem; }
+.live-status-pair .live-status-grid dt { font-size: 0.7rem; }
+.live-status-pair .live-status-grid dd { font-size: 0.86rem; }
+.live-status-pair .live-empty { font-size: 0.8rem; }
+.live-status-pair .live-status-badge { font-size: 0.74rem; }
 @media (max-width: 960px) {
   .live-status-pair { grid-template-columns: minmax(0, 1fr); }
 }
