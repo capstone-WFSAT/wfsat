@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="무선 네트워크 공격의 흐름과 탐지 근거를 단계별로 살펴보는 WFSAT 교육용 시뮬레이션 대시보드">
   <title>WFSAT | 무선 공격 시각화 실험실</title>
-  <link rel="stylesheet" href="styles.css?v=12">
+  <link rel="stylesheet" href="styles.css?v=13">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">본문으로 바로가기</a>
@@ -451,7 +451,7 @@
           <div class="evil-network" aria-label="실제 관측에 따른 네트워크 구성">
             <article class="evil-node real"><strong>정상 AP</strong><p id="evilNetworkReal">생성 대기</p><small>Beacon/Probe Response의 실제 필드</small></article>
             <span id="evilNetworkLink" class="evil-network-arrow">연결 대기</span>
-            <article class="evil-node"><strong>피해자 PC / 휴대폰</strong><p id="evilNetworkClient">접속 대기</p><small id="evilNetworkConnection">연결 증거 대기</small></article>
+            <article class="evil-node"><strong>피해자 PC / 휴대폰</strong><p id="evilNetworkClient">접속 대기</p><small id="evilNetworkConnection">—</small></article>
             <article class="evil-node alternate"><strong>동일 이름의 다른 AP</strong><p id="evilNetworkOther">이번 실습의 센서 관측 대기</p><small>다른 AP 발견만으로 휴대폰 연결을 판정하지 않습니다.</small></article>
           </div>
           <p class="exec-note">그림은 실제 캡처한 AP 광고·연결·데이터 프레임을 사용합니다. 프로세스 실행 여부로 연결선을 옮기지 않습니다. 미관측은 공격 없음이나 연결 실패를 뜻하지 않습니다.</p>
@@ -477,11 +477,13 @@
               <div><dt>채널</dt><dd id="evilApChannel">—</dd></div>
               <div><dt>기기 MAC</dt><dd id="evilClientMac">—</dd></div>
               <div><dt>피해자 첫 연결 프레임 (UTC)</dt><dd id="evilClientFirstSeen">—</dd></div>
-              <div><dt>패킷에서 관측한 연결 증거</dt><dd id="evilClientState">미확인</dd></div>
+              <div><dt>연결 상태</dt><dd id="evilClientState">—</dd></div>
+              <div><dt>데이터 프레임 BSSID</dt><dd id="evilClientDataBssid">—</dd></div>
+              <div><dt>동일 SSID 다른 BSSID</dt><dd id="evilApNames">—</dd></div>
+              <div><dt>공격 구간 연결 해제 프레임 · 최근</dt><dd id="evilDisconnectCount">0</dd></div>
               <div><dt>최근 상태 관측 (UTC)</dt><dd id="evilClientLastSeen">—</dd></div>
             </dl>
-            <p id="evilApNames" class="live-empty">다른 BSSID 관측 대기 중</p>
-            <p id="evilSensorEvidence" class="live-empty">센서 PCAP 연결 증거 대기 중</p>
+            <p id="evilSensorEvidence" class="exec-note">출처: radio 원본 PCAP</p>
           </section>
           <section class="panel live-status-panel" aria-labelledby="liveStatusHeading">
             <div class="panel-heading compact">
@@ -818,7 +820,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="scenarios.js?v=2" defer></script>
-  <script src="evil-practice.js?v=2" defer></script>
+  <script src="evil-practice.js?v=3" defer></script>
   <script src="app.js?v=12" defer></script>
 </body>
 </html>

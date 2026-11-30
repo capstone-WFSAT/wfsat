@@ -9,7 +9,7 @@
     const links = Object.entries(client?.aps || {}).sort((a, b) => (b[1].data_at || 0) - (a[1].data_at || 0));
     const latestData = links.find(([, link]) => link.data_at && link.data_at > (link.disconnect_at || 0));
     const actual = latestData?.[0];
-    const connection = actual ? `데이터 프레임 관측 · ${actual}` : links.some(([, link]) => link.disconnect_at) ? "연결 해제 프레임 관측 · 이후 데이터 경로 미확인" : links.some(([, link]) => link.association_status === 0) ? "연결 수락 응답 관측 · 데이터 미확인" : "연결 증거 대기";
+    const connection = actual ? `데이터 프레임 관측 · ${actual}` : links.some(([, link]) => link.disconnect_at) ? "연결 해제 프레임 관측 · 이후 데이터 경로 미확인" : links.some(([, link]) => link.association_status === 0) ? "연결 수락 응답 관측 · 데이터 미확인" : "—";
     const findings = [];
     for (const ap of others) {
       const differences = [];
@@ -29,7 +29,7 @@
     const source = actual === e.normal_bssid ? "normal" : "fake";
     const lease = client?.leases?.[source], external = client?.external?.[source];
     const stage = !normal ? 0 : !e.victim ? 1 : !baseline ? 2 : !e.attack_at ? 3 : 4;
-    return { e, normal, baseline, client, others, actual, connection, findings, lease, external, stage };
+    return { e, normal, baseline, client, others, actual, connection, findings, lease, external, stage, disconnects };
   }
   const escape = (value) => String(value ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const time = (value) => value ? new Date(value).toISOString() : "—";
@@ -54,7 +54,13 @@
     $("evilPhaseSteps")?.querySelectorAll("li").forEach((li, i) => { li.classList.toggle("is-done", i < v.stage); if (i === v.stage) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current"); });
     put("evilNetworkReal", normal ? `${normal.ssid}\n${normal.bssid}\nCH ${normal.channel ?? "미확인"} · ${normal.security}\nBeacon/Probe 수 ${normal.count}` : "정상 AP Beacon 미관측");
     put("evilNetworkClient", e.victim ? `${e.victim}\n연결·키 교환·데이터 프레임 추적` : "피해자 인증·연결 프레임 대기");
-    put("evilNetworkConnection", v.connection);
+    const alternatePath = !!v.actual && v.actual !== e.normal_bssid;
+    const disconnected = !v.actual && Object.values(client?.aps || {}).some((link) => link.disconnect_at);
+    const normalLink = client?.aps?.[e.normal_bssid];
+    const connectionValue = v.actual ? "데이터 통신 관측" : disconnected ? "연결 해제" : [1, 2, 3, 4].every((n) => normalLink?.messages?.includes(n)) ? "키 교환 완료" : normalLink?.association_status === 0 ? "연결 수락" : "—";
+    const mark = (id, evidence) => $(id)?.classList.toggle("is-evidence", !!evidence);
+    put("evilNetworkConnection", connectionValue);
+    mark("evilNetworkConnection", alternatePath || disconnected);
     put("evilNetworkLink", v.actual === e.normal_bssid && v.actual ? "데이터 관측 ↔" : "미확인 / 변화 확인");
     put("evilNetworkOther", v.others.length ? v.others.map((ap) => `${ap.bssid} · ${ap.security}\n${ap.ssid_raw} · ${time(ap.last)}`).join("\n") : "동일 이름의 다른 AP 미관측 · 캡처 범위 내");
     const old = baseline?.client, oldLink = old?.aps?.[e.normal_bssid];
@@ -72,7 +78,12 @@
     html("evilCompareBody", rows.map(([label, before, after]) => `<tr><th>${escape(label)}</th><td>${escape(baseline ? before : "기준 확보 전")}</td><td class="${baseline && before !== after ? "is-changed" : ""}">${escape(after)}</td></tr>`).join(""));
     put("evilBaselineInfo", baseline ? `패킷 기준 자동 확보 ${time(baseline.time)} · 피해자 ${baseline.victim} · ${baseline.ref}${e.attack_at ? ` / 공격 구간 시작 ${time(e.attack_at)}` : " / 공격 시작 전까지 DHCP·통계 관측 갱신"}` : "AP 광고와 피해자의 연결 수락 + EAPOL 1–4 또는 데이터 프레임이 확보되면 정상 기준을 자동 생성합니다.");
     put("evilBaselineHint", baseline ? "정상 기준 자동 확보 완료 · 프레임 근거를 비교할 수 있습니다." : "패킷 수신·정상 AP 광고·피해자 연결 증거를 기다리는 중");
-    for (const [id, value] of Object.entries({evilApSsid: normal?.ssid, evilApBssid: normal?.bssid, evilApChannel: normal?.channel, evilClientMac: e.victim, evilClientFirstSeen: time(e.first_seen), evilClientLastSeen: time(Math.max(0, ...Object.values(client?.aps || {}).map((l) => l.last || 0))), evilClientState: v.connection, evilStepAp: normal ? "Beacon/Probe 관측" : "패킷 대기", evilStepClient: e.victim || "패킷 대기", evilStepSensor: v.others.length ? "동일 이름 다른 AP 관측" : "다른 AP 미관측", evilStepResult: v.connection, evilApNames: v.others.map((ap) => ap.bssid).join(", ") || "동일 이름의 다른 AP 미관측", evilSensorEvidence: "출처: radio 원본 PCAP · 각 판단의 프레임 번호는 아래에서 확인"})) put(id, value ?? "—");
+    for (const [id, value] of Object.entries({evilApSsid: normal?.ssid, evilApBssid: normal?.bssid, evilApChannel: normal?.channel, evilClientMac: e.victim, evilClientFirstSeen: time(e.first_seen), evilClientLastSeen: time(Math.max(0, ...Object.values(client?.aps || {}).map((l) => l.last || 0))), evilClientState: connectionValue, evilClientDataBssid: v.actual, evilDisconnectCount: v.disconnects.length, evilStepAp: normal ? "Beacon/Probe 관측" : "패킷 대기", evilStepClient: e.victim || "패킷 대기", evilStepSensor: v.others.length ? "동일 이름 다른 AP 관측" : "다른 AP 미관측", evilStepResult: v.connection, evilApNames: v.others.map((ap) => ap.bssid).join(", ") || "—", evilSensorEvidence: "출처: radio 원본 PCAP · 각 판단의 프레임 번호는 아래에서 확인"})) put(id, value ?? "—");
+    mark("evilClientState", alternatePath || disconnected);
+    mark("evilClientDataBssid", alternatePath);
+    mark("evilApNames", v.others.length > 0);
+    mark("evilDisconnectCount", v.disconnects.length > 0);
+    mark("evilNetworkOther", v.others.length > 0);
     html("evilFindings", v.findings.map((f) => `<article><button type="button" class="exec-chip" ${f.ref ? `data-packet-ref="${escape(f.ref)}"` : 'data-packet-filter="disconnect"'}>${escape(f.text)}</button><p>${escape(f.interpretation)}</p></article>`).join("") || "<p>현재 캡처 범위에서 비교할 의심 근거가 아직 없습니다. 공격 없음의 확정 판정은 아닙니다.</p>");
     html("evilHistory", `<ol class="packet-history">${(e.events || []).map((ev) => `<li><button class="exec-chip" type="button" data-packet-ref="${escape(ev.ref)}">${escape(time(ev.time))} · ${escape(ev.text)}</button><small>${escape(ev.source)} / ${escape(ev.file)} #${ev.frame}</small></li>`).join("") || "<li>프레임 근거 대기 중</li>"}</ol>`);
     const byId = new Map([...(baseline?.frames || []), ...(e.frames || [])].map((f) => [f.id, f]));

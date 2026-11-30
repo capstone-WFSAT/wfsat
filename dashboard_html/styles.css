@@ -3174,3 +3174,7 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
   display: flex;
   gap: 6px;
 }
+
+/* 패킷에서 확인한 관련 근거만 강조 */
+.live-status-pair .is-evidence,
+.evil-experience .is-evidence { color: var(--red); }
