@@ -31,7 +31,7 @@
 
 - Kali Linux (또는 유사 배포판), `mdk4`·`aircrack-ng`·`hostapd`·`dnsmasq`·`ettercap`·`tcpdump`·`iw`·`iptables`·`python3` 등
 - **무선 어댑터**
-  - **Evil Twin**: 어댑터 2개 필요 (1개=피해 AP, 1개=공격). AP 모드 지원(`iw list`의 `Supported interface modes`에 `AP`).
+  - **Evil Twin**: 어댑터 3개 필요 (1개=피해 AP, 2개=공격). AP 모드 지원(`iw list`의 `Supported interface modes`에 `AP`).
   - **Beacon Flood**: 어댑터 1개로도 가능 (단, 같은 어댑터로 캡처는 불가 → 탐지까지 하려면 캡처용 어댑터가 하나 더 있으면 편함).
 - 탐지기용 파이썬 패키지: `pip install -r detector/requirements.txt`
 
