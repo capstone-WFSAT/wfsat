@@ -1593,11 +1593,12 @@
     const input = $("execInput");
     const sendBtn = $("execSend");
     const normalApButton = $("evilApStart");
-    const normalApStop = $("evilApStop");
+    const normalApReset = $("evilApReset");
     const normalApActionStatus = $("evilApActionStatus");
     if (!form || !input || !logEl) return; // 콘솔 마크업이 없으면 아무것도 안 함
 
     let running = false;
+    let resettingNormalAp = false;
     let commandInfo = null; // /api/exec/commands 응답 보관 (help 목록에 사용)
     const HELP_WORDS = new Set(["help", "?", "h", "도움말", "도움", "명령", "명령어"]);
 
@@ -1725,7 +1726,11 @@
       function finishObservation(terminated) {
         if (!observedRun) return;
         if (observedRun.stopping) {
-          normalApActionStatus.textContent = terminated ? "정상 AP 작업이 종료됐습니다." : "정상 AP 종료 여부를 확인할 수 없습니다.";
+          if (terminated) {
+            clearNormalApProgress("정상 AP를 종료하고 진행 상황을 초기화했습니다.");
+            return;
+          }
+          normalApActionStatus.textContent = "정상 AP 종료 여부를 확인할 수 없습니다.";
         }
         observedRun.stopping = false;
         observedRun.active = false;
@@ -1808,14 +1813,24 @@
 
     function updateNormalApControls() {
       if (normalApButton) {
-        normalApButton.disabled = running || !findCmd("ap") || !!normalApRun?.active;
+        normalApButton.disabled = running || resettingNormalAp || !findCmd("ap") || !!normalApRun?.active;
       }
-      if (normalApStop) {
-        const canStop = Boolean(normalApRun?.active && normalApRun.job);
-        normalApStop.hidden = !canStop;
-        normalApStop.disabled = !canStop || normalApRun.stopping;
+      if (normalApReset) {
+        normalApReset.disabled = running || resettingNormalAp || !findCmd("ap") || !!normalApRun?.stopping;
       }
       document.dispatchEvent(new Event("wfsat:normalapchange"));
+    }
+
+    function clearNormalApProgress(message) {
+      normalApRun = null;
+      ranStepsByScenario.delete("evil-twin");
+      normalApActionStatus.textContent = message;
+      updateNormalApControls();
+    }
+
+    function restoreNormalApJob(job) {
+      normalApRun = { active: true, job };
+      streamJob(appendEntry("정상 AP 실행 기록 복원", "evil-twin"), { job }, normalApRun);
     }
 
     normalApButton?.addEventListener("click", () => {
@@ -1825,20 +1840,38 @@
       runCommand("ap --observe wlan1", normalApRun);
     });
 
-    normalApStop?.addEventListener("click", async () => {
-      const run = normalApRun;
-      if (normalApStop.disabled || state.scenarioId !== "evil-twin") return;
-      run.stopping = true;
+    normalApReset?.addEventListener("click", async () => {
+      if (normalApReset.disabled || state.scenarioId !== "evil-twin") return;
+      resettingNormalAp = true;
       normalApActionStatus.textContent = "";
       updateNormalApControls();
+      let run = normalApRun;
       try {
+        if (!run?.active || !run.job) {
+          const status = await fetch(COMMANDS_ENDPOINT, { cache: "no-store" });
+          if (!status.ok) throw new Error("정상 AP 상태를 조회할 수 없습니다.");
+          const info = await status.json();
+          if (!info.enabled || !Object.hasOwn(info, "normal_ap_job")) {
+            throw new Error("브리지에서 정상 AP 작업을 확인할 수 없습니다.");
+          }
+          if (!info.normal_ap_job) {
+            clearNormalApProgress("추적 중인 정상 AP가 없어 진행 표시를 초기화했습니다.");
+            return;
+          }
+          restoreNormalApJob(info.normal_ap_job);
+          run = normalApRun;
+        }
+        run.stopping = true;
+        updateNormalApControls();
         const res = await fetch(`/api/normal-ap/stop?job=${encodeURIComponent(run.job)}`, { method: "POST" });
         const result = await res.json();
         if (!res.ok || !result.ok) throw new Error(result.error || "정상 AP 종료 요청에 실패했습니다.");
       } catch (error) {
-        if (!run.active) return;
-        run.stopping = false;
+        if (run && run !== normalApRun) return;
+        if (run) run.stopping = false;
         normalApActionStatus.textContent = error.message;
+      } finally {
+        resettingNormalAp = false;
         updateNormalApControls();
       }
     });
@@ -2278,9 +2311,7 @@
       sendBtn.disabled = false;
       commandInfo = info;
       if (info.normal_ap_job && !normalApRun) {
-        normalApRun = { active: true, job: info.normal_ap_job };
-        const ref = appendEntry("정상 AP 실행 기록 복원", "evil-twin");
-        streamJob(ref, { job: info.normal_ap_job }, normalApRun);
+        restoreNormalApJob(info.normal_ap_job);
       }
       updateNormalApControls();
       input.placeholder = info.report_only ? "report (저장된 탐지 결과)" : "명령 입력 (예: help)";
