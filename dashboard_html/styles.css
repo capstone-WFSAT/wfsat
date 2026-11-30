@@ -2970,6 +2970,22 @@ body:has(.live-view:not([hidden])) .toast {
   word-break: break-all;
 }
 
+/* 정상 AP와 실습 호스트 상태를 같은 행에서 비교 */
+.live-status-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: stretch;
+}
+.live-status-pair > .panel { min-width: 0; }
+.live-status-pair:has(> .evil-client-panel[hidden]) > .live-status-panel {
+  grid-column: 1 / -1;
+}
+.live-status-pair .panel-heading { flex-wrap: wrap; }
+@media (max-width: 960px) {
+  .live-status-pair { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* --- 이벤트 + 탐지 2열 --- */
 .live-grid {
   display: grid;
