@@ -82,7 +82,10 @@ class Evidence:
         self.victim = None
         self.first_seen = None
         self.frames = deque(maxlen=400)
+        self.association_frames = deque(maxlen=100)
+        self.association_count = 0
         self.events = deque(maxlen=100)
+        self.event_frames = {}
         self.aps = {}
         self.clients = {}
         self.counts = Counter()
@@ -94,8 +97,17 @@ class Evidence:
 
     def event(self, frame, text):
         if not any(e["ref"] == frame["id"] and e["text"] == text for e in self.events):
+            disconnect = frame["type"] == 0 and frame["subtype"] in (10, 12)
+            if disconnect:
+                previous = [ev for ev in self.events if ev.get("disconnect")]
+                if len(previous) >= 10:
+                    self.events.remove(previous[0])
             self.events.append({"time": frame["time"], "text": text, "ref": frame["id"],
-                                "source": frame["source"], "file": frame["file"], "frame": frame["frame"]})
+                                "source": frame["source"], "file": frame["file"], "frame": frame["frame"],
+                                "disconnect": disconnect})
+            self.event_frames[frame["id"]] = frame
+            refs = {ev["ref"] for ev in self.events}
+            self.event_frames = {ref: p for ref, p in self.event_frames.items() if ref in refs}
 
     def ingest(self, packet):
         if not packet or packet["time"] < self.started or packet["id"] in self._seen_set:
@@ -154,6 +166,9 @@ class Evidence:
 
     def _wireless(self, p):
         bssid = p["bssid"]
+        if p["type"] == 0 and p["subtype"] in (0, 1, 2, 3):
+            self.association_frames.append(p)
+            self.association_count += 1
         if p["type"] == 0 and p["subtype"] in (10, 12):
             self.event(p, f"{p['label']} · DA={p['dst']} · reason={p['reason']} · 보호={p['protected']}")
         tx, rx = p.get("tx") or p["src"], p.get("rx") or p["dst"]
@@ -255,6 +270,9 @@ class Evidence:
                 "client": deepcopy(client), "aps": list(deepcopy(self.aps).values()),
                 "counts": dict(self.counts), "post_counts": dict(self.post_counts),
                 "sources": deepcopy(self.sources), "frames": list(self.frames), "events": list(self.events),
+                "association_frames": list(self.association_frames),
+                "reference_frames": list(self.event_frames.values()),
+                "association_omitted": max(0, self.association_count - len(self.association_frames)),
                 "visible_frame_limit": self.frames.maxlen,
                 "limits": ["패킷 부재는 공격 없음이나 연결 실패의 증거가 아닙니다.",
                            "RSN 광고·연결 수락·실제 데이터·외부 응답 관측을 구분합니다.",

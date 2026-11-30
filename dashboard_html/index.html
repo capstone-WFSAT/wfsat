@@ -474,7 +474,7 @@
               <div><dt>채널</dt><dd id="liveChannel">—</dd></div>
               <div><dt>인터페이스</dt><dd id="liveInterface">—</dd></div>
               <div><dt>DoS 방식</dt><dd id="liveDos">—</dd></div>
-              <div><dt>경과 시간</dt><dd id="liveElapsed">—</dd></div>
+              <div><dt id="liveElapsedLabel">경과 시간</dt><dd id="liveElapsed">—</dd></div>
               <div><dt>접속 클라이언트</dt><dd id="liveClients">—</dd></div>
               <div><dt>탈취 자격증명</dt><dd id="liveCreds">—</dd></div>
             </dl>
@@ -490,7 +490,7 @@
         </section>
         <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilHistoryHeading">
           <h3 id="evilHistoryHeading">이번 실습의 변화 타임라인</h3>
-          <p>항목을 펼치면 관측 시각과 근거를 볼 수 있습니다.</p>
+            <p>관측 시각과 근거 프레임을 확인하세요. 반복 Deauth/Disassoc 이벤트는 최근 10건으로 축약하며 원본과 통계는 모두 보존합니다.</p>
           <div id="evilHistory"><p class="live-empty">아직 관측된 변화가 없습니다.</p></div>
         </section>
         <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilFindingsHeading">
@@ -501,7 +501,8 @@
         <section class="panel evil-experience" aria-labelledby="evilPacketHeading">
           <h3 id="evilPacketHeading">프레임 목록 · 출처와 시퀀스</h3>
           <div class="evil-ap-controls">
-            <button class="exec-chip" data-packet-filter="all" type="button">최근 전체</button>
+            <button class="exec-chip" data-packet-filter="all" type="button">자동 축약</button>
+            <button class="exec-chip" data-packet-filter="raw" type="button">최근 원본 전체</button>
             <button class="exec-chip" data-packet-filter="victim" type="button">피해자 프레임</button>
             <button class="exec-chip" data-packet-filter="baseline" type="button">정상 기준 근거</button>
             <button class="exec-chip" data-packet-filter="disconnect" type="button">연결 해제</button>
@@ -711,7 +712,7 @@
               </div>
               <span id="liveDetectMeta" class="live-count">—</span>
             </div>
-            <p>데이터 출처 · 센서 PCAP. 이 시나리오에 저장된 분석 결과의 AP 목록과 탐지 신호입니다.</p>
+            <p id="liveDetectSource">데이터 출처 · 센서 PCAP. 이 시나리오에 저장된 분석 결과의 AP 목록과 탐지 신호입니다.</p>
             <div id="liveDetectEmpty" class="live-empty">저장된 AP 분석 결과가 없습니다.</div>
             <div id="liveDetectWrap" class="table-scroll" tabindex="0" hidden aria-label="탐지 결과 표">
               <table class="live-detect-table">

@@ -33,9 +33,21 @@
   }
   const escape = (value) => String(value ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const time = (value) => value ? new Date(value).toISOString() : "—";
-  let selected = null, frameFilter = "all", signature = "";
+  function visibleFrames(e, filter) {
+    let frames = filter === "baseline" ? e.baseline?.frames || [] : e.frames || [];
+    if (filter === "victim") frames = frames.filter((f) => e.victim && [f.src, f.dst, f.tx, f.rx].includes(e.victim));
+    const disconnect = (f) => f.type === 0 && [10, 12].includes(f.subtype);
+    if (filter === "disconnect") frames = frames.filter(disconnect);
+    if (!["raw", "baseline"].includes(filter)) {
+      const keep = new Set(frames.filter(disconnect).slice(-10).map((f) => f.id));
+      frames = frames.filter((f) => !disconnect(f) || keep.has(f.id));
+    }
+    return frames;
+  }
+  let selected = null, selectedFrame = null, frameFilter = "all", signature = "";
   function render(doc, session, enabled, busy = false) {
     const $ = (id) => doc.getElementById(id), v = view(session), { e, normal, baseline, client } = v;
+    if (signature !== session?.id) { selected = null; selectedFrame = null; frameFilter = "all"; signature = session?.id; }
     const put = (id, value) => { if ($(id)) $(id).textContent = value; };
     const html = (id, markup) => { if ($(id) && $(id).innerHTML !== markup) $(id).innerHTML = markup; };
     const active = !!session?.active, stopping = session?.status === "stopping";
@@ -108,21 +120,25 @@
     mark("evilNetworkOther", v.others.length > 0);
     html("evilFindings", v.findings.map((f) => `<article><button type="button" class="exec-chip" ${f.ref ? `data-packet-ref="${escape(f.ref)}"` : 'data-packet-filter="disconnect"'}>${escape(f.text)}</button><p>${escape(f.interpretation)}</p></article>`).join("") || "<p>현재 캡처 범위에서 비교할 의심 근거가 아직 없습니다. 공격 없음의 확정 판정은 아닙니다.</p>");
     html("evilHistory", `<ol class="packet-history">${(e.events || []).map((ev) => `<li><button class="exec-chip" type="button" data-packet-ref="${escape(ev.ref)}">${escape(time(ev.time))} · ${escape(ev.text)}</button><small>${escape(ev.source)} / ${escape(ev.file)} #${ev.frame}</small></li>`).join("") || "<li>프레임 근거 대기 중</li>"}</ol>`);
-    const byId = new Map([...(baseline?.frames || []), ...(e.frames || [])].map((f) => [f.id, f]));
-    let frames = e.frames || [];
-    if (frameFilter === "victim") frames = frames.filter((f) => e.victim && [f.src, f.dst, f.tx, f.rx].includes(e.victim));
-    if (frameFilter === "disconnect") frames = frames.filter((f) => f.type === 0 && [10, 12].includes(f.subtype));
-    if (frameFilter === "baseline") frames = baseline?.frames || [];
+    const byId = new Map([...(baseline?.frames || []), ...(e.reference_frames || []), ...(e.association_frames || []), ...(e.frames || [])].map((f) => [f.id, f]));
+    const frames = visibleFrames(e, frameFilter);
     html("evilPacketBody", frames.map((f) => `<tr><td><button type="button" class="exec-chip" data-packet-ref="${escape(f.id)}">${escape(f.source)} #${f.frame}</button></td><td>${escape(time(f.time))}</td><td>${escape(f.label)}</td><td>${escape(f.bssid)}</td><td>${escape(f.src)} → ${escape(f.dst)}</td><td>${escape(f.seq)} / ${f.retry ? "Retry" : "—"}</td></tr>`).join(""));
-    put("evilPacketCount", `최근 ${e.visible_frame_limit || 400}개 표시 · 전체 ${e.counts?.total || 0}개 · 전체 원본은 PCAP/frames.jsonl에 보존`);
-    if (signature !== session?.id) { selected = null; signature = session?.id; }
-    const f = byId.get(selected);
+    put("evilPacketCount", `${frames.length}개 표시 · 최근 ${e.visible_frame_limit || 400}개 범위${["raw", "baseline"].includes(frameFilter) ? "" : " · Deauth/Disassoc 최근 10개로 축약"} · 전체 수집 ${e.counts?.total || 0}개 · 원본은 PCAP/frames.jsonl에 보존`);
+    doc.querySelectorAll?.("[data-packet-filter]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.packetFilter === frameFilter)));
+    // Keep one inspected packet even after the rolling capture window advances.
+    selectedFrame = byId.get(selected) || (selectedFrame?.id === selected ? selectedFrame : null);
+    const f = selectedFrame;
     put("evilPacketDetailTitle", f ? `${f.source} / ${f.file} #${f.frame} · ${f.label}` : selected ? "최근 표시 범위 밖 프레임입니다. 원본 PCAP/frames.jsonl에서 번호로 확인하세요." : "프레임 또는 의심 근거를 선택하세요.");
     html("evilPacketDetail", f ? Object.entries(f.fields).map(([key, value]) => `<tr><th>${escape(key)}</th><td>${escape(value)}</td></tr>`).join("") : "");
     if (!doc.__wfsatPacketClicks) {
       doc.addEventListener("click", (event) => {
         const ref = event.target.closest?.("[data-packet-ref]"), filter = event.target.closest?.("[data-packet-filter]");
-        if (ref) { selected = ref.dataset.packetRef; doc.getElementById("evilPacketInspector")?.scrollIntoView({block: "nearest"}); }
+        if (ref) {
+          selected = ref.dataset.packetRef;
+          const inspector = doc.getElementById("evilPacketInspector");
+          if (inspector) inspector.open = true;
+          inspector?.scrollIntoView({block: "nearest"});
+        }
         if (filter) frameFilter = filter.dataset.packetFilter;
         if (ref || filter) render(doc, doc.__wfsatPacketSession, doc.__wfsatPacketEnabled, doc.__wfsatPacketBusy);
       });
@@ -130,6 +146,6 @@
     }
     doc.__wfsatPacketSession = session; doc.__wfsatPacketEnabled = enabled; doc.__wfsatPacketBusy = busy;
   }
-  const api = { view, render, normalize };
+  const api = { view, render, normalize, visibleFrames };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.WFSATEvilPractice = api;
 })(typeof window === "undefined" ? globalThis : window);

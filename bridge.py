@@ -43,6 +43,7 @@ import sys
 import threading
 import time
 from collections import deque
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from practice.control import Controller
@@ -518,16 +519,56 @@ def read_events(scenario=None):
         return list(_EVENTS[scenario])[-MAX_EVENTS_OUT:]
 
 
+def practice_live_data(session):
+    """Project the current packet session; never mix it with older logger files."""
+    evidence = session.get("evidence") or {}
+    aps = evidence.get("aps") or []
+    normal = next((ap for ap in aps if ap["bssid"] == evidence.get("normal_bssid")), {})
+    normalize = lambda ssid: re.sub("[\u200b\u200c\u200d\u2060\ufeff]", "", ssid or "")
+    candidates = {ap["bssid"] for ap in aps if normal and ap["bssid"] != normal["bssid"]
+                  and normalize(ap.get("ssid")) == normalize(normal.get("ssid"))}
+    attack_status = session.get("attack_status", "idle")
+    summary = {
+        "status": session.get("status") if session.get("status") in ("failed", "finished", "stopping") else attack_status,
+        "essid": normal.get("ssid"), "bssid": evidence.get("normal_bssid"), "channel": normal.get("channel"),
+        "interface": next((role["name"] for role in session.get("roles", []) if role.get("role") == "radio"), None),
+        "dos_method": "Deauth" if any(c.get("name") == "deauth" for c in session.get("commands", [])) else "미시작",
+        "elapsed_seconds": max(0, int((session.get("updated", 0) - session.get("started", 0)) / 1000)),
+        "connected_clients": None, "credentials_captured": None,
+    }
+    events = [{"type": "packet_observation", "timestamp": datetime.fromtimestamp(ev["time"] / 1000, timezone.utc).isoformat(),
+               "data": {"text": ev["text"], "ref": ev["ref"]}} for ev in evidence.get("events", [])]
+    labels = {0: "association_request", 1: "association_response", 2: "reassociation_request", 3: "reassociation_response"}
+    # A separate bounded queue survives a flood advancing the recent-frame window.
+    association = evidence.get("association_frames", [*(evidence.get("baseline") or {}).get("frames", []), *evidence.get("frames", [])])
+    association = list({f["id"]: f for f in association}.values())
+    frames = [{"timestamp_ms": f["time"], "event": labels[f["subtype"]], "bssid": f["bssid"],
+               "client": f.get("tx") if f.get("tx") != f["bssid"] else f.get("rx"), "status": f.get("status"),
+               "ref": f["id"]} for f in association if f.get("source") == "radio" and f.get("type") == 0 and f.get("subtype") in labels]
+    detections = {
+        "source": "practice", "ap_table": [{**ap, "enc": ap.get("security"), "status": "의심 후보" if ap["bssid"] in candidates else "관측",
+                                                 "score": None, "signals": {"S2_twin_bssid": ap["bssid"] in candidates}} for ap in aps],
+        "findings": [{"suspect_bssid": bssid, "ssid": normal.get("ssid")} for bssid in sorted(candidates)],
+        "association_timeline": {"frames": frames, "omitted": evidence.get("association_omitted", 0)},
+    }
+    return summary, events, detections
+
+
 def build_state(scenario=None):
     """선택한 시나리오의 실습 상태. 출처가 없는 자료는 레거시 요청에서만 읽는다."""
     show_host = not REPORT_ONLY and (scenario is None or scenario in LAB_SCENARIOS)
+    practice = _PRACTICE.state(scenario) if show_host and _PRACTICE is not None else None
+    if practice and scenario == "evil-twin":
+        summary, events, detections = practice_live_data(practice)
+        return {"scenario": scenario, "status": practice.get("status"), "summary": summary,
+                "events": events, "practice": practice, "detections": detections}
     summary = read_summary(scenario) if show_host else None
     return {
         "scenario": scenario,
         "status": summary.get("status", "idle") if isinstance(summary, dict) else "idle",
         "summary": summary,
         "events": read_events(scenario) if show_host else [],
-        "practice": _PRACTICE.state(scenario) if show_host and _PRACTICE is not None else None,
+        "practice": practice,
         "detections": read_detections(scenario=scenario, include_association=not REPORT_ONLY),
     }
 

@@ -27,6 +27,29 @@ def connected():
 
 
 class PacketEvidenceTests(unittest.TestCase):
+    def test_deauth_flood_preserves_connection_timeline_and_event_evidence(self):
+        e = connected()
+        for n in range(10, 510):
+            e.ingest(packet(n, **{"wlan.fc.subtype": "12", "wlan.da": "ff:ff:ff:ff:ff:ff"}))
+        state = e.snapshot()
+        self.assertEqual(state["counts"]["Deauthentication"], 500)
+        self.assertEqual(len(state["frames"]), 400)
+        self.assertFalse(any(f["id"] == "radio:3" for f in state["frames"]))
+        self.assertEqual(state["association_frames"][0]["id"], "radio:3")
+        self.assertEqual(sum(ev["disconnect"] for ev in state["events"]), 10)
+        self.assertTrue(any("정상 무선 연결 기준" in ev["text"] for ev in state["events"]))
+        refs = {f["id"] for f in state["reference_frames"]}
+        self.assertTrue(all(ev["ref"] in refs for ev in state["events"]))
+        self.assertLessEqual(len(refs), 100)
+
+    def test_connection_timeline_is_bounded_and_reports_omissions(self):
+        e = Evidence(REAL)
+        for n in range(1, 121):
+            e.ingest(packet(n, **{"wlan.fc.subtype": "0"}))
+        state = e.snapshot()
+        self.assertEqual(len(state["association_frames"]), 100)
+        self.assertEqual(state["association_omitted"], 20)
+
     def test_full_connection_automatically_creates_attributed_baseline(self):
         e = connected()
         state = e.snapshot()

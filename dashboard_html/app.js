@@ -1125,6 +1125,8 @@
     function eventDetail(ev) {
       const d = ev && ev.data ? ev.data : {};
       switch (ev && ev.type) {
+        case "packet_observation":
+          return `${escapeHtml(d.text)} · <button type="button" class="exec-chip" data-packet-ref="${escapeHtml(d.ref)}">${escapeHtml(d.ref)}</button>`;
         case "attack_start":
           return `대상 ${escapeHtml(d.essid || "?")} · CH ${escapeHtml(d.channel)} · ${escapeHtml(d.dos_method || "-")}`;
         case "client_connected":
@@ -1138,7 +1140,7 @@
       }
     }
 
-    const DETECT_TONE = { "정상": "normal", "의심": "warning", "공격중": "attack" };
+    const DETECT_TONE = { "정상": "normal", "관측": "normal", "의심 후보": "warning", "의심": "warning", "공격중": "attack" };
 
     function setConn(stateName, text) {
       live.connBadge.dataset.state = stateName;
@@ -1158,15 +1160,15 @@
       live.statusGrid.hidden = false;
       const running = summary.status === "running";
       live.statusBadge.dataset.state = running ? "running" : "stopped";
-      live.statusBadge.textContent = running ? "공격 진행 중" : "종료됨";
+      live.statusBadge.textContent = ({running: "공격 진행 중", starting: "공격 준비 중", idle: "공격 시작 전", stopped: "공격 중지", stopping: "세션 정리 중", failed: "세션 오류", finished: "세션 종료"})[summary.status] || "종료됨";
       live.essid.textContent = summary.essid || "—";
       live.bssid.textContent = summary.bssid || "—";
       live.channel.textContent = (summary.channel != null && summary.channel !== "") ? summary.channel : "—";
       live.iface.textContent = summary.interface || "—";
       live.dos.textContent = summary.dos_method || "—";
       live.elapsed.textContent = formatElapsed(summary.elapsed_seconds);
-      live.clients.textContent = summary.connected_clients != null ? summary.connected_clients : "0";
-      live.creds.textContent = summary.credentials_captured != null ? summary.credentials_captured : "0";
+      live.clients.textContent = summary.connected_clients != null ? summary.connected_clients : "미확인";
+      live.creds.textContent = summary.credentials_captured != null ? summary.credentials_captured : "미수집";
     }
 
     function renderEvents(events) {
@@ -1182,7 +1184,7 @@
       live.eventList.hidden = false;
       // 최신이 위로 오도록 역순 표시
       live.eventList.innerHTML = list.slice().reverse().map((ev) => {
-        const meta = EVENT_META[ev && ev.type] || { label: (ev && ev.type) || "event", tone: "neutral" };
+        const meta = ev?.type === "packet_observation" ? {label: "패킷 관측", tone: "neutral"} : EVENT_META[ev && ev.type] || { label: (ev && ev.type) || "event", tone: "neutral" };
         const ts = (ev && ev.timestamp ? String(ev.timestamp).replace("T", " ").replace("Z", "") : "");
         return `<li class="live-event tone-${meta.tone}">
           <span class="live-event-time">${escapeHtml(ts)}</span>
@@ -1195,6 +1197,7 @@
     function renderDetections(detections) {
       const rows = detections && Array.isArray(detections.ap_table) ? detections.ap_table : [];
       const findings = detections && Array.isArray(detections.findings) ? detections.findings : [];
+      $("liveDetectSource").textContent = detections?.source === "practice" ? "데이터 출처 · 현재 실습 세션의 radio PCAP. 동일 SSID의 다른 AP는 의심 후보이며 공격 확정 판정은 아닙니다." : "데이터 출처 · 센서 PCAP. 이 시나리오에 저장된 분석 결과의 AP 목록과 탐지 신호입니다.";
       if (!rows.length) {
         live.detectEmpty.hidden = false;
         live.detectWrap.hidden = true;
@@ -1255,7 +1258,7 @@
         return `<tr>
           <td>${escapeHtml(time)}</td>
           <td>${escapeHtml(associationFrameLabels[frame.event] ?? "—")}</td>
-          <td class="mono">${escapeHtml(frame.client ?? "—")}</td>
+          <td class="mono">${escapeHtml(frame.client ?? "—")}${frame.ref ? ` · <button type="button" class="exec-chip" data-packet-ref="${escapeHtml(frame.ref)}">${escapeHtml(frame.ref)}</button>` : ""}</td>
           <td class="mono">${escapeHtml(frame.bssid ?? "—")}</td>
           <td>${escapeHtml(frame.status ?? "—")}</td>
         </tr>`;
@@ -1398,6 +1401,9 @@
     function renderLive(data) {
       window.__wfsatLive = data; // Console help shares the selected scenario's data.
       practiceSession = data?.practice || null;
+      const sessionCards = data?.detections?.source === "practice";
+      $("liveEventsHeading").textContent = sessionCards ? "현재 세션 패킷 이벤트" : "실습 호스트 이벤트";
+      $("liveElapsedLabel").textContent = sessionCards ? "세션 경과 시간" : "경과 시간";
       renderEvilPractice();
       document.dispatchEvent(new Event("wfsat:practicestate"));
       if (state.scenarioId === "evil-twin") {
