@@ -442,18 +442,6 @@
           </div>
           <p class="exec-note">그림은 실제 캡처한 AP 광고·연결·데이터 프레임을 사용합니다. 프로세스 실행 여부로 연결선을 옮기지 않습니다. 미관측은 공격 없음이나 연결 실패를 뜻하지 않습니다.</p>
         </section>
-        <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilCompareHeading">
-          <h3 id="evilCompareHeading">정상 기준과 현재 관측 비교</h3>
-          <p id="evilBaselineInfo">정상 연결의 프레임 조건을 만족하면 기준을 자동 확보합니다. 수동 상태 입력은 사용하지 않습니다.</p>
-          <div class="table-scroll" tabindex="0" aria-label="정상 상태와 현재 상태 비교">
-            <table class="live-detect-table"><thead><tr><th scope="col">항목 · 출처</th><th scope="col">패킷으로 확보한 정상 구간</th><th scope="col">공격 구간 / 최근 관측</th></tr></thead><tbody id="evilCompareBody"></tbody></table>
-          </div>
-        </section>
-        <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilHistoryHeading">
-          <h3 id="evilHistoryHeading">이번 실습의 변화 타임라인</h3>
-          <p>항목을 펼치면 관측 시각과 근거를 볼 수 있습니다.</p>
-          <div id="evilHistory"><p class="live-empty">아직 관측된 변화가 없습니다.</p></div>
-        </section>
         <div class="live-status-pair">
           <section class="panel evil-client-panel" aria-labelledby="evilClientHeading" data-live-scenarios="evil-twin" hidden>
             <h3 id="evilClientHeading">정상 AP 상태</h3>
@@ -493,6 +481,18 @@
           </section>
         </div>
 
+        <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilCompareHeading">
+          <h3 id="evilCompareHeading">정상 기준과 현재 관측 비교</h3>
+          <p id="evilBaselineInfo">정상 연결의 프레임 조건을 만족하면 기준을 자동 확보합니다. 수동 상태 입력은 사용하지 않습니다.</p>
+          <div class="table-scroll" tabindex="0" aria-label="정상 상태와 현재 상태 비교">
+            <table class="live-detect-table"><thead><tr><th scope="col">항목 · 출처</th><th scope="col">패킷으로 확보한 정상 구간</th><th scope="col">공격 구간 / 최근 관측</th></tr></thead><tbody id="evilCompareBody"></tbody></table>
+          </div>
+        </section>
+        <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilHistoryHeading">
+          <h3 id="evilHistoryHeading">이번 실습의 변화 타임라인</h3>
+          <p>항목을 펼치면 관측 시각과 근거를 볼 수 있습니다.</p>
+          <div id="evilHistory"><p class="live-empty">아직 관측된 변화가 없습니다.</p></div>
+        </section>
         <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilFindingsHeading">
           <h3 id="evilFindingsHeading">어떤 패킷 때문에 의심하는가</h3>
           <div id="evilFindings"></div>
