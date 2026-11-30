@@ -40,7 +40,8 @@ _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # et_config.conf 는 스크립트와 같은 폴더 또는 상위(프로젝트 루트)에 있다.
 [ -f "${_script_dir}/et_config.conf" ] || _script_dir="${_script_dir}/.."
 _config_file="${_script_dir}/et_config.conf"
-_workdir="/tmp/lab_victim_ap"
+umask 077
+_workdir="${LAB_WORKDIR:-/tmp/lab_victim_ap}"
 _hostapd_conf="${_workdir}/hostapd.conf"
 _dnsmasq_conf="${_workdir}/dnsmasq.conf"
 _dnsmasq_lease="${_workdir}/dnsmasq.leases"
@@ -86,7 +87,7 @@ if [ -n "${_missing_deps}" ]; then
 fi
 
 # 동일 작업 디렉터리와 인터페이스 상태를 두 AP 작업이 동시에 변경하지 않도록 한다.
-exec 9>/run/lock/wfsat-normal-ap.lock || exit 1
+exec 9>"${LAB_LOCK_FILE:-/run/lock/wfsat-normal-ap.lock}" || exit 1
 if ! flock -n 9; then
 	echo "[!] A normal AP job is already running." >&2
 	exit 1
@@ -99,7 +100,7 @@ fi
 
 # --- 공격에 쓰는 인터페이스(피해 AP로 쓰면 안 되는 것) 파악 ---------
 _attack_iface=""
-if [ -f "${_config_file}" ]; then
+if [ "${1:-}" != --session ] && [ -f "${_config_file}" ]; then
 	_attack_iface=$(tr -d '\r' < "${_config_file}" | awk -F'"' '/^interface=/{print $2}')
 fi
 

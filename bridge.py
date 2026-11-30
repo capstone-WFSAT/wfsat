@@ -45,6 +45,7 @@ import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+from practice.control import Controller
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -223,6 +224,29 @@ _EXEC_JOBS = {}          # job_id -> {"proc": Popen, "log": path, "cmd": str}
 _EXEC_JOBS_LOCK = threading.Lock()
 _EXEC_JOB_SEQ = [0]
 _NORMAL_AP_LOCK = threading.Lock()
+_PRACTICE = None
+_PRACTICE_LOCK = threading.Lock()
+
+
+def practice_controller():
+    global _PRACTICE
+    with _PRACTICE_LOCK:
+        if _PRACTICE is None:
+            sudo = shlex.split(SUDO_CMD) if SUDO_CMD and not _is_root() else []
+            _PRACTICE = Controller(PROJECT_ROOT, LOG_DIR, sudo)
+        return _PRACTICE
+
+
+def practice_command(action, scenario):
+    if REPORT_ONLY or not EXEC_ENABLED:
+        return {"ok": False, "error": "실습 실행이 비활성화되어 있습니다."}
+    if scenario not in LAB_SCENARIOS:
+        return {"ok": False, "error": "실습 시나리오를 선택하세요."}
+    if action == "start":
+        with _EXEC_JOBS_LOCK:
+            if any(job["proc"].poll() is None for job in _EXEC_JOBS.values()):
+                return {"ok": False, "error": "기존 콘솔 작업을 먼저 종료하세요. 다른 작업의 장치를 초기화하지 않습니다."}
+    return practice_controller().command(action, scenario)
 
 
 def _active_normal_ap():
@@ -324,6 +348,11 @@ def run_command(cmd, *, scenario=None):
         return {"ok": True, "command": cmd, "stdout": _clip_output(report)}
     if not cmd:
         return {"ok": False, "command": cmd, "error": "빈 명령입니다."}
+    if cmd.startswith("session "):
+        tokens = cmd.split()
+        if len(tokens) != 2 or tokens[1] not in ("start", "attack", "stop-attack", "stop"):
+            return {"ok": False, "error": "session start|attack|stop-attack|stop 만 지원합니다."}
+        return practice_command(tokens[1], scenario)
     cmd = _resolve_alias(cmd)  # 별칭(scan/attack/…)을 실제 명령으로 변환
     for ch in _FORBIDDEN_CHARS:
         if ch in cmd:
@@ -343,6 +372,25 @@ def run_command(cmd, *, scenario=None):
         tokens.pop(0)
         while tokens and tokens[0].startswith("-"):
             tokens.pop(0)
+    starters = {("bash", "beacon_flood/et_beacon_flood.sh"): "beacon-flood",
+                ("bash", "karma/et_karma_attack.sh"): "karma",
+                ("bash", "wps/et_wps_attack.sh"): "wps",
+                ("bash", "arp_spoofing/et_arp_spoof.sh"): "arp-spoofing"}
+    if tuple(tokens) in starters:
+        if scenario != starters[tuple(tokens)]:
+            return {"ok": False, "error": "명령과 선택한 실습이 다릅니다."}
+        return practice_command("start", scenario)
+    if scenario == "evil-twin" and tokens == ["bash", "evil_twin/lab_victim_ap.sh"]:
+        return practice_command("start", scenario)
+    if scenario == "evil-twin" and tokens == ["bash", "evil_twin/et_sniffing_attack.sh"]:
+        return practice_command("attack", scenario)
+    if _PRACTICE is not None and _PRACTICE.active():
+        if tokens == ["bash", "et_stop.sh"]:
+            return practice_command("stop-attack", scenario)
+        if tokens == ["bash", "et_stop.sh", "all"]:
+            return practice_command("stop", scenario)
+        if entry.get("root") and tokens[0] == "bash":
+            return {"ok": False, "error": "실행 중인 세션의 배정/캡처를 변경할 수 없습니다. session stop 으로 전체 종료하세요."}
     # root 가 필요한 명령이면 브리지가 root 가 아닌 한 sudo 를 자동으로 붙인다.
     if entry.get("root") and SUDO_CMD and not _is_root():
         argv = shlex.split(SUDO_CMD) + tokens
@@ -374,6 +422,7 @@ def exec_commands_info():
         }
     return {
         "enabled": EXEC_ENABLED,
+        "practice_sessions": True,
         "normal_ap_job": _active_normal_ap()[0] if EXEC_ENABLED else None,
         "timeout": EXEC_TIMEOUT,
         "commands": [
@@ -478,6 +527,7 @@ def build_state(scenario=None):
         "status": summary.get("status", "idle") if isinstance(summary, dict) else "idle",
         "summary": summary,
         "events": read_events(scenario) if show_host else [],
+        "practice": _PRACTICE.state(scenario) if show_host and _PRACTICE is not None else None,
         "detections": read_detections(scenario=scenario, include_association=not REPORT_ONLY),
     }
 
@@ -546,6 +596,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
+        if path == "/api/practice":
+            if REPORT_ONLY or not EXEC_ENABLED:
+                self._send_json({"ok": False, "error": "실습 실행이 꺼져 있습니다."}, code=403)
+                return
+            origin = self.headers.get("Origin")
+            if origin and urlparse(origin).netloc != self.headers.get("Host"):
+                self._send_json({"ok": False, "error": "같은 대시보드에서 요청하세요."}, code=403)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 1024:
+                    raise ValueError("invalid request size")
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict) or payload.get("action") not in ("start", "attack", "stop-attack", "stop"):
+                    raise ValueError("invalid action")
+                self._send_json(practice_command(payload["action"], payload.get("scenario")))
+            except (ValueError, TypeError, OSError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, code=400)
+            return
         if path == "/api/normal-ap/stop":
             if REPORT_ONLY or not EXEC_ENABLED:
                 self._send_json({"ok": False, "error": "명령 실행이 꺼져 있습니다."}, code=403)
@@ -707,6 +776,9 @@ def main():
     except KeyboardInterrupt:
         print("\n[+] Shutting down.")
         server.shutdown()
+    finally:
+        if _PRACTICE is not None:
+            _PRACTICE.close()
     return 0
 
 

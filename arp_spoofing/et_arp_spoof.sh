@@ -109,7 +109,9 @@ _cleanup() {
 	rm -rf "${tmpdir}" 2>/dev/null
 	echo "[+] 정리 완료. (ARP 테이블은 정상 값으로 재전송됨)"
 }
-trap _cleanup EXIT INT TERM
+trap _cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 0' TERM HUP
 
 # --- IP 포워딩 켜기(MITM: 트래픽을 끊지 않고 중계) ---
 _ipfwd_old=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)

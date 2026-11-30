@@ -1,74 +1,102 @@
-/* Evidence model shared by the live dashboard and hardware-free tests. */
+/* Packet-only presentation. Host process status never establishes a baseline. */
 (function (root) {
   "use strict";
-  const macPattern = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i;
-  const normalize = (value) => String(value ?? "").replace(/[\u200b\u200c\u200d\u2060\ufeff]/g, "");
-  function addEvent(run, time, label, source) {
-    run.history ??= [];
-    if (!run.history.some((item) => item.time === time && item.label === label && item.source === source)) {
-      run.history.push({ time, label, source });
-      run.history.sort((a, b) => a.time - b.time);
-      run.history = run.history.slice(-100);
+  const normalize = (s) => String(s ?? "").replace(/[\u200b\u200c\u200d\u2060\ufeff]/g, "");
+  function view(session) {
+    const e = session?.evidence || {}, normal = e.aps?.find((ap) => ap.bssid === e.normal_bssid);
+    const baseline = e.baseline, client = e.client;
+    const others = normal ? (e.aps || []).filter((ap) => ap.bssid !== normal.bssid && normalize(ap.ssid) === normalize(normal.ssid)) : [];
+    const links = Object.entries(client?.aps || {}).sort((a, b) => (b[1].data_at || 0) - (a[1].data_at || 0));
+    const latestData = links.find(([, link]) => link.data_at && link.data_at > (link.disconnect_at || 0));
+    const actual = latestData?.[0];
+    const connection = actual ? `데이터 프레임 관측 · ${actual}` : links.some(([, link]) => link.disconnect_at) ? "연결 해제 프레임 관측 · 이후 데이터 경로 미확인" : links.some(([, link]) => link.association_status === 0) ? "연결 수락 응답 관측 · 데이터 미확인" : "연결 증거 대기";
+    const findings = [];
+    for (const ap of others) {
+      const differences = [];
+      if (ap.ssid_raw !== normal.ssid_raw) differences.push("SSID 원본 바이트 차이");
+      if (ap.security !== normal.security) differences.push(`보안 광고 ${normal.security} → ${ap.security}`);
+      if (ap.akm !== normal.akm) differences.push("RSN AKM 차이");
+      if (ap.cipher !== normal.cipher) differences.push("RSN Cipher 차이");
+      if (ap.pmf_required !== normal.pmf_required) differences.push("PMF Required 차이");
+      findings.push({ ref: ap.ref, text: `동일 표시 SSID의 다른 BSSID ${ap.bssid}${differences.length ? ` · ${differences.join(", ")}` : ""}`,
+        interpretation: "공격 의심 후보입니다. 정상 다중 AP/로밍·설정 차이 가능성과 피해자 프레임을 함께 확인하세요." });
     }
+    const relevant = new Set([e.normal_bssid, ...others.map((ap) => ap.bssid)]);
+    const disconnects = (e.frames || []).filter((f) => e.attack_at && f.time >= e.attack_at && relevant.has(f.bssid) && f.type === 0 && [10, 12].includes(f.subtype));
+    if (disconnects.length) findings.push({text: `관련 AP의 연결 해제 프레임 관측 · 최근 ${disconnects.length}개`, ref: disconnects.at(-1).id, interpretation: "발신 주소만으로 실제 송신자를 확정하지 않습니다. 대상·Reason Code·보호 여부·후속 연결을 비교하세요."});
+    if (actual && actual !== e.normal_bssid) findings.push({ text: `피해자의 다른 BSSID 데이터 경로 관측 · ${actual}`, ref: latestData[1].data_ref,
+      interpretation: "피해자 주소의 Data 프레임에서 확인한 BSSID입니다. 공격자 신원은 이 정보만으로 확정하지 않습니다." });
+    const source = actual === e.normal_bssid ? "normal" : "fake";
+    const lease = client?.leases?.[source], external = client?.external?.[source];
+    const stage = !normal ? 0 : !e.victim ? 1 : !baseline ? 2 : !e.attack_at ? 3 : 4;
+    return { e, normal, baseline, client, others, actual, connection, findings, lease, external, stage };
   }
-  function recordLine(run, line) {
-    const parts = line.trimEnd().split("\t");
-    if (parts[0] === "WFSAT-NET") {
-      const [, time, gateway, uplink, nat] = parts;
-      if (!(Number(time) > 0)) return;
-      run.network = { gateway, uplink, nat: nat === "1" };
-      addEvent(run, Number(time), `공유 설정 ${nat === "1" ? "완료" : "꺼짐"} · 업링크 ${uplink}`, "호스트 설정 · 인터넷 도달 여부는 휴대폰에서 확인");
-    } else if (parts[0] === "WFSAT-LEASE") {
-      const [, time, address, ip] = parts;
-      if (!macPattern.test(address) || !(Number(time) > 0) || !/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return;
-      run.leases ??= {};
-      run.leases[address.toLowerCase()] = ip;
-      addEvent(run, Number(time), `IP 임대 확인 · ${address} → ${ip}`, "dnsmasq 임대 파일");
-    } else if (parts[0] === "WFSAT-AP") {
-      const [, event, time, address, channel, ...ssid] = parts;
-      const timestamp = Number(time);
-      if (!macPattern.test(address) || !(timestamp > 0) || !Number.isFinite(timestamp)) return;
-      const mac = address.toLowerCase();
-      if (event === "ready") {
-        run.ap = { bssid: mac, channel, ssid: ssid.join("\t"), readyAt: timestamp };
-        addEvent(run, timestamp, `정상 AP 준비 완료 · ${mac}`, "hostapd AP-ENABLED");
-      } else if (run.ap && event === "CONNECTED" && !run.client) {
-        run.client = { mac, firstSeen: timestamp, lastSeen: timestamp, connected: true };
-        addEvent(run, timestamp, `정상 AP 접속 · ${mac}`, "정상 AP hostapd");
-      } else if (run.client?.mac === mac && ["CONNECTED", "DISCONNECTED"].includes(event)) {
-        if (timestamp >= run.client.lastSeen) {
-          run.client.lastSeen = timestamp;
-          run.client.connected = event === "CONNECTED";
-        }
-        addEvent(run, timestamp, `${event === "CONNECTED" ? "정상 AP 접속" : "정상 AP 연결 해제"} · ${mac}`, "정상 AP hostapd");
-      }
+  const escape = (value) => String(value ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const time = (value) => value ? new Date(value).toISOString() : "—";
+  let selected = null, frameFilter = "all", signature = "";
+  function render(doc, session, enabled, busy = false) {
+    const $ = (id) => doc.getElementById(id), v = view(session), { e, normal, baseline, client } = v;
+    const put = (id, value) => { if ($(id)) $(id).textContent = value; };
+    const html = (id, markup) => { if ($(id) && $(id).innerHTML !== markup) $(id).innerHTML = markup; };
+    const active = !!session?.active, stopping = session?.status === "stopping";
+    const runningAttack = ["starting", "running"].includes(session?.attack_status);
+    for (const id of ["evilApStart", "practiceStart"]) if ($(id)) $(id).disabled = busy || !enabled || active;
+    for (const id of ["evilApReset", "practiceStop"]) if ($(id)) $(id).disabled = busy || !enabled || !active || stopping;
+    if ($("evilAttackStart")) $("evilAttackStart").disabled = busy || !enabled || !active || !baseline || !!e.attack_at || runningAttack || stopping || session.capture?.radio?.status !== "receiving";
+    if ($("evilAttackStop")) $("evilAttackStop").disabled = busy || !enabled || !active || !runningAttack || stopping;
+    put("practiceSessionStatus", session ? `${session.id} · ${session.status}${!active ? " · 최종 관측" : ""}` : "실습 세션 대기");
+    html("practiceRoles", (session?.roles || []).map((d) => `<tr><td>${d.slot}</td><td>${escape(d.role)}</td><td>${escape(d.name)}</td><td>${escape(d.phy)}</td><td>${escape(d.path)}</td></tr>`).join(""));
+    put("practiceCaptureStatus", Object.entries(session?.capture || {}).map(([source, capture]) => `${source}: ${capture.status} · ${capture.count}개`).join(" / ") || "캡처 시작 전");
+    put("practiceErrors", [...(session?.errors || []), ...(session?.warnings || [])].join("\n"));
+    put("practiceFiles", session ? `원본 보존: ${session.id}/private/ · ${(session.files || []).join(", ")} · frames.jsonl (전체 필드 기록)` : "원본 PCAP과 분석 근거는 세션별로 보존됩니다.");
+    const guides = ["정상 AP를 생성하고 실제 Beacon 수신을 기다립니다.", "피해자 기기를 정상 AP에 연결하세요. 캡처는 이미 진행 중입니다.", "인증·연결 수락·EAPOL 교환 또는 데이터 프레임을 수집해 정상 기준을 자동 확보합니다.", "정상 연결 기준이 패킷으로 확보됐습니다. 정상 통신을 관찰한 뒤 공격 시작을 누르세요.", "정상 구간과 공격 구간을 비교하세요. 아래 근거와 프레임을 선택해 필드 차이를 확인할 수 있습니다."];
+    put("evilCurrentGuide", session?.errors?.length ? session.errors.at(-1) : !active && session ? "실습이 종료됐습니다. 마지막 관측과 원본 증거는 보존됩니다." : guides[v.stage]);
+    $("evilPhaseSteps")?.querySelectorAll("li").forEach((li, i) => { li.classList.toggle("is-done", i < v.stage); if (i === v.stage) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current"); });
+    put("evilNetworkReal", normal ? `${normal.ssid}\n${normal.bssid}\nCH ${normal.channel ?? "미확인"} · ${normal.security}\nBeacon/Probe 수 ${normal.count}` : "정상 AP Beacon 미관측");
+    put("evilNetworkClient", e.victim ? `${e.victim}\n연결·키 교환·데이터 프레임 추적` : "피해자 인증·연결 프레임 대기");
+    put("evilNetworkConnection", v.connection);
+    put("evilNetworkLink", v.actual === e.normal_bssid && v.actual ? "데이터 관측 ↔" : "미확인 / 변화 확인");
+    put("evilNetworkOther", v.others.length ? v.others.map((ap) => `${ap.bssid} · ${ap.security}\n${ap.ssid_raw} · ${time(ap.last)}`).join("\n") : "동일 이름의 다른 AP 미관측 · 캡처 범위 내");
+    const old = baseline?.client, oldLink = old?.aps?.[e.normal_bssid];
+    const stats = e.attack_at ? e.post_counts || {} : e.counts || {};
+    const rows = [
+      ["SSID · 원본 bytes", baseline?.ap?.ssid_raw, normal?.ssid_raw], ["정상 AP BSSID", baseline?.ap?.bssid, normal?.bssid],
+      ["AP 보안 광고 / AKM / Cipher", baseline ? `${baseline.ap.security} / ${baseline.ap.akm ?? "—"} / ${baseline.ap.cipher ?? "—"}` : null, normal ? `${normal.security} / ${normal.akm ?? "—"} / ${normal.cipher ?? "—"}` : null],
+      ["피해자 데이터 BSSID", oldLink?.data ? e.normal_bssid : "데이터 미관측", v.actual || "미확인"],
+      ["정상 AP EAPOL 메시지", oldLink?.messages?.join(", "), client?.aps?.[e.normal_bssid]?.messages?.join(", ")],
+      ["전체 캡처 프레임 수 (주변·중복·모든 출처 포함)", baseline?.counts?.total, stats.total || 0], ["Retry 표시 프레임 수", baseline?.counts?.retry || 0, stats.retry || 0],
+      ["Deauth / Disassoc 수", baseline ? `${baseline.counts.Deauthentication || 0} / ${baseline.counts.Disassociation || 0}` : null, `${stats.Deauthentication || 0} / ${stats.Disassociation || 0}`]
+    ];
+    const networkRows = Object.entries(client?.leases || {}).map(([source, lease]) => `<tr><td>${escape(source)}</td><td>${escape(lease.ip)}</td><td>${escape(lease.gateway)}</td><td><button type="button" class="exec-chip" data-packet-ref="${escape(lease.ref)}">${escape(lease.ref)}</button></td><td>${escape(time(lease.time))}</td></tr>`).join("");
+    html("evilNetworkDetails", networkRows || "<tr><td colspan=5>AP 측 DHCP ACK 미관측 · 무선 연결 성공과 별개입니다.</td></tr>");
+    html("evilCompareBody", rows.map(([label, before, after]) => `<tr><th>${escape(label)}</th><td>${escape(baseline ? before : "기준 확보 전")}</td><td class="${baseline && before !== after ? "is-changed" : ""}">${escape(after)}</td></tr>`).join(""));
+    put("evilBaselineInfo", baseline ? `패킷 기준 자동 확보 ${time(baseline.time)} · 피해자 ${baseline.victim} · ${baseline.ref}${e.attack_at ? ` / 공격 구간 시작 ${time(e.attack_at)}` : " / 공격 시작 전까지 DHCP·통계 관측 갱신"}` : "AP 광고와 피해자의 연결 수락 + EAPOL 1–4 또는 데이터 프레임이 확보되면 정상 기준을 자동 생성합니다.");
+    put("evilBaselineHint", baseline ? "정상 기준 자동 확보 완료 · 프레임 근거를 비교할 수 있습니다." : "패킷 수신·정상 AP 광고·피해자 연결 증거를 기다리는 중");
+    for (const [id, value] of Object.entries({evilApSsid: normal?.ssid, evilApBssid: normal?.bssid, evilApChannel: normal?.channel, evilClientMac: e.victim, evilClientFirstSeen: time(e.first_seen), evilClientLastSeen: time(Math.max(0, ...Object.values(client?.aps || {}).map((l) => l.last || 0))), evilClientState: v.connection, evilStepAp: normal ? "Beacon/Probe 관측" : "패킷 대기", evilStepClient: e.victim || "패킷 대기", evilStepSensor: v.others.length ? "동일 이름 다른 AP 관측" : "다른 AP 미관측", evilStepResult: v.connection, evilApNames: v.others.map((ap) => ap.bssid).join(", ") || "동일 이름의 다른 AP 미관측", evilSensorEvidence: "출처: radio 원본 PCAP · 각 판단의 프레임 번호는 아래에서 확인"})) put(id, value ?? "—");
+    html("evilFindings", v.findings.map((f) => `<article><button type="button" class="exec-chip" ${f.ref ? `data-packet-ref="${escape(f.ref)}"` : 'data-packet-filter="disconnect"'}>${escape(f.text)}</button><p>${escape(f.interpretation)}</p></article>`).join("") || "<p>현재 캡처 범위에서 비교할 의심 근거가 아직 없습니다. 공격 없음의 확정 판정은 아닙니다.</p>");
+    html("evilHistory", `<ol class="packet-history">${(e.events || []).map((ev) => `<li><button class="exec-chip" type="button" data-packet-ref="${escape(ev.ref)}">${escape(time(ev.time))} · ${escape(ev.text)}</button><small>${escape(ev.source)} / ${escape(ev.file)} #${ev.frame}</small></li>`).join("") || "<li>프레임 근거 대기 중</li>"}</ol>`);
+    const byId = new Map([...(baseline?.frames || []), ...(e.frames || [])].map((f) => [f.id, f]));
+    let frames = e.frames || [];
+    if (frameFilter === "victim") frames = frames.filter((f) => e.victim && [f.src, f.dst, f.tx, f.rx].includes(e.victim));
+    if (frameFilter === "disconnect") frames = frames.filter((f) => f.type === 0 && [10, 12].includes(f.subtype));
+    if (frameFilter === "baseline") frames = baseline?.frames || [];
+    html("evilPacketBody", frames.map((f) => `<tr><td><button type="button" class="exec-chip" data-packet-ref="${escape(f.id)}">${escape(f.source)} #${f.frame}</button></td><td>${escape(time(f.time))}</td><td>${escape(f.label)}</td><td>${escape(f.bssid)}</td><td>${escape(f.src)} → ${escape(f.dst)}</td><td>${escape(f.seq)} / ${f.retry ? "Retry" : "—"}</td></tr>`).join(""));
+    put("evilPacketCount", `최근 ${e.visible_frame_limit || 400}개 표시 · 전체 ${e.counts?.total || 0}개 · 전체 원본은 PCAP/frames.jsonl에 보존`);
+    if (signature !== session?.id) { selected = null; signature = session?.id; }
+    const f = byId.get(selected);
+    put("evilPacketDetailTitle", f ? `${f.source} / ${f.file} #${f.frame} · ${f.label}` : selected ? "최근 표시 범위 밖 프레임입니다. 원본 PCAP/frames.jsonl에서 번호로 확인하세요." : "프레임 또는 의심 근거를 선택하세요.");
+    html("evilPacketDetail", f ? Object.entries(f.fields).map(([key, value]) => `<tr><th>${escape(key)}</th><td>${escape(value)}</td></tr>`).join("") : "");
+    if (!doc.__wfsatPacketClicks) {
+      doc.addEventListener("click", (event) => {
+        const ref = event.target.closest?.("[data-packet-ref]"), filter = event.target.closest?.("[data-packet-filter]");
+        if (ref) { selected = ref.dataset.packetRef; doc.getElementById("evilPacketInspector")?.scrollIntoView({block: "nearest"}); }
+        if (filter) frameFilter = filter.dataset.packetFilter;
+        if (ref || filter) render(doc, doc.__wfsatPacketSession, doc.__wfsatPacketEnabled, doc.__wfsatPacketBusy);
+      });
+      doc.__wfsatPacketClicks = true;
     }
+    doc.__wfsatPacketSession = session; doc.__wfsatPacketEnabled = enabled; doc.__wfsatPacketBusy = busy;
   }
-  function derive(run, detections) {
-    const ap = run?.ap, client = run?.client;
-    const rows = ap ? (detections?.ap_table ?? []).filter((row) =>
-      normalize(row.ssid) === normalize(ap.ssid) && row.last_seen_ms >= ap.readyAt) : [];
-    const others = rows.filter((row) => row.bssid?.toLowerCase() !== ap.bssid);
-    const frames = client ? (detections?.association_timeline?.frames ?? []).filter((frame) =>
-      frame.client?.toLowerCase() === client.mac && frame.timestamp_ms >= client.firstSeen
-    ).sort((a, b) => a.timestamp_ms - b.timestamp_ms) : [];
-    const alternate = frames.filter((frame) => frame.bssid?.toLowerCase() !== ap.bssid);
-    const latest = alternate.at(-1);
-    const accepted = latest?.event?.endsWith("_response") && latest.status === 0;
-    const online = run?.phone?.internet === "online";
-    const ip = client && run.leases?.[client.mac];
-    const canSave = !!(run?.active && !run.logUnavailable && ap && client?.connected && ip && run.network?.nat && online &&
-      run.phone.at >= client.lastSeen && (!run.phone.bssid || run.phone.bssid === ap.bssid) && !run.attackAt && others.length === 0);
-    let connection = !run ? "AP 생성 대기" : !run.active ? "AP 관측 종료" : run.logUnavailable ? "AP 로그 연결 끊김 · 현재 미확인" :
-      !client ? "기기 접속 대기" : client.connected ? "정상 AP 연결 관측" : "정상 AP 연결 해제 관측";
-    if (accepted && (!client?.connected || latest.timestamp_ms > client.lastSeen)) connection += " · 다른 AP 수락 응답, 실제 연결 미확인";
-    // Device observations stay separate from host/PCAP evidence.
-    const internet = run?.phone ? ({ online: "인터넷 이용 성공", offline: "인터넷 이용 실패", unknown: "미확인" }[run.phone.internet] ?? "미확인") : "미확인";
-    const stage = !ap ? 0 : !client?.connected || !ip ? (run?.baseline ? (run.attackAt ? 4 : 3) : 1) :
-      !run.baseline ? 2 : !run.attackAt ? 3 : 4;
-    return { rows, others, frames, alternate, latest, accepted, ip, canSave, connection, internet, stage };
-  }
-  const api = { recordLine, derive, addEvent, macPattern };
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
-  else root.WFSATEvilPractice = api;
+  const api = { view, render, normalize };
+  if (typeof module !== "undefined" && module.exports) module.exports = api; else root.WFSATEvilPractice = api;
 })(typeof window === "undefined" ? globalThis : window);

@@ -1,0 +1,385 @@
+"""Root session worker. Fixed actions arrive on stdin; evidence survives cleanup.
+
+Run via bridge.py. No shell evaluation, driver reload, unbind, or global kills.
+"""
+import argparse
+try:
+    import fcntl
+except ImportError:  # importable by hardware-free tests on Windows
+    fcntl = None
+import json
+import os
+from pathlib import Path
+import queue
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+from practice.devices import DevicePool
+from practice.packets import Evidence, FIELDS, REQUIRED, decode
+
+ROOT = Path(__file__).resolve().parents[1]
+SCENARIOS = {
+    "evil-twin": ("normal_ap", "fake_ap", "radio"),
+    "beacon-flood": ("transmitter", "radio"),
+    "karma": ("transmitter", "radio"),
+    "wps": ("transmitter", "radio"),
+}
+SCRIPTS = {"beacon-flood": "beacon_flood/et_beacon_flood.sh",
+           "karma": "karma/et_karma_attack.sh", "wps": "wps/et_wps_attack.sh",
+           "arp-spoofing": "arp_spoofing/et_arp_spoof.sh"}
+
+
+def now():
+    return int(time.time() * 1000)
+
+
+class Session:
+    def __init__(self, scenario, output, pool=None):
+        self.scenario, self.output = scenario, Path(output)
+        self.pool = pool or DevicePool()
+        self.queue = queue.Queue(maxsize=20000)
+        self.evidence = Evidence(started=now())
+        self.processes, self.logs, self.ready = {}, {}, {}
+        self.readers = []
+        self.capture_started = {}
+        self.stopping = False
+        self.errors, self.warnings = [], []
+        self.status, self.attack_status = "preparing", "idle"
+        self.attack_deadline = None
+        self.roles = {}
+        self.fields = []
+        self.available_fields = set()
+        self.saved_forward = None
+        self.cleanup_complete = False
+
+    def put(self, item):
+        try:
+            self.queue.put(item, timeout=2)
+        except queue.Full:
+            self.errors.append("분석 큐 포화: 관측 누락 가능. 세션을 중단합니다.")
+            self.stopping = True
+
+    def launch(self, name, argv, env=None, stream=False):
+        self.logs[name] = self.output / "private" / f"{name}.log"
+        log = self.logs[name].open("ab")
+        try:
+            proc = subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE if stream else log, stderr=log,
+                                    start_new_session=True)
+        finally:
+            log.close()
+        self.processes[name] = proc
+        return proc
+
+    def _read_capture(self, proc, name, filename):
+        try:
+            for line in iter(proc.stdout.readline, b""):
+                packet = decode(self.fields, line.decode("utf-8", "replace"), name, filename)
+                if packet:
+                    self.put(("packet", packet))
+        finally:
+            proc.stdout.close()
+
+    def capture(self, source, interface):
+        filename = f"{source}.pcapng"
+        if (self.output / "private" / filename).exists():
+            raise RuntimeError(f"기존 증거 파일을 덮어쓰지 않습니다: {filename}")
+        argv = ["tshark", "-n", "-l", "-i", interface, "-w", str(self.output / "private" / filename),
+                "-P", "-T", "fields", "-E", "separator=/t", "-E", "occurrence=f"]
+        for field in self.fields:
+            argv.extend(["-e", field])
+        proc = self.launch(f"capture-{source}", argv, stream=True)
+        self.capture_started[source] = now()
+        reader = threading.Thread(target=self._read_capture, args=(proc, source, filename), daemon=True)
+        self.readers.append(reader)
+        reader.start()
+
+    def _read_ap(self, proc, role):
+        with self.logs[role].open("ab") as logfile:
+            for line in iter(proc.stdout.readline, b""):
+                logfile.write(line)
+                logfile.flush()
+                values = line.decode("utf-8", "replace").rstrip().split("\t")
+                if len(values) >= 6 and values[:2] == ["WFSAT-AP", "ready"]:
+                    self.put(("ap-ready", (role, values[3])))
+        proc.stdout.close()
+
+    def ap(self, role, fake=False):
+        device = self.roles[role]
+        prefix = "192.168.60" if fake else "192.168.50"
+        env = dict(os.environ, LAB_IFACE=device.name, LAB_CHANNEL=str(self.channel), LAB_UPLINK=self.uplink,
+                   LAB_WORKDIR=str(self.output / "private" / role),
+                   LAB_LOCK_FILE=f"/run/lock/wfsat-ap-{device.name}.lock",
+                   LAB_ESSID=os.environ.get("LAB_ESSID", "test_lab"), LAB_OPEN="1" if fake else "0",
+                   LAB_AP_IP=f"{prefix}.1", LAB_NET=f"{prefix}.0", LAB_DHCP_START=f"{prefix}.50",
+                   LAB_DHCP_END=f"{prefix}.150", LAB_WRITE_CONFIG="0")
+        proc = self.launch(role, ["bash", "evil_twin/lab_victim_ap.sh", "--session", device.name], env, stream=True)
+        reader = threading.Thread(target=self._read_ap, args=(proc, role), daemon=True)
+        self.readers.append(reader)
+        reader.start()
+
+    def setup(self):
+        if not hasattr(os, "geteuid") or os.geteuid() != 0:
+            raise RuntimeError("실습 세션은 root 권한이 필요합니다.")
+        self.output.mkdir(parents=True, exist_ok=True)
+        (self.output / "private").mkdir(mode=0o700, exist_ok=True)
+        for binary in ("iw", "ip", "tshark"):
+            if not shutil.which(binary):
+                raise RuntimeError(f"필수 도구 누락: {binary}")
+        raw_fields = self.pool.hw.run("tshark", "-G", "fields")
+        self.available_fields = {line.split("\t")[2] for line in raw_fields.splitlines() if line.startswith("F\t") and len(line.split("\t")) > 2}
+        if not REQUIRED <= self.available_fields:
+            raise RuntimeError(f"TShark 필수 필드 미지원: {sorted(REQUIRED - self.available_fields)}")
+        self.fields = [field for field in FIELDS if field in self.available_fields]
+        self.warnings.extend(f"TShark 필드 미지원: {field}" for field in FIELDS if field not in self.available_fields)
+        self.channel = int(os.environ.get("LAB_CHANNEL", "6"))
+        if self.channel not in range(1, 12):
+            raise RuntimeError("현재 실습은 2.4GHz 채널 1–11을 사용합니다.")
+        uplinks = self.pool.hw.uplinks()
+        self.uplink = os.environ.get("LAB_UPLINK") or next(iter(sorted(uplinks)), "")
+        if self.uplink not in uplinks:
+            raise RuntimeError("기본 라우트가 있는 별도 인터넷 업링크가 필요합니다.")
+        self.saved_forward = Path("/proc/sys/net/ipv4/ip_forward").read_text().strip()
+        if self.scenario == "arp-spoofing":
+            # Existing ARP exercise uses its configured LAN; do not reset that uplink.
+            interface = os.environ.get("ARP_IFACE", self.uplink)
+            self.roles = {}
+            self.lan_interface = interface
+            self.capture("lan", interface)
+            self.start_other()
+            self.status = "running"
+            return
+        self.roles = self.pool.allocate(SCENARIOS[self.scenario])
+        for role in self.roles:
+            self.pool.prepare(role, "monitor" if role == "radio" else "managed", self.channel)
+        self.capture("radio", self.roles["radio"].name)
+        if self.scenario == "evil-twin":
+            for binary in ("hostapd", "dnsmasq", "iptables", "aireplay-ng"):
+                if not shutil.which(binary):
+                    raise RuntimeError(f"필수 도구 누락: {binary}")
+            self.evidence.normal = self.roles["normal_ap"].mac.lower()
+            self.ap("normal_ap")
+            self.ready_deadline = time.monotonic() + 20
+        else:
+            self.start_other()
+        self.status = "running"
+
+    def start_other(self):
+        if self.scenario == "arp-spoofing":
+            env = dict(os.environ, ARP_IFACE=self.lan_interface)
+        else:
+            env = dict(os.environ, interface=self.roles["transmitter"].name)
+        env.update(WFSAT_SESSION_ID=self.output.name, WFSAT_LOG_DIR=str(self.output / "private" / "legacy"),
+                   KARMA_CHANNEL=str(self.channel), KARMA_UPLINK=self.uplink, BF_CHANNEL=str(self.channel), WPS_CHANNEL=str(self.channel))
+        self.launch("other-attack", ["bash", SCRIPTS[self.scenario]], env)
+        self.attack_status = "running"
+
+    def stop_process(self, name):
+        proc = self.processes.pop(name, None)
+        if proc is None:
+            return
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=12)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=3)
+            self.errors.append(f"{name}: 정상 종료 시간 초과. 강제 종료 후 정리 상태 확인 필요")
+        except ProcessLookupError:
+            pass
+        if proc.returncode not in (0, -signal.SIGTERM, -signal.SIGINT):
+            self.errors.append(f"{name}: 종료 코드 {proc.returncode} · {self.logs[name].name}")
+
+    def stop_attack(self):
+        self.stop_process("deauth")
+        self.stop_process("capture-fake")
+        self.stop_process("fake_ap")
+        self.stop_process("other-attack")
+        self.ready.pop("fake_ap", None)
+        self.attack_status = "stopped"
+        self.attack_deadline = None
+
+    def action(self, action):
+        self.pool.verify()
+        if action == "stop":
+            self.stopping = True
+        elif action == "stop-attack":
+            self.stop_attack()
+        elif action == "attack":
+            if self.scenario != "evil-twin" or self.attack_status in ("starting", "running"):
+                raise RuntimeError("이 세션에서 공격을 시작할 수 없는 상태입니다.")
+            radio = self.evidence.sources.get("radio", {})
+            if now() - radio.get("last", 0) > 10000:
+                raise RuntimeError("무선 캡처 수신이 없거나 오래됐습니다. 공격을 시작하지 않습니다.")
+            if self.evidence.attack_at:
+                raise RuntimeError("이 세션의 공격 구간은 이미 시작됐습니다. 원본 보존을 위해 전체 종료 후 새 실습을 시작하세요.")
+            self.evidence.begin_attack(now())
+            self.ap("fake_ap", fake=True)
+            self.attack_status = "starting"
+            self.attack_deadline = time.monotonic() + 20
+
+    def handle(self, kind, value, journal):
+        if kind == "packet":
+            self.evidence.ingest(value)
+            journal.write(json.dumps(value, ensure_ascii=False) + "\n")
+        elif kind == "command":
+            try:
+                self.action(value)
+            except RuntimeError as exc:
+                self.warnings.append(str(exc))
+        elif kind == "ap-ready":
+            role, bssid = value
+            if role not in self.processes or self.processes[role].poll() is not None:
+                return
+            self.ready[role] = bssid
+            if role == "normal_ap":
+                self.evidence.normal = bssid.lower()
+                self.capture("normal", self.roles[role].name)
+            elif role == "fake_ap":
+                self.capture("fake", self.roles[role].name)
+                # Wait for the fake AP's actual Beacon before any deauth transmission.
+
+    def publish(self):
+        data = {"id": self.output.name, "scenario": self.scenario, "status": self.status,
+                "cleanup_complete": self.cleanup_complete,
+                "updated": now(), "started": self.evidence.started, "pid": os.getpid(),
+                "roles": self.pool.describe(), "uplink": getattr(self, "uplink", None),
+                "host_ready": self.ready,
+                "attack_status": self.attack_status, "errors": self.errors[-20:], "warnings": self.warnings[-40:],
+                "evidence": self.evidence.snapshot(), "files": [p.name for p in (self.output / "private").glob("*.pcapng")],
+                "capture": {source: {"started": started, "status": "stopped" if self.status in ("finished", "failed") else
+                    "receiving" if now() - self.evidence.sources.get(source, {}).get("last", 0) < 10000 else "no-recent-packets",
+                    "count": self.evidence.sources.get(source, {}).get("count", 0)} for source, started in self.capture_started.items()}}
+        temp = self.output / "session.json.tmp"
+        temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        temp.chmod(0o644)
+        temp.replace(self.output / "session.json")
+
+    def run(self):
+        try:
+            self.setup()
+            self.publish()
+            def controls():
+                for line in sys.stdin:
+                    action = line.strip()
+                    if action in ("attack", "stop-attack", "stop"):
+                        self.put(("command", action))
+                self.put(("command", "stop"))  # bridge exit / broken control pipe
+            threading.Thread(target=controls, daemon=True).start()
+            with (self.output / "private" / "frames.jsonl").open("a", encoding="utf-8") as journal:
+                last = 0
+                while not self.stopping:
+                    try:
+                        self.handle(*self.queue.get(timeout=.2), journal)
+                    except queue.Empty:
+                        pass
+                    if time.monotonic() - last < 1:
+                        continue
+                    last = time.monotonic()
+                    self.pool.verify()
+                    for name, proc in list(self.processes.items()):
+                        if proc.poll() is not None:
+                            if name == "other-attack" and proc.returncode == 0:
+                                self.stopping = True
+                                self.attack_status = "finished"
+                                continue
+                            tail = self.logs[name].read_text(encoding="utf-8", errors="replace")[-1000:]
+                            raise RuntimeError(f"{name} 작업 종료 ({proc.returncode}): {tail}")
+                    if self.scenario == "evil-twin" and "normal_ap" not in self.ready and last > self.ready_deadline:
+                        raise RuntimeError("정상 AP 준비 로그 대기 시간 초과")
+                    if self.attack_status == "starting" and self.ready.get("fake_ap") in self.evidence.aps:
+                        self.launch("deauth", ["aireplay-ng", "--deauth", "0", "-a", self.evidence.normal,
+                                               "--ignore-negative-one", self.roles["radio"].name])
+                        self.attack_status = "running"
+                        self.attack_deadline = None
+                    if self.attack_deadline and last > self.attack_deadline:
+                        self.stop_attack()
+                        self.warnings.append("가짜 AP 준비 시간 초과. 정상 AP와 캡처는 유지합니다.")
+                    if self.scenario == "evil-twin" and "normal_ap" in self.ready and self.evidence.normal not in self.evidence.aps and now() - self.evidence.started > 20000:
+                        warning = "hostapd 준비 로그는 있으나 정상 AP Beacon은 미관측입니다. 채널·드라이버 로그를 확인하세요."
+                        if warning not in self.warnings:
+                            self.warnings.append(warning)
+                    self.publish()
+                    journal.flush()
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.errors.append(str(exc))
+        finally:
+            self.shutdown()
+        return 1 if self.errors else 0
+
+
+    def safe_publish(self):
+        try:
+            self.publish()
+        except OSError as exc:
+            self.errors.append(f"상태 저장 실패: {exc}")
+
+    def shutdown(self):
+        self.status = "stopping"
+        self.safe_publish()
+        for name in ("deauth", "capture-fake", "fake_ap", "other-attack", *list(self.processes)):
+            try:
+                self.stop_process(name)
+            except (OSError, subprocess.SubprocessError) as exc:
+                self.errors.append(f"{name} 정리 실패: {exc}")
+        for reader in self.readers:
+            reader.join(timeout=3)
+        try:
+            with (self.output / "private" / "frames.jsonl").open("a", encoding="utf-8") as journal:
+                while not self.queue.empty():
+                    kind, value = self.queue.get_nowait()
+                    if kind == "packet":
+                        self.handle(kind, value, journal)
+        except OSError as exc:
+            self.errors.append(f"마지막 패킷 기록 실패: {exc}")
+        before_cleanup = len(self.errors)
+        self.errors.extend(self.pool.restore())
+        if self.saved_forward is not None:
+            try:
+                Path("/proc/sys/net/ipv4/ip_forward").write_text(self.saved_forward)
+            except OSError as exc:
+                self.errors.append(f"IP forwarding 복원 실패: {exc}")
+        self.cleanup_complete = len(self.errors) == before_cleanup and not any(
+            text in error for error in self.errors for text in ("강제 종료", "종료 코드", "정리 실패"))
+        self.attack_status = "stopped"
+        self.status = "failed" if self.errors else "finished"
+        self.safe_publish()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("scenario", choices=(*SCENARIOS, "arp-spoofing"))
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    if fcntl is None:
+        print("Live sessions require Linux.", file=sys.stderr)
+        return 1
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "private").mkdir(mode=0o700, exist_ok=True)
+    # One session per host, even across multiple bridge processes.
+    with open("/run/lock/wfsat-session.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            session = Session(args.scenario, args.output)
+            session.status = "failed"
+            session.cleanup_complete = True  # lock failed before any device mutation
+            session.errors.append("다른 브리지의 실습 세션이 실행 중입니다.")
+            session.publish()
+            return 1
+        session = Session(args.scenario, args.output)
+        def stop(*_):
+            session.stopping = True
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        signal.signal(signal.SIGHUP, stop)
+        session.publish()  # record ownership before any device mutation
+        return session.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

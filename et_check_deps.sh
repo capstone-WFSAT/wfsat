@@ -20,6 +20,8 @@ CHECK_ONLY=0
 # 설치 여부만 확인한다.
 # ------------------------------------------------------------------
 DEPS=(
+	# --- 세션 연속 캡처 / 필드 분석 ---
+	"tshark|tshark|||"
 	# --- 무선 스캔/공격 핵심 (aircrack-ng suite) ---
 	"airodump-ng|aircrack-ng|1.6|airodump-ng --help|[0-9]+\.[0-9]+(\.[0-9]+)?"
 	"aireplay-ng|aircrack-ng|1.6|aireplay-ng --help|[0-9]+\.[0-9]+(\.[0-9]+)?"

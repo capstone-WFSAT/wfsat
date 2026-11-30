@@ -112,6 +112,7 @@ _airbase_pid=""
 _dnsmasq_pid=""
 _xlate_pid=""
 _nat_applied=0
+_rule_tag="wfsat-karma-${WFSAT_SESSION_ID:-$$}"
 _dnsmasq_conf="${tmpdir}dnsmasq.conf"
 _dnsmasq_log="${tmpdir}dnsmasq.log"
 _airbase_log="${tmpdir}airbase.log"
@@ -128,9 +129,9 @@ _cleanup() {
 
 	# NAT/포워딩 복구
 	if [ "${_nat_applied}" -eq 1 ]; then
-		iptables -t nat -D POSTROUTING -o "${KARMA_UPLINK}" -j MASQUERADE 2>/dev/null
-		iptables -D FORWARD -i "${KARMA_UPLINK}" -o "${_at0}" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null
-		iptables -D FORWARD -i "${_at0}" -o "${KARMA_UPLINK}" -j ACCEPT 2>/dev/null
+		iptables -t nat -D POSTROUTING -o "${KARMA_UPLINK}" -m comment --comment "${_rule_tag}" -j MASQUERADE 2>/dev/null
+		iptables -D FORWARD -i "${KARMA_UPLINK}" -o "${_at0}" -m state --state RELATED,ESTABLISHED -m comment --comment "${_rule_tag}" -j ACCEPT 2>/dev/null
+		iptables -D FORWARD -i "${_at0}" -o "${KARMA_UPLINK}" -m comment --comment "${_rule_tag}" -j ACCEPT 2>/dev/null
 		[ -n "${_ipfwd_old}" ] && echo "${_ipfwd_old}" > /proc/sys/net/ipv4/ip_forward 2>/dev/null
 	fi
 
@@ -138,7 +139,7 @@ _cleanup() {
 	ip link set "${interface}" down > /dev/null 2>&1
 	iw "${interface}" set type managed > /dev/null 2>&1
 	ip link set "${interface}" up > /dev/null 2>&1
-	command -v nmcli > /dev/null 2>&1 && nmcli dev set "${interface}" managed yes > /dev/null 2>&1
+	[ -n "${WFSAT_SESSION_ID:-}" ] || { command -v nmcli > /dev/null 2>&1 && nmcli dev set "${interface}" managed yes > /dev/null 2>&1; }
 
 	# attack_stop 기록 + 최종 summary
 	if command -v log_finalize > /dev/null 2>&1; then
@@ -147,7 +148,9 @@ _cleanup() {
 	rm -rf "${tmpdir}" 2>/dev/null
 	echo "[+] 정리 완료."
 }
-trap _cleanup EXIT INT TERM
+trap _cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 0' TERM HUP
 
 # --- 모니터 모드 전환 ---
 echo "[*] '${interface}' 를 monitor 모드로 전환합니다 (채널 ${KARMA_CHANNEL})…"
@@ -217,9 +220,9 @@ if [ "${KARMA_NAT}" = "1" ] && [ -n "${KARMA_UPLINK}" ]; then
 	echo "[*] NAT 활성화: ${_at0} -> ${KARMA_UPLINK}"
 	_ipfwd_old=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)
 	echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null
-	iptables -t nat -A POSTROUTING -o "${KARMA_UPLINK}" -j MASQUERADE 2>/dev/null
-	iptables -A FORWARD -i "${KARMA_UPLINK}" -o "${_at0}" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null
-	iptables -A FORWARD -i "${_at0}" -o "${KARMA_UPLINK}" -j ACCEPT 2>/dev/null
+	iptables -t nat -A POSTROUTING -o "${KARMA_UPLINK}" -m comment --comment "${_rule_tag}" -j MASQUERADE 2>/dev/null
+	iptables -A FORWARD -i "${KARMA_UPLINK}" -o "${_at0}" -m state --state RELATED,ESTABLISHED -m comment --comment "${_rule_tag}" -j ACCEPT 2>/dev/null
+	iptables -A FORWARD -i "${_at0}" -o "${KARMA_UPLINK}" -m comment --comment "${_rule_tag}" -j ACCEPT 2>/dev/null
 	_nat_applied=1
 else
 	echo "[*] NAT 꺼짐: 클라이언트는 IP 는 받지만 인터넷은 안 됩니다."

@@ -1044,14 +1044,10 @@
    * 학습 모드(시나리오 재생)와 완전히 분리되어 있으며, 데이터가 없어도
    * 오류 없이 "대기 상태" 로만 표시된다.
    * ===================================================================== */
-  let normalApRun = null;
+  let practiceSession = null;
+  let practiceEnabled = false;
+  let practiceBusy = false;
   const evilPractice = window.WFSATEvilPractice;
-  function saveEvilSession() {
-    if (!normalApRun?.job) return;
-    const { job, baseline, phone, attackAt, attackJob, attackRunning, history } = normalApRun;
-    try { sessionStorage.setItem("wfsat.evilPractice", JSON.stringify({ job, baseline, phone, attackAt, attackJob, attackRunning, history })); }
-    catch (_) { /* The live exercise also works when browser storage is unavailable. */ }
-  }
 
   (function initLiveMode() {
     const LIVE_ENDPOINT = "/api/state";
@@ -1238,113 +1234,9 @@
       reassociation_response: "재연결 응답"
     };
 
-    function renderEvilPractice(detections) {
-      const run = normalApRun;
-      const ap = run?.ap;
-      const client = run?.client;
-      const frames = Array.isArray(detections?.association_timeline?.frames)
-        ? detections.association_timeline.frames : [];
-      const alternateFrames = client ? frames.filter((frame) =>
-        frame.client?.toLowerCase() === client.mac &&
-        frame.bssid && frame.bssid.toLowerCase() !== ap.bssid &&
-        frame.timestamp_ms >= client.firstSeen
-      ) : [];
-      const latest = alternateFrames.at(-1);
-      const accepted = latest?.event?.endsWith("_response") && latest.status === 0;
-      const evidence = evilPractice.derive(run, detections);
-      const sameName = evidence.others.map((row) => row.bssid);
-      const time = (timestamp) => {
-        const date = new Date(timestamp);
-        return Number.isFinite(date.getTime()) ? date.toISOString() : "—";
-      };
-      const clientState = !client ? "미확인" : !run.active ? "AP 관측 종료" :
-        client.connected ? "접속 관측" : "접속 해제 관측";
-      const result = accepted ? "다른 AP의 연결 수락 관측 · 실제 접속 미확인" :
-        latest ? "다른 AP와의 연결 프레임 관측 · 실제 접속 미확인" :
-        client ? "정상 AP 접속 확인 · 이후 연결 증거 대기 중" : "증거 대기 중";
-      const values = {
-        evilStepAp: run?.stopping ? "종료 중" :
-          run?.logUnavailable ? "AP 로그 연결 끊김" : run?.active ? (ap ? "동작 확인" : "준비 중") :
-          run ? (ap ? "종료됨" : "준비 실패 · 실행 로그 확인") : "대기 중",
-        evilStepClient: client ? clientState : "대기 중",
-        evilStepSensor: latest ? "다른 BSSID 프레임 관측" :
-          sameName.length ? "동일 SSID의 다른 AP 관측" : "대기 중",
-        evilStepResult: result,
-        evilApSsid: ap?.ssid ?? "—",
-        evilApBssid: ap?.bssid ?? "—",
-        evilApChannel: ap?.channel ?? "—",
-        evilClientMac: client?.mac ?? "—",
-        evilClientFirstSeen: client ? time(client.firstSeen) : "—",
-        evilClientLastSeen: client ? time(client.lastSeen) : "—",
-        evilClientState: clientState,
-        evilApNames: sameName.length
-          ? `저장된 센서 PCAP · 동일 SSID의 다른 BSSID ${sameName.join(", ")}`
-          : "동일 SSID의 다른 BSSID 관측 대기 중",
-        evilSensorEvidence: latest
-          ? `센서 PCAP · ${time(latest.timestamp_ms)} · ${latest.bssid} · ${associationFrameLabels[latest.event]}${latest.status == null ? "" : ` · 응답 상태 ${latest.status}`}`
-          : "센서 PCAP에서 실습 기기의 다른 BSSID 연결 프레임을 기다리는 중"
-      };
-      for (const [id, value] of Object.entries(values)) {
-        const element = $(id);
-        if (element && element.textContent !== value) element.textContent = value;
-      }
-      const put = (id, text) => { if ($(id)) $(id).textContent = text; };
-      const baseline = run?.baseline;
-      const guides = [
-        "정상 AP를 생성하세요. 인터넷 공유 설정 실패 시 실행 로그를 확인하세요.",
-        "휴대폰을 정상 AP에 연결하고 IP가 할당되는 모습을 확인하세요.",
-        "모바일 데이터를 끄고 Wi-Fi로 웹페이지를 열어 보세요. 확인 결과를 기록하고 정상 상태를 저장하세요.",
-        "정상 기준이 저장됐습니다. 공격 전 센서 캡처도 남긴 뒤 직접 공격을 시작하세요.",
-        "공격 명령 이후의 관측을 정상 기준과 비교하세요. 휴대폰 인터넷 상태도 다시 기록하세요."
-      ];
-      put("evilCurrentGuide", run?.logUnavailable ? "AP 로그 연결이 끊겼습니다. 화면의 값은 마지막 관측이며 현재 상태는 미확인입니다." :
-        run && !run.active ? "정상 AP 관측이 종료됐습니다. 마지막 기록을 비교하거나 초기화 후 다시 시작하세요." : guides[evidence.stage]);
-      $("evilPhaseSteps")?.querySelectorAll("li").forEach((item, index) => {
-        item.classList.toggle("is-done", index < evidence.stage);
-        if (index === evidence.stage) item.setAttribute("aria-current", "step");
-        else item.removeAttribute("aria-current");
-      });
-      put("evilNetworkUplink", run?.network ? `${run.network.uplink}\nNAT ${run.network.nat ? "설정됨" : "꺼짐"}\n휴대폰: ${evidence.internet}` : "공유 설정 대기");
-      put("evilNetworkReal", ap ? `${ap.ssid}\n${ap.bssid}\n채널 ${ap.channel} · ${run.active ? "준비 로그 확인" : "관측 종료"}` : run?.active ? "생성 중 · 준비 로그 대기" : "생성 대기");
-      put("evilNetworkClient", client ? `${client.mac}\nIP 임대: ${evidence.ip || "대기 중"}` : "접속 대기");
-      put("evilNetworkConnection", evidence.connection);
-      const certainNormal = run?.active && !run.logUnavailable && client?.connected && (!evidence.latest || evidence.latest.timestamp_ms <= client.lastSeen);
-      put("evilNetworkLink", certainNormal ? "↔ 접속 관측" : "연결 미확인");
-      put("evilNetworkOther", evidence.others.length ? evidence.others.map((row) => `${row.bssid} · ${row.enc} · CH ${row.channel}\n마지막 캡처 ${time(row.last_seen_ms)}`).join("\n") : "이번 실습에서 확인된 동일 이름의 다른 AP 없음 · 센서 범위 내");
-      if (!evidence.rows.length) put("evilNetworkOther", "이번 실습의 센서 관측 대기 · 현재 AP 수 미확인");
-      const current = {
-        ssid: ap?.ssid || "—", bssid: ap?.bssid || "—", channel: ap?.channel || "—",
-        aps: evidence.rows.length ? `${evidence.rows.length}개 (캡처 범위)` : "센서 미수집",
-        connection: evidence.connection, ip: evidence.ip || "임대 미확인",
-        gateway: run?.network?.gateway || "—", internet: run?.phone ? `${evidence.internet} · ${time(run.phone.at)}` : evidence.internet,
-        phoneBssid: run?.phone?.bssid || "미확인"
-      };
-      const comparisons = [
-        ["ssid", "정상 AP SSID · hostapd"], ["bssid", "정상 AP BSSID · hostapd"], ["channel", "정상 AP 채널 · hostapd"],
-        ["aps", "동일 이름 AP 수 · 센서 PCAP"], ["connection", "기기 연결 증거 · hostapd / 센서 PCAP"],
-        ["ip", "정상 AP의 IP 임대 · dnsmasq (현재 접속과 별도)"], ["gateway", "정상 AP 게이트웨이 · 호스트 설정"],
-        ["phoneBssid", "휴대폰 연결 BSSID · 직접 확인"], ["internet", "휴대폰 인터넷 · 직접 확인"]
-      ];
-      const body = $("evilCompareBody");
-      const markup = comparisons.map(([key, label]) => `<tr><th scope="row">${escapeHtml(label)}</th><td>${escapeHtml(String(baseline?.values[key] ?? "저장 전"))}</td><td class="${baseline && baseline.values[key] !== current[key] ? "is-changed" : ""}">${escapeHtml(String(current[key]))}</td></tr>`).join("");
-      if (body && body.innerHTML !== markup) body.innerHTML = markup;
-      if (run) run.currentValues = current;
-      put("evilBaselineInfo", baseline ? `정상 기준 저장: ${time(baseline.at)} · 기기 ${baseline.mac}` : "휴대폰 접속·IP 할당·인터넷 이용을 확인한 뒤 정상 상태를 저장하세요.");
-      put("evilBaselineHint", baseline ? "정상 기준 저장 완료. 공격은 직접 시작할 때만 실행됩니다." : evidence.canSave ? "정상 기준을 저장할 수 있습니다." : "정상 AP 접속·IP 임대·최근 인터넷 성공 확인이 필요합니다. 동일 이름의 다른 AP가 관측되면 먼저 환경을 확인하세요.");
-      if ($("evilBaselineSave")) $("evilBaselineSave").disabled = !evidence.canSave || !!baseline;
-      for (const row of evidence.others) evilPractice.addEvent(run, row.last_seen_ms, `동일 이름의 다른 AP 관측 · ${row.bssid}`, `센서 PCAP · ${row.enc} · CH ${row.channel}`);
-      for (const frame of evidence.alternate) evilPractice.addEvent(run, frame.timestamp_ms, `다른 AP와 ${associationFrameLabels[frame.event] || frame.event} · ${frame.bssid}`, `센서 PCAP · 기기 ${frame.client} · 응답 상태 ${frame.status ?? "없음"} · 실제 접속은 별도 확인`);
-      const history = $("evilHistory");
-      const historySignature = JSON.stringify(run?.history ?? []);
-      if (history && history.dataset.signature !== historySignature) {
-        history.dataset.signature = historySignature;
-        history.innerHTML = (run?.history ?? []).map((item) => `<details><summary>${escapeHtml(item.label)}</summary><p>${escapeHtml(time(item.time))} · ${escapeHtml(item.source)}</p></details>`).join("") || '<p class="live-empty">아직 관측된 변화가 없습니다.</p>';
-      }
-      saveEvilSession();
+    function renderEvilPractice() {
+      evilPractice.render(document, practiceSession, practiceEnabled, practiceBusy);
     }
-    document.addEventListener("wfsat:normalapchange", () => {
-      if (state.scenarioId === "evil-twin") renderEvilPractice(window.__wfsatLive?.scenario === "evil-twin" ? window.__wfsatLive.detections : null);
-    });
     let previousAssociationTimeline = "";
 
     function renderAssociationTimeline(timeline) {
@@ -1504,10 +1396,12 @@
     }
 
     function renderLive(data) {
-      window.__wfsatLive = data; // 콘솔 help 가 현재 상황을 읽을 수 있도록 공유
+      window.__wfsatLive = data; // Console help shares the selected scenario's data.
+      practiceSession = data?.practice || null;
+      renderEvilPractice();
+      document.dispatchEvent(new Event("wfsat:practicestate"));
       if (state.scenarioId === "evil-twin") {
-        renderFlow(data);
-        renderEvilPractice(data?.detections);
+        // Packet evidence is rendered above; process summaries do not move client links.
       }
       renderStatus(data && data.summary ? data.summary : null);
       renderEvents(data ? data.events : []);
@@ -1767,270 +1661,56 @@
     }
 
     // 백그라운드 job 의 로그를 폴링해 해당 항목에 실시간으로 이어붙인다.
-    function streamJob(ref, data, observedRun) {
-      const entry = ref.entry, meta = ref.meta;
-      entry.classList.remove("is-pending");
-      const intro = (data.stdout || "").replace(/\s+$/, "");
-      if (intro) addOut(entry, meta, intro, false);
+    function streamJob(ref, data) {
       const pre = document.createElement("pre");
       pre.className = "exec-out exec-stream";
-      entry.insertBefore(pre, meta);
-      entry.classList.add("is-running");
-      meta.textContent = "실행 중… (실시간 로그)";
-
+      ref.entry.insertBefore(pre, ref.meta);
       let offset = 0;
-      let stopped = false;
-      let pendingLine = "";
-
-      function finishObservation(terminated, succeeded = true) {
-        if (!observedRun) return;
-        if (observedRun.stopping) {
-          if (terminated && succeeded) {
-            clearNormalApProgress("정상 AP를 종료하고 진행 상황을 초기화했습니다.");
-            return;
-          }
-          normalApActionStatus.textContent = terminated
-            ? "정상 AP 정리 중 오류가 발생했습니다. 실행 로그에서 랜카드 복원 결과를 확인하세요."
-            : "정상 AP 종료 여부를 확인할 수 없습니다.";
-        }
-        observedRun.stopping = false;
-        observedRun.active = false;
-        updateNormalApControls();
-      }
-
       async function tick() {
-        if (stopped) return;
-        let d;
         try {
-          const res = await fetch(
-            LOG_ENDPOINT + "?job=" + encodeURIComponent(data.job) + "&offset=" + offset,
-            { cache: "no-store" });
-          d = await res.json();
-        } catch (e) {
-          meta.textContent = "로그 연결 끊김";
-          entry.classList.remove("is-running");
-          if (observedRun) {
-            observedRun.logUnavailable = true;
-            updateNormalApControls();
-            window.setTimeout(tick, 2000);
-          } else {
-            window.setTimeout(tick, 2000);
-          }
-          return;
-        }
-        if (d && d.ok) {
-          if (observedRun?.logUnavailable) {
-            observedRun.logUnavailable = false;
-            entry.classList.toggle("is-running", d.running);
-            meta.textContent = "실행 중… (실시간 로그)";
-          }
-          if (d.text) {
-            pre.textContent += d.text;
-            logEl.scrollTop = logEl.scrollHeight;
-            if (observedRun) {
-              const lines = (pendingLine + d.text).split("\n");
-              pendingLine = lines.pop();
-              for (const line of lines) recordNormalApLine(observedRun, line);
-            }
-          }
-          if (observedRun) updateNormalApControls();
-          if (typeof d.offset === "number") offset = d.offset;
-          if (!d.running) {
-            if (normalApRun?.attackJob === data.job) {
-              normalApRun.attackRunning = false;
-              evilPractice.addEvent(normalApRun, Date.now(), "공격 작업 종료", `브리지 종료 코드 ${d.returncode ?? "미확인"}`);
-              updateNormalApControls();
-            }
-            stopped = true;
-            entry.classList.remove("is-running");
-            const rc = d.returncode;
-            const ok = (rc === 0 || rc === null || rc === undefined);
-            entry.classList.add(ok ? "is-ok" : "is-fail");
-            meta.textContent = (rc === null || rc === undefined)
-              ? "종료됨" : ("종료 코드 " + rc);
-            if (!pre.textContent) pre.textContent = "(출력 없음)";
-            finishObservation(true, ok);
-            return;
-          }
-        } else if (observedRun) {
-          entry.classList.remove("is-running");
-          meta.textContent = "AP 작업 로그를 찾을 수 없습니다";
-          finishObservation(false);
-          return;
-        }
+          const response = await fetch(LOG_ENDPOINT + "?job=" + encodeURIComponent(data.job) + "&offset=" + offset, {cache: "no-store"});
+          const result = await response.json();
+          if (!result.ok) { ref.meta.textContent = result.error || "작업 조회 실패"; return; }
+          pre.textContent += result.text || "";
+          offset = result.offset;
+          ref.meta.textContent = result.running ? "실행 중 · 원본 로그" : `종료 코드 ${result.returncode ?? "미확인"}`;
+          if (!result.running) return;
+        } catch (_) { ref.meta.textContent = "로그 연결 끊김 · 재시도 중"; }
         window.setTimeout(tick, 1000);
       }
       tick();
     }
 
-    function recordNormalApLine(run, line) {
-      evilPractice.recordLine(run, line);
-    }
-
     function updateNormalApControls() {
-      if (normalApButton) {
-        normalApButton.disabled = running || resettingNormalAp || !findCmd("ap") || !!normalApRun?.active;
-      }
-      if (normalApReset) {
-        normalApReset.disabled = running || resettingNormalAp || !findCmd("ap") || !!normalApRun?.stopping || !!normalApRun?.attackRunning;
-      }
-      $("evilAttackStart").disabled = running || !findCmd("attack") || !normalApRun?.active ||
-        !normalApRun?.baseline || normalApRun?.attackRunning || normalApRun?.logUnavailable;
-      $("evilAttackStop").disabled = running || !findCmd("stop") || !normalApRun?.attackAt;
-      document.dispatchEvent(new Event("wfsat:normalapchange"));
+      practiceBusy = running;
+      evilPractice.render(document, practiceSession, practiceEnabled, practiceBusy);
+    }
+    document.addEventListener("wfsat:practicestate", updateNormalApControls);
+    for (const [id, action] of [["evilApStart", "start"], ["evilApReset", "stop"], ["evilAttackStart", "attack"], ["evilAttackStop", "stop-attack"], ["practiceStart", "start"], ["practiceStop", "stop"]]) {
+      $(id)?.addEventListener("click", () => { if (!$(id).disabled) runCommand(`session ${action}`); });
     }
 
-    function clearNormalApProgress(message) {
-      normalApRun = null;
-      try { sessionStorage.removeItem("wfsat.evilPractice"); } catch (_) { /* optional */ }
-      ranStepsByScenario.delete("evil-twin");
-      normalApActionStatus.textContent = message;
-      updateNormalApControls();
-    }
-
-    function restoreNormalApJob(job) {
-      let saved = {};
-      try {
-        const stored = JSON.parse(sessionStorage.getItem("wfsat.evilPractice") || "{}");
-        if (stored.job === job) saved = stored;
-      } catch (_) { /* Ignore unavailable or invalid saved observations. */ }
-      normalApRun = { ...saved, active: true, job };
-      streamJob(appendEntry("정상 AP 실행 기록 복원", "evil-twin"), { job }, normalApRun);
-      if (saved.attackJob) streamJob(appendEntry("공격 작업 기록 복원", "evil-twin"), { job: saved.attackJob });
-    }
-
-    normalApButton?.addEventListener("click", () => {
-      if (normalApButton.disabled || state.scenarioId !== "evil-twin") return;
-      normalApActionStatus.textContent = "";
-      normalApRun = { active: true };
-      runCommand("ap --dashboard wlan1", normalApRun);
-    });
-
-    $("evilPhoneForm")?.addEventListener("submit", (event) => {
-      event.preventDefault();
-      if (!normalApRun?.active || !normalApRun.client) {
-        normalApActionStatus.textContent = "정상 AP에서 실습 기기 접속이 관측된 뒤 기록하세요.";
-        return;
-      }
-      const bssid = $("evilPhoneBssid").value.trim().toLowerCase();
-      if (bssid && !evilPractice.macPattern.test(bssid)) {
-        normalApActionStatus.textContent = "BSSID는 aa:bb:cc:dd:ee:ff 형식으로 입력하세요.";
-        return;
-      }
-      normalApRun.phone = { internet: $("evilPhoneInternet").value, bssid, at: Date.now() };
-      evilPractice.addEvent(normalApRun, normalApRun.phone.at, `휴대폰 인터넷 ${$("evilPhoneInternet").selectedOptions[0].textContent}`, `실행자 직접 확인${bssid ? ` · 연결 BSSID ${bssid}` : " · 연결 BSSID 미확인"}`);
-      normalApActionStatus.textContent = "휴대폰 확인 결과를 기록했습니다.";
-      updateNormalApControls();
-    });
-    $("evilBaselineSave")?.addEventListener("click", () => {
-      const evidence = evilPractice.derive(normalApRun, window.__wfsatLive?.scenario === "evil-twin" ? window.__wfsatLive.detections : null);
-      if (!evidence.canSave || normalApRun.baseline) return;
-      normalApRun.baseline = { at: Date.now(), mac: normalApRun.client.mac, values: { ...normalApRun.currentValues } };
-      evilPractice.addEvent(normalApRun, normalApRun.baseline.at, "정상 기준 저장", "정상 AP 로그 · DHCP 임대 · 휴대폰 인터넷 직접 확인");
-      updateNormalApControls();
-    });
-    $("evilAttackStart")?.addEventListener("click", () => {
-      if (!$("evilAttackStart").disabled) runCommand("attack");
-    });
-    $("evilAttackStop")?.addEventListener("click", () => {
-      if (!$("evilAttackStop").disabled) runCommand("stop");
-    });
-
-    normalApReset?.addEventListener("click", async () => {
-      if (normalApReset.disabled || state.scenarioId !== "evil-twin") return;
-      resettingNormalAp = true;
-      normalApActionStatus.textContent = "";
-      updateNormalApControls();
-      let run = normalApRun;
-      try {
-        if (!run?.active || !run.job) {
-          const status = await fetch(COMMANDS_ENDPOINT, { cache: "no-store" });
-          if (!status.ok) throw new Error("정상 AP 상태를 조회할 수 없습니다.");
-          const info = await status.json();
-          if (!info.enabled || !Object.hasOwn(info, "normal_ap_job")) {
-            throw new Error("브리지에서 정상 AP 작업을 확인할 수 없습니다.");
-          }
-          if (!info.normal_ap_job) {
-            clearNormalApProgress("추적 중인 정상 AP가 없어 진행 표시를 초기화했습니다.");
-            return;
-          }
-          restoreNormalApJob(info.normal_ap_job);
-          run = normalApRun;
-        }
-        run.stopping = true;
-        updateNormalApControls();
-        const res = await fetch(`/api/normal-ap/stop?job=${encodeURIComponent(run.job)}`, { method: "POST" });
-        const result = await res.json();
-        if (!res.ok || !result.ok) throw new Error(result.error || "정상 AP 종료 요청에 실패했습니다.");
-      } catch (error) {
-        if (run && run !== normalApRun) return;
-        if (run) run.stopping = false;
-        normalApActionStatus.textContent = error.message;
-      } finally {
-        resettingNormalAp = false;
-        updateNormalApControls();
-      }
-    });
-
-    async function runCommand(cmd, observedRun) {
+    async function runCommand(cmd) {
       if (running) return;
-      if (state.scenarioId === "evil-twin" && /^(ap|bash evil_twin\/lab_victim_ap\.sh)$/.test(cmd.trim())) {
-        if (normalApRun?.active) {
-          normalApActionStatus.textContent = "정상 AP가 이미 실행 중입니다.";
-          return;
-        }
-        normalApRun = { active: true };
-        observedRun = normalApRun;
-        cmd = "ap --dashboard wlan1";
-      }
-      const core = cmd.trim().replace(/^sudo\s+/, "");
-      const isEvilAttack = state.scenarioId === "evil-twin" && /^(attack|bash evil_twin\/et_sniffing_attack\.sh)(\s|$)/.test(core);
-      if (isEvilAttack && (!normalApRun?.baseline || !normalApRun.active || normalApRun.logUnavailable)) {
-        normalApActionStatus.textContent = "정상 AP와 휴대폰의 인터넷 연결을 확인하고 정상 기준을 저장한 뒤 공격을 시작하세요.";
-        return;
-      }
       running = true;
       input.disabled = true;
       sendBtn.disabled = true;
       updateNormalApControls();
       const ref = appendEntry(cmd);
       try {
-        const res = await fetch(EXEC_ENDPOINT, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ command: cmd, scenario: ref.entry.dataset.consoleScenario }),
-        });
-        let data;
-        try {
-          data = await res.json();
-        } catch (e) {
-          data = { ok: false, error: "서버 응답을 해석할 수 없습니다 (" + res.status + ")" };
-        }
-        if (data && data.ok && data.job) {
-          if (isEvilAttack) {
-            normalApRun.attackAt = Date.now();
-            normalApRun.attackJob = data.job;
-            normalApRun.attackRunning = true;
-            // Pre-attack device observations cannot establish post-attack connectivity.
-            normalApRun.phone = null;
-            evilPractice.addEvent(normalApRun, normalApRun.attackAt, "공격 실행 명령 접수", "브리지 작업 등록 · 가짜 AP 동작 여부는 관측 증거로 확인");
-          }
-          if (observedRun) observedRun.job = data.job;
-          streamJob(ref, data, observedRun);
-        } else {
-          fillEntry(ref, data);
-          if (observedRun) observedRun.active = false;
-        }
-        if (data && data.ok && !observedRun) markRan(cmd, ref.entry.dataset.consoleScenario);
-      } catch (err) {
-        fillEntry(ref, { ok: false, error: "브리지 서버에 연결할 수 없습니다." });
-        if (observedRun) observedRun.active = false;
+        const response = await fetch(EXEC_ENDPOINT, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({command: cmd, scenario: ref.entry.dataset.consoleScenario}) });
+        const data = await response.json();
+        if (data.session) data.stdout = `실습 세션 ${data.session} · ${data.queued || "시작 요청 접수"} · 실제 상태는 패킷 관측에서 확인합니다.`;
+        if (data.ok && data.job) streamJob(ref, data); else fillEntry(ref, data);
+        if (data.ok) markRan(cmd, ref.entry.dataset.consoleScenario);
+        if (normalApActionStatus) normalApActionStatus.textContent = data.ok ? (data.stdout || "요청 접수") : (data.error || "실행 실패");
+      } catch (_) {
+        fillEntry(ref, {ok: false, error: "브리지 서버에 연결할 수 없습니다."});
       } finally {
         running = false;
         input.disabled = false;
         sendBtn.disabled = false;
         updateNormalApControls();
-        if (!observedRun) input.focus();
       }
     }
 
@@ -2092,24 +1772,11 @@
     // 신호가 없는 단계(AP 띄우기 등)는 사용자가 그 명령을 실제로 실행했는지로 판단한다.
     // ── 트랙 1: Evil Twin (스니핑) ─────────────────────────
     const STEPS_EVIL = [
-      { key: "ap", stage: "setup", name: "정상 AP", title: "① 인터넷을 공유하는 정상 AP 생성",
-        desc: "오른쪽 정상 AP 생성 버튼을 누르고 실제 준비 로그를 확인하세요. 접속 정보는 칼리의 AP 정보 창에서 확인합니다.",
-        status: () => normalApRun?.ap ? "정상 AP 준비 로그 확인" : "정상 AP 준비 대기", done: () => !!normalApRun?.ap },
-      { key: "phone", stage: "setup", name: "휴대폰 접속", title: "② 정상 AP에 휴대폰 연결",
-        desc: "휴대폰 연결과 DHCP IP 임대를 확인하세요. 모바일 데이터를 끄고 Wi-Fi로 웹페이지가 열리는지 직접 확인합니다.",
-        status: () => normalApRun?.client?.connected ? "접속 관측 · IP와 인터넷 확인" : "휴대폰 접속 대기",
-        done: () => !!(normalApRun?.client?.connected && normalApRun.leases?.[normalApRun.client.mac]) },
-      { key: "baseline", stage: "setup", name: "정상 기준", title: "③ 정상 상태 저장",
-        desc: "휴대폰 인터넷 확인 결과를 기록하고 정상 상태 저장 버튼을 누르세요. 공격 전 캡처도 별도 센서로 남길 수 있습니다.",
-        status: () => normalApRun?.baseline ? "기준 저장 완료" : "기준 저장 대기", done: () => !!normalApRun?.baseline },
-      { key: "attack", stage: "attack", name: "공격 실행", title: "④ 직접 공격 시작",
-        desc: "오른쪽 공격 시작 버튼을 누르세요. 명령 접수와 가짜 AP의 실제 관측은 각각 표시됩니다.",
-        actions: [{ cmd: "attack", desc: "Evil Twin 실행" }],
-        status: () => normalApRun?.attackAt ? "공격 명령 접수 · 관측 결과 확인" : "실행 대기", done: () => !!normalApRun?.attackAt },
-      { key: "compare", stage: "detect", name: "변화 비교", title: "⑤ 정상 기준과 공격 이후 비교",
-        desc: "별도 센서로 capture --interface wlan2 실행 후 detect <pcap 경로> --scenario evil-twin 으로 분석하세요. 휴대폰 상태도 다시 기록합니다. 다른 AP 발견과 실제 연결 여부를 구분하세요.",
-        actions: [{ cmd: "detect", desc: "센서 PCAP 분석" }, { cmd: "stop", desc: "공격 중지 · 정상 AP 유지" }],
-        status: () => "전후 비교표와 근거 타임라인에서 변화를 확인하세요.", done: () => false }
+      {key: "ap", stage: "setup", name: "AP 광고", title: "① 정상 AP와 캡처 시작", desc: "오른쪽 세션 시작 버튼으로 장치를 배정하고 정상 AP와 연속 캡처를 시작하세요.", status: () => "프로세스 상태가 아닌 Beacon 패킷을 확인합니다.", done: () => !!evilPractice.view(practiceSession).normal},
+      {key: "client", stage: "setup", name: "피해자 연결", title: "② 피해자 연결 관측", desc: "피해자를 정상 AP에 연결하세요. Authentication·Association·EAPOL 프레임을 확인합니다.", status: () => "이용자 입력 없이 캡처에서 추적합니다.", done: () => !!practiceSession?.evidence?.victim},
+      {key: "baseline", stage: "setup", name: "정상 기준", title: "③ 패킷 기준 자동 확보", desc: "AP 광고와 연결 수락, 키 교환 또는 데이터 관측이 모이면 정상 기준을 자동 확보합니다.", status: () => "DHCP/IP 통신은 AP 측 별도 캡처에서 확인합니다.", done: () => !!practiceSession?.evidence?.baseline},
+      {key: "attack", stage: "attack", name: "공격", title: "④ 직접 공격 시작", desc: "기준 확보 후 공격 시작 버튼을 누르세요. 정상 AP와 무선 캡처는 유지됩니다.", status: () => "가짜 AP 등장과 실제 피해자 데이터 경로는 별도 증거입니다.", actions: [{cmd: "attack", desc: "Evil Twin 세션 공격 시작"}], done: () => !!practiceSession?.evidence?.attack_at},
+      {key: "compare", stage: "detect", name: "프레임 비교", title: "⑤ 근거 프레임과 전후 필드 비교", desc: "SSID 원본·BSSID·RSN·Sequence·Retry·Reason/Status Code와 EAPOL을 확인하고, 정상 로밍 등 다른 원인을 검토하세요.", status: () => "프레임 번호를 선택하면 원본 필드를 볼 수 있습니다.", actions: [{cmd: "session stop-attack", desc: "공격만 중지"}, {cmd: "session stop", desc: "전체 종료·장치 복원"}], done: () => false}
     ];
 
     // ── 트랙 2: Beacon Flood ──────────────────────────────
@@ -2159,6 +1826,7 @@
 
     // 현재 상태로부터 진행 중인 트랙을 추정. 아직 아무 것도 안 했으면 null.
     function chooseTrack(state) {
+      if (window.__wfsatLive?.scenario === "evil-twin") return "evil";
       if (state.dosBeacon || state.ranBeacon || state.ranCapture
           || state.beaconFindings > 0) return "beacon";
       if (state.attackEver || state.ranAp || state.ranAttack
@@ -2402,9 +2070,8 @@
       input.disabled = false;
       sendBtn.disabled = false;
       commandInfo = info;
-      if (info.normal_ap_job && !normalApRun) {
-        restoreNormalApJob(info.normal_ap_job);
-      }
+      practiceEnabled = !!info.practice_sessions && !info.report_only;
+      if (info.normal_ap_job) normalApActionStatus.textContent = "이전 방식의 정상 AP 작업이 있습니다. 기존 작업을 종료한 뒤 세션을 시작하세요.";
       updateNormalApControls();
       input.placeholder = info.report_only ? "report (저장된 탐지 결과)" : "명령 입력 (예: help)";
       renderHint();

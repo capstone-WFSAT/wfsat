@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="무선 네트워크 공격의 흐름과 탐지 근거를 단계별로 살펴보는 WFSAT 교육용 시뮬레이션 대시보드">
   <title>WFSAT | 무선 공격 시각화 실험실</title>
-  <link rel="stylesheet" href="styles.css?v=9">
+  <link rel="stylesheet" href="styles.css?v=10">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">본문으로 바로가기</a>
@@ -420,35 +420,47 @@
           <div>
             <p class="section-kicker">HANDS-ON · LIVE CAPTURE</p>
             <h2>실습 모드 · <span id="liveScenarioTitle">실제 수집 데이터</span></h2>
-            <p class="live-banner-sub">실습 호스트 상태와 센서 분석 결과를 <strong id="livePollInfo">3초</strong>마다 가져옵니다. 기기 관찰 기록은 이 브라우저에 저장됩니다.</p>
+            <p class="live-banner-sub">실습 호스트 상태와 센서 분석 결과를 <strong id="livePollInfo">3초</strong>마다 가져옵니다. 패킷 근거와 원본은 실습 호스트의 세션별 파일에 보존됩니다.</p>
           </div>
           <span id="liveConnBadge" class="live-conn-badge" data-state="connecting">연결 확인 중…</span>
         </div>
 
         <div class="live-layout">
         <div class="live-main">
+        <section class="panel evil-experience" aria-labelledby="practiceSessionHeading">
+          <h3 id="practiceSessionHeading">실습 세션 · 장치 배정과 실제 캡처</h3>
+          <p id="practiceSessionStatus" role="status">실습 세션 대기</p>
+          <div class="evil-ap-controls" data-live-scenarios="beacon-flood karma arp-spoofing wps" hidden>
+            <button id="practiceStart" class="exec-send" type="button" disabled>세션 시작 · 장치 배정 및 실행</button>
+            <button id="practiceStop" class="exec-chip" type="button" disabled>전체 종료 · 복원</button>
+          </div>
+          <div class="table-scroll" tabindex="0" aria-label="세션별 실제 장치 배정">
+            <table class="live-detect-table"><thead><tr><th>슬롯</th><th>역할</th><th>현재 이름</th><th>PHY</th><th>장치 경로</th></tr></thead><tbody id="practiceRoles"></tbody></table>
+          </div>
+          <p id="practiceCaptureStatus">캡처 시작 전</p>
+          <p id="practiceErrors" class="practice-errors" role="status"></p>
+          <p id="practiceFiles" class="exec-note">원본 PCAP과 분석 근거는 세션별로 보존됩니다.</p>
+        </section>
         <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilExperienceHeading">
           <p class="section-kicker">직접 진행하는 네트워크 실습</p>
-          <h3 id="evilExperienceHeading">정상 연결에서 공격 이후까지</h3>
+          <h3 id="evilExperienceHeading">정상 연결과 공격 이후 · 무선 패킷 증거 비교</h3>
           <ol id="evilPhaseSteps" class="evil-phase-steps">
-            <li>1 · 정상 AP 생성</li><li>2 · 휴대폰 접속</li><li>3 · 정상 상태 저장</li><li>4 · 공격 실행</li><li>5 · 변화 비교</li>
+            <li>1 · 정상 AP 생성</li><li>2 · 휴대폰 접속</li><li>3 · 정상 패킷 기준 자동 확보</li><li>4 · 공격 실행</li><li>5 · 변화 비교</li>
           </ol>
-          <p id="evilCurrentGuide" role="status">오른쪽에서 정상 AP를 생성하세요. 칼리에 별도의 인터넷 업링크가 필요합니다.</p>
+          <p id="evilCurrentGuide" role="status">오른쪽에서 실습을 시작하세요. 장치 3개를 배정하고 정상 AP와 연속 캡처를 준비합니다.</p>
           <div class="evil-network" aria-label="실제 관측에 따른 네트워크 구성">
-            <article class="evil-node"><strong>인터넷 업링크</strong><p id="evilNetworkUplink">공유 설정 대기</p><small>공유 설정과 휴대폰 인터넷 확인은 별도입니다.</small></article>
-            <span class="evil-network-arrow" aria-hidden="true">↔</span>
-            <article class="evil-node real"><strong>정상 AP</strong><p id="evilNetworkReal">생성 대기</p><small>hostapd 준비 로그</small></article>
+            <article class="evil-node real"><strong>정상 AP</strong><p id="evilNetworkReal">생성 대기</p><small>Beacon/Probe Response의 실제 필드</small></article>
             <span id="evilNetworkLink" class="evil-network-arrow">연결 대기</span>
-            <article class="evil-node"><strong>실습 휴대폰</strong><p id="evilNetworkClient">접속 대기</p><small id="evilNetworkConnection">연결 증거 대기</small></article>
+            <article class="evil-node"><strong>피해자 PC / 휴대폰</strong><p id="evilNetworkClient">접속 대기</p><small id="evilNetworkConnection">연결 증거 대기</small></article>
             <article class="evil-node alternate"><strong>동일 이름의 다른 AP</strong><p id="evilNetworkOther">이번 실습의 센서 관측 대기</p><small>다른 AP 발견만으로 휴대폰 연결을 판정하지 않습니다.</small></article>
           </div>
-          <p class="exec-note">그림의 정상 AP 연결은 hostapd 로그, 다른 AP는 저장된 센서 PCAP을 사용합니다. PCAP은 캡처 시점의 관측이며 현재 무선 환경 전체를 뜻하지 않습니다.</p>
+          <p class="exec-note">그림은 실제 캡처한 AP 광고·연결·데이터 프레임을 사용합니다. 프로세스 실행 여부로 연결선을 옮기지 않습니다. 미관측은 공격 없음이나 연결 실패를 뜻하지 않습니다.</p>
         </section>
         <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilCompareHeading">
           <h3 id="evilCompareHeading">정상 기준과 현재 관측 비교</h3>
-          <p id="evilBaselineInfo">휴대폰 접속·IP 할당·인터넷 이용을 확인한 뒤 정상 상태를 저장하세요.</p>
+          <p id="evilBaselineInfo">정상 연결의 프레임 조건을 만족하면 기준을 자동 확보합니다. 수동 상태 입력은 사용하지 않습니다.</p>
           <div class="table-scroll" tabindex="0" aria-label="정상 상태와 현재 상태 비교">
-            <table class="live-detect-table"><thead><tr><th scope="col">항목 · 출처</th><th scope="col">저장한 정상 상태</th><th scope="col">최근 관측</th></tr></thead><tbody id="evilCompareBody"></tbody></table>
+            <table class="live-detect-table"><thead><tr><th scope="col">항목 · 출처</th><th scope="col">패킷으로 확보한 정상 구간</th><th scope="col">공격 구간 / 최근 관측</th></tr></thead><tbody id="evilCompareBody"></tbody></table>
           </div>
         </section>
         <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilHistoryHeading">
@@ -463,12 +475,40 @@
             <div><dt>기준 BSSID</dt><dd id="evilApBssid">—</dd></div>
             <div><dt>채널</dt><dd id="evilApChannel">—</dd></div>
             <div><dt>기기 MAC</dt><dd id="evilClientMac">—</dd></div>
-            <div><dt>정상 AP 최초 접속 확인 (UTC)</dt><dd id="evilClientFirstSeen">—</dd></div>
-            <div><dt>정상 AP에서 관측한 상태</dt><dd id="evilClientState">미확인</dd></div>
+            <div><dt>피해자 첫 연결 프레임 (UTC)</dt><dd id="evilClientFirstSeen">—</dd></div>
+            <div><dt>패킷에서 관측한 연결 증거</dt><dd id="evilClientState">미확인</dd></div>
             <div><dt>최근 상태 관측 (UTC)</dt><dd id="evilClientLastSeen">—</dd></div>
           </dl>
           <p id="evilApNames" class="live-empty">다른 BSSID 관측 대기 중</p>
           <p id="evilSensorEvidence" class="live-empty">센서 PCAP 연결 증거 대기 중</p>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilFindingsHeading">
+          <h3 id="evilFindingsHeading">어떤 패킷 때문에 의심하는가</h3>
+          <div id="evilFindings"></div>
+          <p class="exec-note">SSID 중복·BSSID 차이·시퀀스 불연속·Retry 하나만으로 공격을 확정하지 않습니다. 정상 로밍·다중 AP·재시작·캡처 누락 등 다른 가능성도 검토하세요.</p>
+        </section>
+        <section class="panel evil-experience" aria-labelledby="evilPacketHeading">
+          <h3 id="evilPacketHeading">프레임 목록 · 출처와 시퀀스</h3>
+          <div class="evil-ap-controls">
+            <button class="exec-chip" data-packet-filter="all" type="button">최근 전체</button>
+            <button class="exec-chip" data-packet-filter="victim" type="button">피해자 프레임</button>
+            <button class="exec-chip" data-packet-filter="baseline" type="button">정상 기준 근거</button>
+            <button class="exec-chip" data-packet-filter="disconnect" type="button">연결 해제</button>
+          </div>
+          <p id="evilPacketCount" class="exec-note"></p>
+          <div class="table-scroll packet-table" tabindex="0" aria-label="캡처된 프레임 목록">
+            <table class="live-detect-table"><thead><tr><th>출처 #원본 번호</th><th>UTC</th><th>프레임 종류</th><th>BSSID</th><th>SA → DA</th><th>Sequence / Retry</th></tr></thead><tbody id="evilPacketBody"></tbody></table>
+          </div>
+          <details id="evilPacketInspector" open>
+            <summary id="evilPacketDetailTitle">프레임을 선택하세요.</summary>
+            <div class="table-scroll" tabindex="0"><table class="live-detect-table"><thead><tr><th>원본 필드</th><th>값</th></tr></thead><tbody id="evilPacketDetail"></tbody></table></div>
+          </details>
+          <details><summary>AP 측 DHCP / IP 패킷 상세</summary>
+            <div class="table-scroll" tabindex="0"><table class="live-detect-table"><thead><tr><th>출처</th><th>ACK의 IP</th><th>Router 옵션</th><th>근거 프레임</th><th>UTC</th></tr></thead><tbody id="evilNetworkDetails"></tbody></table></div>
+            <p>이 값은 AP 측 캡처에서 읽습니다. 무선 Data 프레임만으로 DHCP 완료나 인터넷 전체 성공을 판정하지 않습니다.</p>
+          </details>
+          <p class="exec-note">파일 내 프레임 번호와 무선 Sequence Number는 다릅니다. radio는 무선 원본, normal/fake는 AP 측 데이터 캡처입니다. 지원되지 않거나 암호화된 필드는 미확인으로 남습니다.</p>
         </section>
 
         <section id="beaconObservationPanel" class="panel victim-observation" aria-labelledby="beaconObservationHeading" data-live-scenarios="beacon-flood" hidden>
@@ -736,25 +776,17 @@
             </div>
             <section class="evil-practice-progress" aria-label="Evil Twin 실습 단계" data-live-scenarios="evil-twin" hidden>
               <div class="evil-ap-controls">
-                <span>Wi‑Fi 인터페이스 <code>wlan1</code></span>
-                <button id="evilApStart" class="exec-send" type="button" disabled>1 · 정상 AP 생성</button>
-                <button id="evilApReset" class="exec-send" type="button" disabled>초기화</button>
+                <span>세션 시작 시 유휴 장치 3개를 검색해 역할을 배정합니다.</span>
+                <button id="evilApStart" class="exec-send" type="button" disabled>1 · 정상 AP + 연속 캡처 시작</button>
+                <button id="evilApReset" class="exec-send" type="button" disabled>전체 종료 · 장치 복원</button>
               </div>
               <p id="evilApActionStatus" class="exec-note" role="status"></p>
-              <p>2 · 휴대폰을 칼리 정보 창에 표시된 SSID와 암호로 연결하고 웹페이지가 열리는지 확인하세요. 최초 접속한 기기를 실습 기기로 추적합니다.</p>
-              <form id="evilPhoneForm" class="evil-phone-form" autocomplete="off">
-                <label>휴대폰에서 직접 확인한 인터넷 상태
-                  <select id="evilPhoneInternet"><option value="unknown">미확인</option><option value="online">Wi-Fi로 웹페이지 이용 성공</option><option value="offline">Wi-Fi로 웹페이지 이용 실패</option></select>
-                </label>
-                <small>모바일 데이터를 끈 뒤 확인하세요. 공격 이후에도 다시 기록해 주세요.</small>
-                <label>현재 연결 BSSID (기기에서 확인 가능한 경우)<input id="evilPhoneBssid" maxlength="17" placeholder="미확인 시 비워 두기" spellcheck="false"></label>
-                <button type="submit" class="exec-chip">휴대폰 확인 결과 기록</button>
-              </form>
-              <button id="evilBaselineSave" class="exec-send" type="button" disabled>3 · 정상 상태 저장</button>
-              <p id="evilBaselineHint" class="exec-note">AP·휴대폰 접속·IP 임대·인터넷 확인이 필요합니다.</p>
+              <p>2 · 피해자 PC/휴대폰을 AP 정보 창의 SSID와 암호로 연결하세요. 연결 과정을 관측하려면 캡처가 시작된 뒤 접속합니다.</p>
+              <p>3 · 정상 AP의 광고, 피해자의 연결 수락, EAPOL 키 교환 또는 데이터 프레임으로 정상 기준을 자동 확보합니다.</p>
+              <p id="evilBaselineHint" class="exec-note">정상 연결 패킷 대기 중</p>
               <button id="evilAttackStart" class="exec-send" type="button" disabled>4 · Evil Twin 공격 시작</button>
-              <button id="evilAttackStop" class="exec-chip" type="button" disabled>공격 중지</button>
-              <p>5 · 별도 센서 어댑터로 공격 전후를 캡처·분석하고 중앙의 상태를 비교하세요. 명령창에서 <code>capture --interface wlan2</code>, <code>detect &lt;pcap 경로&gt; --scenario evil-twin</code>를 실행합니다. 정상 AP·공격 AP·인터넷 업링크와 센서 어댑터를 겹쳐 쓰지 마세요.</p>
+              <button id="evilAttackStop" class="exec-chip" type="button" disabled>공격만 중지 · 캡처 유지</button>
+              <p>5 · 정상·가짜 AP의 데이터 캡처와 deauth 장치의 무선 캡처를 함께 비교합니다. 동일 이름의 다른 AP와 피해자의 실제 데이터 경로를 구분하세요. 공격 전후 사이에는 초기화하지 않습니다.</p>
               <ol class="evil-practice-steps" aria-live="polite">
                 <li>정상 AP 준비 · <strong id="evilStepAp">대기 중</strong></li>
                 <li>실습 기기 연결 · <strong id="evilStepClient">대기 중</strong></li>
@@ -783,7 +815,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="scenarios.js?v=2" defer></script>
-  <script src="evil-practice.js?v=1" defer></script>
-  <script src="app.js?v=11" defer></script>
+  <script src="evil-practice.js?v=2" defer></script>
+  <script src="app.js?v=12" defer></script>
 </body>
 </html>

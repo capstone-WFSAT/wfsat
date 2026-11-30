@@ -90,14 +90,16 @@ _cleanup() {
 	ip link set "${interface}" down > /dev/null 2>&1
 	iw "${interface}" set type managed > /dev/null 2>&1
 	ip link set "${interface}" up > /dev/null 2>&1
-	command -v nmcli > /dev/null 2>&1 && nmcli dev set "${interface}" managed yes > /dev/null 2>&1
+	[ -n "${WFSAT_SESSION_ID:-}" ] || { command -v nmcli > /dev/null 2>&1 && nmcli dev set "${interface}" managed yes > /dev/null 2>&1; }
 	if command -v log_finalize > /dev/null 2>&1; then
 		log_finalize 2>/dev/null || true
 	fi
 	rm -rf "${tmpdir}" 2>/dev/null
 	echo "[+] 정리 완료."
 }
-trap _cleanup EXIT INT TERM
+trap _cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 0' TERM HUP
 
 # --- 모니터 모드 전환 ---
 echo "[*] '${interface}' 를 monitor 모드로 전환합니다…"

@@ -4,7 +4,9 @@
 
 현재 버전은 **2.14.0**이다. [VERSION](VERSION)
 
-실습 화면·장치 관리의 최신 합의와 검증 기록:
+실습 화면·장치 관리의 실행 방법과 검증 기록:
+
+- [패킷 기반 실습 세션 실행 가이드](docs/practice-runtime.md)
 
 - [Evil Twin: 패킷 중심 실습 요구사항과 실제 장비 검증](docs/evil-twin-practice.md)
 - [모든 공격 공통: 세션별 장치 배정과 시작·종료 초기화](docs/lab-session-lifecycle.md)
