@@ -3188,3 +3188,6 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
 .practice-command-details summary { cursor: pointer; }
 .practice-command-details pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); padding: 10px; border-radius: 6px; }
 .practice-command-details article + article { border-top: 1px solid var(--border); margin-top: 12px; }
+
+/* 전체 종료는 스크롤 위치와 관계없이 고정 입력줄에 유지 */
+.exec-reset { flex-shrink: 0; white-space: nowrap; color: var(--red); border-color: var(--red); padding-inline: 14px; }

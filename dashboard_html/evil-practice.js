@@ -42,6 +42,7 @@
     const runningAttack = ["starting", "running"].includes(session?.attack_status);
     for (const id of ["evilApStart", "practiceStart"]) if ($(id)) $(id).disabled = busy || !enabled || active;
     for (const id of ["evilApReset", "practiceStop"]) if ($(id)) $(id).disabled = busy || !enabled || !active || stopping;
+    put("evilApReset", stopping ? "초기화 중…" : "초기화");
     if ($("evilAttackStart")) $("evilAttackStart").disabled = busy || !enabled || !active || !baseline || !!e.attack_at || runningAttack || stopping || session.capture?.radio?.status !== "receiving";
     if ($("evilAttackStop")) $("evilAttackStop").disabled = busy || !enabled || !active || !runningAttack || stopping;
     put("practiceSessionStatus", session ? `${session.id} · ${session.status}${!active ? " · 최종 관측" : ""}` : "실습 세션 대기");

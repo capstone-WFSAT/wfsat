@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="무선 네트워크 공격의 흐름과 탐지 근거를 단계별로 살펴보는 WFSAT 교육용 시뮬레이션 대시보드">
   <title>WFSAT | 무선 공격 시각화 실험실</title>
-  <link rel="stylesheet" href="styles.css?v=14">
+  <link rel="stylesheet" href="styles.css?v=15">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">본문으로 바로가기</a>
@@ -799,7 +799,6 @@
                 <p class="exec-note">session 명령은 여러 도구를 순서대로 실행하는 실습용 명령입니다. 아래는 이 세션에서 실제 시작한 프로세스 기록입니다. 복사 실행용 입력은 아닙니다.</p>
                 <div id="practiceInternalCommands">아직 실행한 프로세스가 없습니다.</div>
               </details>
-              <button id="evilApReset" class="exec-chip" type="button" disabled>전체 종료 · 즉시 정리 및 복원</button>
               <ol class="evil-practice-steps" aria-live="polite">
                 <li>정상 AP 준비 · <strong id="evilStepAp">대기 중</strong></li>
                 <li>실습 기기 연결 · <strong id="evilStepClient">대기 중</strong></li>
@@ -816,6 +815,7 @@
           <input id="execInput" class="exec-input" type="text" spellcheck="false"
                  placeholder="안내된 명령 입력 (예: session start)" aria-label="실행할 명령" disabled>
           <button id="execSend" class="exec-send" type="submit" disabled>실행</button>
+          <button id="evilApReset" class="exec-send exec-reset" type="button" title="세션 전체 종료 및 장치 복원 · 캡처 파일은 보존됩니다" disabled>초기화</button>
         </form>
       </section>
 
@@ -828,7 +828,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="scenarios.js?v=2" defer></script>
-  <script src="evil-practice.js?v=4" defer></script>
+  <script src="evil-practice.js?v=5" defer></script>
   <script src="app.js?v=13" defer></script>
 </body>
 </html>
