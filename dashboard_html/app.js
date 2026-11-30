@@ -1014,16 +1014,6 @@
     });
   }
 
-  initObservationForm("victimObservation", "wfsat.evilTwinObservation", (data) => {
-    const baseline = data.get("baselineSsid");
-    if (baseline && baseline === data.get("observedSsid") && data.get("baselineSecurity") === "protected" && data.get("observedSecurity") === "open") {
-      return "같은 Wi‑Fi 이름에서 보안 유형이 달라졌습니다. 관찰한 보안 유형과 시각을 의심 근거로 기록하세요.";
-    }
-    if (data.has("warning")) return "보안 경고의 문구를 근거에 적고 평소 Wi‑Fi 설정과 비교하세요.";
-    if (data.has("disconnected")) return "연결 끊김은 정상 환경에서도 발생할 수 있습니다. 재연결 후 Wi‑Fi 이름과 보안 유형도 확인하세요.";
-    return "같은 Wi‑Fi 이름을 사용하는지와 보안 유형이 바뀌었는지 비교해 보세요.";
-  });
-
   initObservationForm("beaconObservation", "wfsat.beaconFloodObservation", (data) => {
     if (data.has("newNetworks") && data.has("similarNames")) {
       return "비슷한 이름이 여러 개 갑자기 보였다면 공통 이름이나 숫자 패턴을 의심 근거로 기록하세요.";
@@ -1054,6 +1044,8 @@
    * 학습 모드(시나리오 재생)와 완전히 분리되어 있으며, 데이터가 없어도
    * 오류 없이 "대기 상태" 로만 표시된다.
    * ===================================================================== */
+  let normalApRun = null;
+
   (function initLiveMode() {
     const LIVE_ENDPOINT = "/api/state";
     const POLL_MS = 3000;
@@ -1238,6 +1230,61 @@
       reassociation_request: "재연결 요청",
       reassociation_response: "재연결 응답"
     };
+
+    function renderEvilPractice(detections) {
+      const run = normalApRun;
+      const ap = run?.ap;
+      const client = run?.client;
+      const frames = Array.isArray(detections?.association_timeline?.frames)
+        ? detections.association_timeline.frames : [];
+      const alternateFrames = client ? frames.filter((frame) =>
+        frame.client?.toLowerCase() === client.mac &&
+        frame.bssid && frame.bssid.toLowerCase() !== ap.bssid &&
+        frame.timestamp_ms >= client.firstSeen
+      ) : [];
+      const latest = alternateFrames.at(-1);
+      const accepted = latest?.event?.endsWith("_response") && latest.status === 0;
+      const sameName = ap ? (detections?.ap_table ?? []).filter((row) =>
+        row.ssid === ap.ssid && row.bssid && row.bssid.toLowerCase() !== ap.bssid
+      ).map((row) => row.bssid) : [];
+      const time = (timestamp) => {
+        const date = new Date(timestamp);
+        return Number.isFinite(date.getTime()) ? date.toISOString() : "—";
+      };
+      const clientState = !client ? "미확인" : !run.active ? "AP 관측 종료" :
+        client.connected ? "접속 관측" : "접속 해제 관측";
+      const result = accepted ? "다른 AP의 연결 수락 관측 · 실제 접속 미확인" :
+        latest ? "다른 AP와의 연결 프레임 관측 · 실제 접속 미확인" :
+        client ? "정상 AP 접속 확인 · 이후 연결 증거 대기 중" : "증거 대기 중";
+      const values = {
+        evilStepAp: run?.logUnavailable ? "AP 로그 연결 끊김" : run?.active ? (ap ? "동작 확인" : "준비 중") :
+          run ? (ap ? "종료됨" : "준비 실패 · 실행 로그 확인") : "대기 중",
+        evilStepClient: client ? clientState : "대기 중",
+        evilStepSensor: latest ? "다른 BSSID 프레임 관측" :
+          sameName.length ? "동일 SSID의 다른 AP 관측" : "대기 중",
+        evilStepResult: result,
+        evilApSsid: ap?.ssid ?? "—",
+        evilApBssid: ap?.bssid ?? "—",
+        evilApChannel: ap?.channel ?? "—",
+        evilClientMac: client?.mac ?? "—",
+        evilClientFirstSeen: client ? time(client.firstSeen) : "—",
+        evilClientLastSeen: client ? time(client.lastSeen) : "—",
+        evilClientState: clientState,
+        evilApNames: sameName.length
+          ? `저장된 센서 PCAP · 동일 SSID의 다른 BSSID ${sameName.join(", ")}`
+          : "동일 SSID의 다른 BSSID 관측 대기 중",
+        evilSensorEvidence: latest
+          ? `센서 PCAP · ${time(latest.timestamp_ms)} · ${latest.bssid} · ${associationFrameLabels[latest.event]}${latest.status == null ? "" : ` · 응답 상태 ${latest.status}`}`
+          : "센서 PCAP에서 실습 기기의 다른 BSSID 연결 프레임을 기다리는 중"
+      };
+      for (const [id, value] of Object.entries(values)) {
+        const element = $(id);
+        if (element && element.textContent !== value) element.textContent = value;
+      }
+    }
+    document.addEventListener("wfsat:normalapchange", () => {
+      if (state.scenarioId === "evil-twin") renderEvilPractice(window.__wfsatLive?.detections);
+    });
     let previousAssociationTimeline = "";
 
     function renderAssociationTimeline(timeline) {
@@ -1398,7 +1445,10 @@
 
     function renderLive(data) {
       window.__wfsatLive = data; // 콘솔 help 가 현재 상황을 읽을 수 있도록 공유
-      if (state.scenarioId === "evil-twin") renderFlow(data);
+      if (state.scenarioId === "evil-twin") {
+        renderFlow(data);
+        renderEvilPractice(data?.detections);
+      }
       renderStatus(data && data.summary ? data.summary : null);
       renderEvents(data ? data.events : []);
       renderDetections(data ? data.detections : null);
@@ -1541,6 +1591,7 @@
     const form = $("execForm");
     const input = $("execInput");
     const sendBtn = $("execSend");
+    const normalApButton = $("evilApStart");
     if (!form || !input || !logEl) return; // 콘솔 마크업이 없으면 아무것도 안 함
 
     let running = false;
@@ -1638,7 +1689,7 @@
     }
 
     // 백그라운드 job 의 로그를 폴링해 해당 항목에 실시간으로 이어붙인다.
-    function streamJob(ref, data) {
+    function streamJob(ref, data, observedRun) {
       const entry = ref.entry, meta = ref.meta;
       entry.classList.remove("is-pending");
       const intro = (data.stdout || "").replace(/\s+$/, "");
@@ -1651,6 +1702,14 @@
 
       let offset = 0;
       let stopped = false;
+      let pendingLine = "";
+
+      function finishObservation() {
+        if (!observedRun) return;
+        observedRun.active = false;
+        updateNormalApControls();
+      }
+
       async function tick() {
         if (stopped) return;
         let d;
@@ -1662,13 +1721,29 @@
         } catch (e) {
           meta.textContent = "로그 연결 끊김";
           entry.classList.remove("is-running");
+          if (observedRun) {
+            observedRun.logUnavailable = true;
+            updateNormalApControls();
+            window.setTimeout(tick, 2000);
+          }
           return;
         }
         if (d && d.ok) {
+          if (observedRun?.logUnavailable) {
+            observedRun.logUnavailable = false;
+            entry.classList.toggle("is-running", d.running);
+            meta.textContent = "실행 중… (실시간 로그)";
+          }
           if (d.text) {
             pre.textContent += d.text;
             logEl.scrollTop = logEl.scrollHeight;
+            if (observedRun) {
+              const lines = (pendingLine + d.text).split("\n");
+              pendingLine = lines.pop();
+              for (const line of lines) recordNormalApLine(observedRun, line);
+            }
           }
+          if (observedRun) updateNormalApControls();
           if (typeof d.offset === "number") offset = d.offset;
           if (!d.running) {
             stopped = true;
@@ -1679,19 +1754,55 @@
             meta.textContent = (rc === null || rc === undefined)
               ? "종료됨" : ("종료 코드 " + rc);
             if (!pre.textContent) pre.textContent = "(출력 없음)";
+            finishObservation();
             return;
           }
+        } else if (observedRun) {
+          entry.classList.remove("is-running");
+          meta.textContent = "AP 작업 로그를 찾을 수 없습니다";
+          finishObservation();
+          return;
         }
         window.setTimeout(tick, 1000);
       }
       tick();
     }
 
-    async function runCommand(cmd) {
+    function recordNormalApLine(run, line) {
+      const [prefix, event, time, address, channel, ...ssid] = line.trimEnd().split("\t");
+      const timestamp = Number(time);
+      if (prefix !== "WFSAT-AP" || !/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(address) ||
+          !Number.isFinite(new Date(timestamp).getTime()) || timestamp <= 0) return;
+      const mac = address.toLowerCase();
+      if (event === "ready") {
+        run.ap = { bssid: mac, channel, ssid: ssid.join("\t") };
+      } else if (run.ap && event === "CONNECTED" && !run.client) {
+        run.client = { mac, firstSeen: timestamp, lastSeen: timestamp, connected: true };
+      } else if (run.client?.mac === mac && (event === "CONNECTED" || event === "DISCONNECTED")) {
+        run.client.lastSeen = timestamp;
+        run.client.connected = event === "CONNECTED";
+      }
+    }
+
+    function updateNormalApControls() {
+      if (normalApButton) {
+        normalApButton.disabled = running || !findCmd("ap") || !!normalApRun?.active;
+      }
+      document.dispatchEvent(new Event("wfsat:normalapchange"));
+    }
+
+    normalApButton?.addEventListener("click", () => {
+      if (normalApButton.disabled || state.scenarioId !== "evil-twin") return;
+      normalApRun = { active: true };
+      runCommand("ap --observe wlan1", normalApRun);
+    });
+
+    async function runCommand(cmd, observedRun) {
       if (running) return;
       running = true;
       input.disabled = true;
       sendBtn.disabled = true;
+      updateNormalApControls();
       const ref = appendEntry(cmd);
       try {
         const res = await fetch(EXEC_ENDPOINT, {
@@ -1706,18 +1817,21 @@
           data = { ok: false, error: "서버 응답을 해석할 수 없습니다 (" + res.status + ")" };
         }
         if (data && data.ok && data.job) {
-          streamJob(ref, data);   // 백그라운드 실행 → 로그를 대시보드에 실시간 표시
+          streamJob(ref, data, observedRun);
         } else {
           fillEntry(ref, data);
+          if (observedRun) observedRun.active = false;
         }
-        if (data && data.ok) markRan(cmd, ref.entry.dataset.consoleScenario);
+        if (data && data.ok && !observedRun) markRan(cmd, ref.entry.dataset.consoleScenario);
       } catch (err) {
         fillEntry(ref, { ok: false, error: "브리지 서버에 연결할 수 없습니다." });
+        if (observedRun) observedRun.active = false;
       } finally {
         running = false;
         input.disabled = false;
         sendBtn.disabled = false;
-        input.focus();
+        updateNormalApControls();
+        if (!observedRun) input.focus();
       }
     }
 
@@ -2111,6 +2225,7 @@
       input.disabled = false;
       sendBtn.disabled = false;
       commandInfo = info;
+      updateNormalApControls();
       input.placeholder = info.report_only ? "report (저장된 탐지 결과)" : "명령 입력 (예: help)";
       renderHint();
     }

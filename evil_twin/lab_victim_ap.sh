@@ -34,6 +34,18 @@ LAB_COUNTRY="${LAB_COUNTRY:-}"           # 국가코드(예: KR, US). 비우면 
                                          # 주의: '00'은 일부 hostapd 버전에서 거부됨 -> 비워두는 게 안전
 LAB_WRITE_CONFIG="${LAB_WRITE_CONFIG:-1}" # 1=et_config.conf에 대상(bssid/essid/channel) 자동 기록 -> et_scan 불필요
 
+_observe_only=0
+if [ "${1:-}" = "--observe" ]; then
+	if [ "$#" -ne 2 ] || [[ ! "${2:-}" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]] || [[ "$2" == -* ]]; then
+		echo "[!] Select a Wi-Fi interface for the normal AP." >&2
+		exit 1
+	fi
+	_observe_only=1
+	LAB_IFACE="$2"
+	LAB_NAT=0
+	LAB_WRITE_CONFIG=0
+fi
+
 _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # et_config.conf 는 스크립트와 같은 폴더 또는 상위(프로젝트 루트)에 있다.
 [ -f "${_script_dir}/et_config.conf" ] || _script_dir="${_script_dir}/.."
@@ -67,12 +79,24 @@ fi
 
 # --- 의존성 확인 ----------------------------------------------------
 _missing_deps=""
-for _bin in hostapd dnsmasq iw ip; do
+for _bin in hostapd dnsmasq iw ip flock; do
 	command -v "${_bin}" > /dev/null 2>&1 || _missing_deps="${_missing_deps} ${_bin}"
 done
 if [ -n "${_missing_deps}" ]; then
 	echo "[!] Missing required tools:${_missing_deps}" >&2
 	echo "    Install: sudo apt update && sudo apt install -y hostapd dnsmasq iw" >&2
+	exit 1
+fi
+
+# 동일 작업 디렉터리와 인터페이스 상태를 두 AP 작업이 동시에 변경하지 않도록 한다.
+exec 9>/run/lock/wfsat-normal-ap.lock || exit 1
+if ! flock -n 9; then
+	echo "[!] A normal AP job is already running." >&2
+	exit 1
+fi
+
+if [ "${_observe_only}" -eq 1 ] && [ ! -d "/sys/class/net/${LAB_IFACE}/wireless" ]; then
+	echo "[!] The selected interface is not a Wi-Fi interface." >&2
 	exit 1
 fi
 
@@ -157,7 +181,9 @@ function _cleanup() {
 
 	echo "[+] Cleanup complete."
 }
-trap _cleanup EXIT INT TERM
+trap _cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ============================================================
 # 인터페이스 준비
@@ -166,8 +192,10 @@ echo "[*] Victim AP configuration"
 echo "    ESSID     : ${LAB_ESSID}"
 if [ "${LAB_OPEN}" = "1" ]; then
 	echo "    Security  : OPEN"
-else
+elif [ "${_observe_only}" -eq 0 ]; then
 	echo "    Security  : WPA2 (passphrase: ${LAB_PASS})"
+else
+	echo "    Security  : WPA2"
 fi
 echo "    Channel   : ${LAB_CHANNEL}"
 echo "    Interface : ${LAB_IFACE}"
@@ -255,7 +283,7 @@ fi
 # hostapd / dnsmasq 실행
 # ============================================================
 echo "[*] Starting hostapd..."
-hostapd "${_hostapd_conf}" > "${_workdir}/hostapd.log" 2>&1 &
+hostapd "${_hostapd_conf}" 9>&- > "${_workdir}/hostapd.log" 2>&1 &
 _hostapd_pid=$!
 
 sleep 2
@@ -267,7 +295,7 @@ fi
 
 echo "[*] Starting dnsmasq (DHCP)..."
 # 시스템 dnsmasq 서비스와 충돌하지 않게 단독 실행
-dnsmasq --conf-file="${_dnsmasq_conf}" --no-daemon > "${_workdir}/dnsmasq.log" 2>&1 &
+dnsmasq --conf-file="${_dnsmasq_conf}" --no-daemon 9>&- > "${_workdir}/dnsmasq.log" 2>&1 &
 _dnsmasq_pid=$!
 
 sleep 1
@@ -303,6 +331,25 @@ echo "     BSSID   : ${_bssid}"
 echo "     Channel : ${LAB_CHANNEL}"
 echo "     DHCP    : ${LAB_DHCP_START} - ${LAB_DHCP_END}"
 echo "================================================================"
+
+if [ "${_observe_only}" -eq 1 ]; then
+	exec 3< "${_workdir}/hostapd.log"
+	_ap_ready=0
+	while kill -0 "${_hostapd_pid}" 2>/dev/null && kill -0 "${_dnsmasq_pid}" 2>/dev/null; do
+		while IFS= read -r _line <&3; do
+			if [ "${_ap_ready}" -eq 0 ] && [[ "${_line}" == *"AP-ENABLED"* ]]; then
+				_ap_ready=1
+				printf 'WFSAT-AP\tready\t%s\t%s\t%s\t%s\n' "$(date +%s%3N)" "${_bssid}" "${LAB_CHANNEL}" "${LAB_ESSID}"
+			elif [[ "${_line}" =~ AP-STA-(CONNECTED|DISCONNECTED)[[:space:]]+([[:xdigit:]:]{17})([[:space:]]|$) ]]; then
+				_event="${BASH_REMATCH[1]}"
+				_client="${BASH_REMATCH[2]}"
+				printf 'WFSAT-AP\t%s\t%s\t%s\n' "${_event}" "$(date +%s%3N)" "${_client}"
+			fi
+		done
+		sleep 1
+	done
+	exit
+fi
 echo
 echo " Next steps:"
 echo "   1) Connect a victim device to '${LAB_ESSID}'"

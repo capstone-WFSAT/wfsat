@@ -2254,6 +2254,7 @@ footer button {
   position: sticky;
   top: 12px;
   max-height: calc(100vh - 24px);
+  overflow-y: auto;
 }
 .exec-note {
   margin: 0 0 10px;
@@ -2262,6 +2263,30 @@ footer button {
   color: var(--muted);
 }
 .exec-note strong { color: var(--cyan); }
+.evil-practice-progress {
+  margin-bottom: 16px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel-soft);
+}
+.evil-ap-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.evil-ap-controls button { white-space: nowrap; }
+.evil-practice-steps {
+  margin: 8px 0 0;
+  padding-inline-start: 22px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.evil-practice-steps strong { color: var(--text); }
 .exec-chips {
   display: flex;
   flex-wrap: wrap;
@@ -2792,9 +2817,13 @@ body:has(.live-view:not([hidden])) .toast {
 .live-flow-panel,
 .live-status-panel,
 .live-events-panel,
-.live-detect-panel {
+.live-detect-panel,
+.evil-client-panel {
   padding: 18px;
 }
+
+.evil-client-panel h3 { margin: 0 0 14px; }
+.evil-client-panel .live-empty { margin: 12px 0 0; }
 
 .live-banner {
   display: flex;
