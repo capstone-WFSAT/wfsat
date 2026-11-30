@@ -463,21 +463,18 @@
             <div class="panel-heading compact">
               <div>
                 <p class="section-kicker">A · ATTACK STATUS</p>
-                <h3 id="liveStatusHeading">실습 호스트의 공격 상태</h3>
+                <h3 id="liveStatusHeading">공격 실행 상태</h3>
               </div>
               <span id="liveStatusBadge" class="live-status-badge" data-state="idle">대기 중</span>
             </div>
-            <div id="liveStatusEmpty" class="live-empty">아직 수집된 실습 호스트 상태가 없습니다.</div>
+            <p class="exec-note">실행 여부·인터페이스·오류를 확인합니다. 피해자의 연결 변화는 정상 AP 상태와 패킷 근거에서 확인하세요.</p>
+            <div id="liveStatusEmpty" class="live-empty">아직 공격 실행 정보가 없습니다.</div>
             <dl id="liveStatusGrid" class="live-status-grid" hidden>
-              <div><dt>대상 SSID</dt><dd id="liveEssid">—</dd></div>
-              <div><dt>대상 BSSID</dt><dd id="liveBssid">—</dd></div>
-              <div><dt>채널</dt><dd id="liveChannel">—</dd></div>
               <div><dt>인터페이스</dt><dd id="liveInterface">—</dd></div>
-              <div><dt>DoS 방식</dt><dd id="liveDos">—</dd></div>
+              <div><dt>공격 방식</dt><dd id="liveDos">—</dd></div>
               <div><dt id="liveElapsedLabel">경과 시간</dt><dd id="liveElapsed">—</dd></div>
-              <div><dt>접속 클라이언트</dt><dd id="liveClients">—</dd></div>
-              <div><dt>탈취 자격증명</dt><dd id="liveCreds">—</dd></div>
             </dl>
+            <p id="liveStatusErrors" class="exec-note" role="status" hidden></p>
           </section>
         </div>
 

@@ -1062,14 +1062,10 @@
       statusBadge: $("liveStatusBadge"),
       statusEmpty: $("liveStatusEmpty"),
       statusGrid: $("liveStatusGrid"),
-      essid: $("liveEssid"),
-      bssid: $("liveBssid"),
-      channel: $("liveChannel"),
       iface: $("liveInterface"),
       dos: $("liveDos"),
       elapsed: $("liveElapsed"),
-      clients: $("liveClients"),
-      creds: $("liveCreds"),
+      statusErrors: $("liveStatusErrors"),
       eventsEmpty: $("liveEventsEmpty"),
       eventList: $("liveEventList"),
       eventsCount: $("liveEventsCount"),
@@ -1147,7 +1143,10 @@
       live.connBadge.textContent = text;
     }
 
-    function renderStatus(summary) {
+    function renderStatus(summary, session) {
+      const errors = [...(session?.errors || []), ...(session?.warnings || [])];
+      live.statusErrors.hidden = !errors.length;
+      live.statusErrors.textContent = errors.length ? `오류·주의: ${errors.join(" / ")}` : "";
       // summary 가 null(공격 전) 이면 대기 상태만 표시
       if (!summary) {
         live.statusEmpty.hidden = false;
@@ -1161,14 +1160,9 @@
       const running = summary.status === "running";
       live.statusBadge.dataset.state = running ? "running" : "stopped";
       live.statusBadge.textContent = ({running: "공격 진행 중", starting: "공격 준비 중", idle: "공격 시작 전", stopped: "공격 중지", stopping: "세션 정리 중", failed: "세션 오류", finished: "세션 종료"})[summary.status] || "종료됨";
-      live.essid.textContent = summary.essid || "—";
-      live.bssid.textContent = summary.bssid || "—";
-      live.channel.textContent = (summary.channel != null && summary.channel !== "") ? summary.channel : "—";
       live.iface.textContent = summary.interface || "—";
       live.dos.textContent = summary.dos_method || "—";
       live.elapsed.textContent = formatElapsed(summary.elapsed_seconds);
-      live.clients.textContent = summary.connected_clients != null ? summary.connected_clients : "미확인";
-      live.creds.textContent = summary.credentials_captured != null ? summary.credentials_captured : "미수집";
     }
 
     function renderEvents(events) {
@@ -1409,7 +1403,7 @@
       if (state.scenarioId === "evil-twin") {
         // Packet evidence is rendered above; process summaries do not move client links.
       }
-      renderStatus(data && data.summary ? data.summary : null);
+      renderStatus(data && data.summary ? data.summary : null, practiceSession);
       renderEvents(data ? data.events : []);
       renderDetections(data ? data.detections : null);
       renderAssociationTimeline(data?.detections?.association_timeline);
