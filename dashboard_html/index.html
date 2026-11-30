@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="무선 네트워크 공격의 흐름과 탐지 근거를 단계별로 살펴보는 WFSAT 교육용 시뮬레이션 대시보드">
   <title>WFSAT | 무선 공격 시각화 실험실</title>
-  <link rel="stylesheet" href="styles.css?v=7">
+  <link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">본문으로 바로가기</a>
@@ -691,6 +691,12 @@
           </article>
         </section>
 
+        <details id="execLogDetails" class="panel exec-log-panel">
+          <summary>명령 실행 로그</summary>
+          <div id="execLog" class="exec-log" role="log" aria-live="polite" aria-label="명령 실행 결과" tabindex="0">
+            <p class="exec-log-empty">이 실습의 명령 실행 기록이 없습니다.</p>
+          </div>
+        </details>
         <p class="live-updated">마지막 갱신 <span id="liveUpdated">—</span></p>
         </div><!-- /.live-main -->
 
@@ -711,11 +717,9 @@
                 <li>결과 확인 · <strong id="evilStepResult">증거 대기 중</strong></li>
               </ol>
             </section>
-            <p class="exec-note"><strong>허용된 명령만</strong> 실행됩니다.</p>
+            <p id="execModeNote" class="exec-note"><strong>허용된 명령만</strong> 실행됩니다.</p>
             <div id="execChips" class="exec-chips" aria-label="빠른 명령"></div>
-            <div id="execLog" class="exec-log" role="log" aria-live="polite" aria-label="명령 실행 결과">
-              <p class="exec-log-empty">하단 입력창에 <code>help</code>를 입력하면 실습 안내를 볼 수 있습니다.</p>
-            </div>
+            <button id="execLogOpen" class="exec-chip" type="button" aria-controls="execLogDetails">실행 로그 보기</button>
           </aside>
         </div><!-- /.live-layout -->
         <form id="execForm" class="exec-form" autocomplete="off" aria-label="실습 명령 입력">
@@ -734,6 +738,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="scenarios.js?v=2" defer></script>
-  <script src="app.js?v=6" defer></script>
+  <script src="app.js?v=8" defer></script>
 </body>
 </html>

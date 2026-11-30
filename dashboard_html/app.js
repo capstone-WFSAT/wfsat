@@ -1627,6 +1627,18 @@
     }
 
     const emptyLog = logEl.querySelector(".exec-log-empty");
+    const logDetails = $("execLogDetails");
+
+    function revealConsoleLog() {
+      if (!logDetails) return;
+      logDetails.open = true;
+      logDetails.querySelector("summary").focus();
+    }
+
+    $("execLogOpen")?.addEventListener("click", revealConsoleLog);
+    logDetails?.addEventListener("toggle", () => {
+      if (logDetails.open) logEl.scrollTop = logEl.scrollHeight;
+    });
 
     function updateConsoleVisibility() {
       let hasEntries = false;
@@ -1644,7 +1656,10 @@
       updateConsoleVisibility();
     }
 
-    document.addEventListener("wfsat:scenariochange", updateConsoleVisibility);
+    document.addEventListener("wfsat:scenariochange", () => {
+      if (logDetails) logDetails.open = false;
+      updateConsoleVisibility();
+    });
 
     function appendEntry(cmd) {
       const entry = document.createElement("div");
@@ -2083,6 +2098,7 @@
     }
 
     function printHelp(forceTrack) {
+      revealConsoleLog();
       if (commandInfo?.report_only) {
         const hint = document.createElement("p");
         hint.className = "exec-log-empty";
@@ -2186,7 +2202,6 @@
       if (HELP_WORDS.has(low)) {
         input.value = "";
         printHelp();
-        input.focus();
         return;
       }
       // help evil / help beacon → 특정 공격 트랙 강제
@@ -2194,7 +2209,6 @@
       if (mHelp) {
         input.value = "";
         printHelp(mHelp[1]);
-        input.focus();
         return;
       }
       if (low === "reset" || low === "처음" || low === "초기화") {
@@ -2204,24 +2218,30 @@
         return;
       }
       input.value = "";
+      if (low === "report") revealConsoleLog();
       runCommand(cmd);
     });
 
     async function loadCommands() {
       let info;
+      const modeNote = $("execModeNote");
       try {
         const res = await fetch(COMMANDS_ENDPOINT, { cache: "no-store" });
+        if (!res.ok) throw new Error("콘솔 설정 조회 실패");
         info = await res.json();
+        if (typeof info?.enabled !== "boolean") throw new Error("콘솔 설정 응답 형식 오류");
       } catch (err) {
-        setBadge("error", "서버 없음");
+        setBadge("error", "콘솔 설정 조회 실패");
         return;
       }
-      if (!info || info.enabled === false) {
-        setBadge("disabled", "비활성화됨");
-        input.placeholder = "명령 실행이 비활성화되어 있습니다";
+      if (!info.enabled) {
+        setBadge("disabled", "명령 실행 꺼짐");
+        modeNote.textContent = "브리지가 조회 전용으로 실행 중입니다. 저장된 관측 결과를 볼 수 있습니다.";
+        input.placeholder = "조회 전용 · 명령 입력 꺼짐";
         return;
       }
-      setBadge("ok", "연결됨");
+      setBadge("ok", info.report_only ? "결과 조회 전용" : "명령 콘솔 연결됨");
+      if (info.report_only) modeNote.textContent = "저장된 탐지 결과를 조회하는 report 명령을 사용할 수 있습니다.";
       input.disabled = false;
       sendBtn.disabled = false;
       commandInfo = info;

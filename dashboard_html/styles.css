@@ -2307,9 +2307,21 @@ footer button {
 .exec-chip:hover,
 .exec-chip:focus-visible { border-color: var(--cyan); background: rgba(12, 40, 60, 0.9); }
 .exec-chip[data-bg="1"] { border-style: dashed; }
+.exec-console-panel > #execLogOpen {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+.exec-log-panel {
+  padding: 18px;
+}
+.exec-log-panel > summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.exec-log-panel[open] > summary { margin-bottom: 12px; }
 .exec-log {
-  flex: 1;
-  min-height: 180px;
+  min-height: 100px;
+  max-height: min(480px, 60vh);
   overflow-y: auto;
   background: rgba(3, 12, 22, 0.85);
   border: 1px solid var(--border);
