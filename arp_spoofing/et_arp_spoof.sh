@@ -68,7 +68,7 @@ if [ -z "${ARP_IFACE}" ]; then
 	echo "[!] 공격 인터페이스를 찾을 수 없습니다. ARP_IFACE=<iface> 로 지정하세요." >&2
 	exit 1
 fi
-if [ ! -d "/sys/class/net/${ARP_IFACE}" ]; then
+if ! ip link show dev "${ARP_IFACE}" > /dev/null 2>&1; then
 	echo "[!] '${ARP_IFACE}' 인터페이스가 없습니다." >&2
 	exit 1
 fi
