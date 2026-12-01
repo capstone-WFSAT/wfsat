@@ -3213,7 +3213,8 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
   font-weight: 900;
 }
 
-#karmaGuideCommand {
+#karmaGuideCommand,
+#beaconGuideCommand {
   display: block;
   padding: 10px;
   margin: 12px 0;
@@ -3223,6 +3224,7 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
   overflow-wrap: anywhere;
 }
 
-#karmaGuideCommand[hidden] {
+#karmaGuideCommand[hidden],
+#beaconGuideCommand[hidden] {
   display: none;
 }

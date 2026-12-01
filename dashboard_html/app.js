@@ -1335,7 +1335,109 @@
           ? `${Math.round((metrics.ie_dominant_ratio ?? 0) * 100)}% (${metrics.ie_dominant_count ?? 0} / ${metrics.unique_bssids} BSSID)`
           : "분석 결과 없음";
       }
+      renderBeaconGuide(detections, session, hasReport, patternCount, metrics);
       renderBeaconTimeline(detections?.beacon_timeline, hasReport);
+    }
+
+    function renderBeaconGuide(detections, session, hasReport, patternCount, metrics) {
+      if (!$("beaconGuideTitle")) return;
+      const bfSession = session?.scenario === "beacon-flood" ? session : null;
+      const active = !!bfSession?.active;
+      const stopping = bfSession?.status === "stopping";
+      const attackRunning = active && ["starting", "running"].includes(bfSession?.attack_status);
+      const attackStopped = active && bfSession?.attack_status === "stopped";
+      const finished = bfSession?.status === "finished";
+      const hasErrors = !!(bfSession?.errors?.length);
+      const radioCount = bfSession?.capture?.radio?.count || 0;
+      const binCount = Array.isArray(detections?.beacon_timeline?.bins) ? detections.beacon_timeline.bins.length : 0;
+      const currentSessionAnalyzed = hasReport && (!bfSession || detections?.capture_source?.session_id === bfSession.id);
+
+      let guide = {
+        title: "Beacon Flood 송출 및 센서 캡처 시작",
+        command: "beacon",
+        description: "유휴 무선 어댑터 2개(transmitter·radio)를 배정해 가짜 SSID 송출과 radio.pcapng 연속 캡처를 동시에 시작합니다. 외부 인터넷 업링크는 필요하지 않습니다.",
+        condition: hasReport ? "이전 PCAP 분석 결과가 표시 중입니다. 새 실습을 시작하거나 합성 PCAP을 다시 분석할 수 있습니다." : "아래 콘솔에 beacon을 입력하거나 하단 '세션 시작' 버튼을 누르세요.",
+        observe: "프레임 목록과 센서 캡처 수신량을 확인한 뒤, 수 초 후 detect(또는 '세션 PCAP 분석' 버튼)로 초당 Beacon 수와 신규 BSSID 유입을 분석하세요."
+      };
+
+      if (active) {
+        if (stopping) {
+          guide = {
+            title: "세션 종료 · 최종 PCAP 자동 분석 중",
+            command: "",
+            description: "송출과 캡처 프로세스를 종료하고, radio.pcapng 자동 분석과 어댑터 복원을 진행하고 있습니다.",
+            condition: "정리가 끝날 때까지 잠시 기다리세요.",
+            observe: "종료 직후 Beacon Flood 패킷 분석 패널의 1초 막대 그래프와 S4 패턴·IE 일치율이 자동 갱신됩니다."
+          };
+        } else if (hasErrors) {
+          guide = {
+            title: "세션 오류 확인 및 전체 종료",
+            command: "session stop",
+            description: "상단 오류 메시지를 확인한 뒤 세션을 종료해 배정 장치를 안전하게 복원하세요.",
+            condition: bfSession.errors[bfSession.errors.length - 1] || "오류가 발생했습니다.",
+            observe: "장치 복원 상태와 보존된 로그 파일을 확인하세요."
+          };
+        } else if (attackRunning && !currentSessionAnalyzed) {
+          guide = {
+            title: "수집 중인 PCAP 스냅샷 탐지 분석",
+            command: "detect",
+            description: "Beacon Flood 송출과 radio.pcapng 캡처가 진행 중입니다. 몇 초간 수집한 뒤 detect(또는 '세션 PCAP 분석' 버튼)로 중간 결과를 확인할 수 있습니다.",
+            condition: radioCount > 0 ? `센서 캡처 수신 중 · 누적 ${radioCount}프레임` : "센서 캡처 패킷 수신 대기 중…",
+            observe: "1초 구간별 Beacon 수(PPS), 신규 BSSID 유입, IE 지문 일치율, S4 패턴 관측 여부를 확인하세요."
+          };
+        } else if (attackRunning) {
+          guide = {
+            title: "패턴 확인 후 공격 송출만 중지",
+            command: "stop",
+            description: "Beacon Flood 송출(mdk4)만 중지하고 센서 캡처는 유지해 주변 채널과 초당 Beacon 수가 정상 수준으로 돌아오는지 관찰합니다.",
+            condition: `송출 진행 중 · 센서 누적 ${radioCount}프레임`,
+            observe: "송출 중지 이후 구간에서 초당 Beacon 수와 신규 BSSID 유입이 급감하는지 비교하세요."
+          };
+        } else if (attackStopped) {
+          guide = {
+            title: "복구 확인 후 세션 전체 종료 및 복원",
+            command: "session stop",
+            description: "모든 세션 프로세스를 종료하고 배정 어댑터를 원래 상태로 복원합니다. 종료 시 최종 radio.pcapng 자동 분석이 실행됩니다.",
+            condition: "송출 중지됨 · 센서 캡처 유지 중",
+            observe: "전체 구간(공격 + 복구)이 담긴 최종 1초 타임라인과 S4 결과를 확인하세요."
+          };
+        }
+      } else if (bfSession && bfSession.cleanup_complete === false) {
+        guide = {
+          title: "이전 세션의 정리 결과 확인",
+          command: "",
+          description: "이전 세션의 장치 정리가 완료되지 않아 새 세션을 자동 시작할 수 없습니다.",
+          condition: "하단 세션 오류와 어댑터 상태를 먼저 확인하세요.",
+          observe: "배정되었던 무선 인터페이스의 모드와 연결 상태를 확인하세요."
+        };
+      } else if (finished) {
+        guide = {
+          title: "실습 완료 · 최종 타임라인과 지표 검토",
+          command: "detect",
+          description: "세션이 종료되고 어댑터가 복원되었습니다. 필요하면 detect로 최신 PCAP을 다시 분석하거나 새 세션을 시작할 수 있습니다.",
+          condition: hasReport ? `최종 분석 완료 · ${binCount}초 구간 집계` : "보존된 radio.pcapng를 detect로 분석할 수 있습니다.",
+          observe: "공격 구간과 복구 구간의 PPS, 신규 BSSID 수, IE 지문 일치율 차이를 밀집 정상 환경과 비교하세요."
+        };
+      }
+
+      $("beaconGuideTitle").textContent = guide.title;
+      $("beaconGuideDescription").textContent = guide.description;
+      const cmdEl = $("beaconGuideCommand");
+      if (cmdEl) {
+        cmdEl.textContent = guide.command || "";
+        cmdEl.hidden = !guide.command;
+      }
+      if ($("beaconGuideCondition")) $("beaconGuideCondition").textContent = guide.condition || "";
+      if ($("beaconGuideObserve")) $("beaconGuideObserve").textContent = guide.observe || "";
+
+      const setStep = (id, text) => { if ($(id)) $(id).textContent = text; };
+      setStep("beaconStepSession", active ? (attackRunning ? `실행 중 (${radioCount}프레임)` : "송출 중지 · 캡처 유지") : finished ? "종료됨" : "대기 중");
+      setStep("beaconStepAnalyze", hasReport ? `완료 (${binCount}초 구간)` : "미분석");
+      setStep("beaconStepPattern", !hasReport ? "대기 중"
+        : patternCount > 0
+          ? `S4 관측 (${patternCount}그룹 · 최대 ${metrics?.peak_pps ?? 0} PPS)`
+          : `미관측 (최대 ${metrics?.peak_pps ?? 0} PPS)`);
+      setStep("beaconStepCleanup", finished ? (bfSession?.cleanup_complete ? "복원 완료" : "확인 필요") : attackStopped ? "송출 중지됨" : "대기 중");
     }
 
     function renderBeaconTimeline(timeline, hasReport) {
