@@ -532,11 +532,12 @@ def practice_live_data(session):
     candidates = {ap["bssid"] for ap in aps if normal and ap["bssid"] != normal["bssid"]
                   and normalize(ap.get("ssid")) == normalize(normal.get("ssid"))}
     attack_status = session.get("attack_status", "idle")
+    has_deauth = any(c.get("name") == "deauth" for c in session.get("commands", [])) or (evidence.get("post_counts") or {}).get("Deauthentication", 0) > 0
     summary = {
         "status": session.get("status") if session.get("status") in ("failed", "finished", "stopping") else attack_status,
         "essid": normal.get("ssid"), "bssid": evidence.get("normal_bssid"), "channel": normal.get("channel"),
         "interface": next((role["name"] for role in session.get("roles", []) if role.get("role") == "radio"), None),
-        "dos_method": "Deauth" if any(c.get("name") == "deauth" for c in session.get("commands", [])) else "미시작",
+        "dos_method": "Deauth" if has_deauth else ("Evil Twin (가짜 AP)" if attack_status == "running" else "미시작"),
         "elapsed_seconds": max(0, int((session.get("updated", 0) - session.get("started", 0)) / 1000)),
         "connected_clients": None, "credentials_captured": None,
     }
@@ -587,6 +588,21 @@ def read_cli_arp_live():
     return data
 
 
+def read_cli_evil_live():
+    path = os.path.join(LOG_DIR, "scenarios", "evil-twin", "evil_live.json")
+    data = _read_json_file(path)
+    if not isinstance(data, dict) or data.get("scenario") != "evil-twin":
+        return None
+    if data.get("active") and not _pid_alive(data.get("pid")):
+        data = dict(data)
+        data["active"] = False
+        data["status"] = "failed"
+        errors = list(data.get("errors") or [])
+        errors.append("CLI 가상 Evil Twin 프로세스가 정리 없이 종료됐습니다. 'sudo python3 -m practice.evil_lab --cleanup'으로 상태를 확인하세요.")
+        data["errors"] = errors
+    return data
+
+
 def arp_practice_live_data(session, cli_summary=None):
     evidence = session.get("evidence") or {}
     cli_running = isinstance(cli_summary, dict) and cli_summary.get("status") == "running"
@@ -619,10 +635,21 @@ def build_state(scenario=None):
     """선택한 시나리오의 실습 상태. 출처가 없는 자료는 레거시 요청에서만 읽는다."""
     show_host = not REPORT_ONLY and (scenario is None or scenario in LAB_SCENARIOS)
     practice = _PRACTICE.state(scenario) if show_host and _PRACTICE is not None else None
-    if practice and scenario == "evil-twin":
-        summary, events, detections = practice_live_data(practice)
-        return {"scenario": scenario, "status": practice.get("status"), "summary": summary,
-                "events": events, "practice": practice, "detections": detections}
+    if show_host and scenario == "evil-twin":
+        cli_live = read_cli_evil_live()
+        evil_session = None
+        if practice and practice.get("active"):
+            evil_session = practice
+        elif cli_live and cli_live.get("active"):
+            evil_session = cli_live
+        elif practice and cli_live:
+            evil_session = practice if practice.get("updated", 0) >= cli_live.get("updated", 0) else cli_live
+        else:
+            evil_session = practice or cli_live
+        if evil_session:
+            summary, events, detections = practice_live_data(evil_session)
+            return {"scenario": scenario, "status": evil_session.get("status"), "summary": summary,
+                    "events": events, "practice": evil_session, "detections": detections}
     if show_host and scenario == "arp-spoofing":
         cli_live = read_cli_arp_live()
         arp_session = None

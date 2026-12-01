@@ -21,6 +21,7 @@ import time
 
 from practice.arp_network import ARP_BPF_FILTER, ArpNetwork, CLIENT_GATEWAY, CLIENT_IP, SERVER_IP
 from practice.devices import DevicePool
+from practice.evil_lab import EvilVirtualLab, hwsim_available
 from practice.packets import ARP_FIELDS, ARP_REQUIRED, ArpEvidence, Evidence, FIELDS, REQUIRED, decode
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +47,9 @@ class Session:
         self.queue = queue.Queue(maxsize=20000)
         self.evidence = ArpEvidence(started=now()) if scenario == "arp-spoofing" else Evidence(started=now())
         self.arp_net = None
+        self.evil_lab = None
+        self.virtual = False
+        self.nat_enabled = True
         self.processes, self.logs, self.ready = {}, {}, {}
         self.commands = []
         self.readers = []
@@ -121,6 +125,7 @@ class Session:
         device = self.roles[role]
         prefix = "192.168.60" if fake else "192.168.50"
         env = dict(os.environ, LAB_IFACE=device.name, LAB_CHANNEL=str(self.channel), LAB_UPLINK=self.uplink,
+                   LAB_NAT="1" if self.nat_enabled else "0",
                    LAB_WORKDIR=str(self.output / "private" / role),
                    LAB_LOCK_FILE=f"/run/lock/wfsat-ap-{device.name}.lock",
                    LAB_ESSID=os.environ.get("LAB_ESSID", "test_lab"), LAB_OPEN="1" if fake else "0",
@@ -172,19 +177,62 @@ class Session:
             raise RuntimeError("현재 실습은 2.4GHz 채널 1–11을 사용합니다.")
         uplinks = self.pool.hw.uplinks()
         self.uplink = os.environ.get("LAB_UPLINK") or next(iter(sorted(uplinks)), "")
-        if self.uplink not in uplinks:
+        use_virtual_evil = False
+        if self.scenario == "evil-twin":
+            mode = os.environ.get("WFSAT_EVIL_VIRTUAL", "auto").strip().lower()
+            if mode in ("1", "true", "yes", "on"):
+                use_virtual_evil = True
+            elif mode == "auto":
+                try:
+                    existing = self.pool.hw.devices()
+                    excluded_phy = {d.phy for d in existing if d.name in uplinks}
+                    counts = {d.phy: sum(x.phy == d.phy for x in existing) for d in existing}
+                    idle_count = sum(
+                        1 for d in existing
+                        if d.phy not in excluded_phy and d.mode in ("managed", "monitor")
+                        and counts[d.phy] == 1 and not any(a.get("scope") == "global" for a in d.addresses or [])
+                    )
+                    if idle_count < len(SCENARIOS["evil-twin"]) and hwsim_available():
+                        use_virtual_evil = True
+                except (RuntimeError, OSError, ValueError):
+                    pass
+        if use_virtual_evil:
+            self.virtual = True
+            if self.uplink not in uplinks or not shutil.which("iptables"):
+                self.uplink = ""
+                self.nat_enabled = False
+                self.warnings.append("기본 인터넷 업링크 또는 iptables가 없어 NAT 없이(오프라인 가상 랩) 실행합니다.")
+            self.evil_lab = EvilVirtualLab(
+                channel=self.channel,
+                essid=os.environ.get("LAB_ESSID", "test_lab"),
+                passphrase=os.environ.get("LAB_PASS", "labpass123"),
+            )
+            self.evil_lab.create()
+        elif self.uplink not in uplinks:
             raise RuntimeError("기본 라우트가 있는 별도 인터넷 업링크가 필요합니다.")
         self.saved_forward = Path("/proc/sys/net/ipv4/ip_forward").read_text().strip()
-        self.roles = self.pool.allocate(SCENARIOS[self.scenario])
+        only_names = (
+            [self.evil_lab.roles[r]["name"] for r in SCENARIOS["evil-twin"]]
+            if self.evil_lab is not None else None
+        )
+        self.roles = self.pool.allocate(SCENARIOS[self.scenario], only_names=only_names)
         for role in self.roles:
             self.pool.prepare(role, "monitor" if role == "radio" else "managed", self.channel)
         self.capture("radio", self.roles["radio"].name)
         if self.scenario == "evil-twin":
-            for binary in ("hostapd", "dnsmasq", "iptables", "aireplay-ng"):
+            req_bins = ("hostapd", "dnsmasq", "aireplay-ng") + (("iptables",) if self.nat_enabled else ())
+            for binary in req_bins:
                 if not shutil.which(binary):
                     raise RuntimeError(f"필수 도구 누락: {binary}")
             self.evidence.normal = self.roles["normal_ap"].mac.lower()
             self.ap("normal_ap")
+            if self.evil_lab is not None:
+                self.evil_lab.start_victim(self.output / "private" / "victim")
+                self.commands.append({
+                    "name": "virtual-victim",
+                    "time": now(),
+                    "command": f"ip netns exec {self.evil_lab.victim_ns} wpa_supplicant -i {self.evil_lab.victim_iface} (auto DHCP + ping)",
+                })
             self.ready_deadline = time.monotonic() + 20
         else:
             self.start_other()
@@ -291,7 +339,12 @@ class Session:
 
     def publish(self):
         roles = list(self.evidence.devices.values()) if self.scenario == "arp-spoofing" else self.pool.describe()
-        data = {"id": self.output.name, "scenario": self.scenario, "source": "session", "status": self.status,
+        if self.evil_lab is not None:
+            victim_role = self.evil_lab.victim_role_dict(slot=len(roles) + 1)
+            if victim_role:
+                roles = [*roles, victim_role]
+        data = {"id": self.output.name, "scenario": self.scenario, "source": "session", "virtual": self.virtual,
+                "status": self.status,
                 "cleanup_complete": self.cleanup_complete,
                 "updated": now(), "started": self.evidence.started, "pid": os.getpid(),
                 "roles": roles, "uplink": getattr(self, "uplink", None),
@@ -391,9 +444,13 @@ class Session:
         except OSError as exc:
             self.errors.append(f"마지막 패킷 기록 실패: {exc}")
         before_cleanup = len(self.errors)
+        if self.evil_lab is not None:
+            self.evil_lab.stop_victim()
         if self.arp_net is not None:
             self.errors.extend(self.arp_net.close())
         self.errors.extend(self.pool.restore())
+        if self.evil_lab is not None:
+            self.errors.extend(self.evil_lab.close())
         if self.saved_forward is not None:
             try:
                 Path("/proc/sys/net/ipv4/ip_forward").write_text(self.saved_forward)

@@ -10,7 +10,7 @@ if [[ "${1:-}" == --dashboard || "${1:-}" == --observe || "${1:-}" == --session 
 	_dashboard_mode=1
 	LAB_IFACE="$2"
 	if [ "$1" = --session ]; then
-		LAB_NAT=1
+		LAB_NAT="${LAB_NAT:-1}"
 		LAB_WRITE_CONFIG=0
 	elif [ "$1" = --observe ]; then
 		# Legacy command: retain its offline behavior for existing callers.

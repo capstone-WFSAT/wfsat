@@ -34,16 +34,34 @@
 
 ## 실행 방법
 
-### 1. 대시보드 실습 탭 (권장 · 패킷 기반 세션)
+### 1. 대시보드 실습 탭 (권장 · 패킷 기반 세션 · 가상 랩 자동 지원)
 브리지(`sudo --preserve-env=DISPLAY,XAUTHORITY python3 bridge.py`)를 실행하고 **Evil Twin → 실습** 탭 콘솔에서 순서대로 진행합니다.
 
-1. `session start` — 무선 장치 3개 자동 배정, 정상 AP 생성, `radio` 연속 캡처 시작
-2. 피해자 기기(PC/휴대폰)를 정상 AP에 연결 → Authentication · Association · EAPOL/Data가 관측되면 **정상 기준 자동 확보**
-3. `session attack` — 가짜 AP 생성 및 실제 Beacon 확인 후 Deauth 시작
-4. `session stop-attack` — 가짜 AP와 Deauth만 중지(정상 AP와 캡처는 유지해 복구 비교)
-5. `session stop` — 모든 프로세스 정리 및 장치 원래 상태 복원 (PCAP·`frames.jsonl` 보존)
+- 유휴 무선 어댑터가 3개 미만인 Linux 환경에서는 `mac80211_hwsim` 기반 가상 무선 랩(4라디오 + 격리 네임스페이스 `wfsat-et-victim` 가상 단말)이 자동으로 구성됩니다. (`WFSAT_EVIL_VIRTUAL=1`로 강제, `0`으로 비활성화 가능)
 
-### 2. 단독 CLI 실행 (레거시 스크립트)
+1. `session start` — 무선 장치 3개 배정(또는 `mac80211_hwsim` 가상 랩 자동 생성), 정상 AP 생성, `radio` 연속 캡처 시작
+2. 실기: 피해자 기기를 정상 AP에 연결 / 가상 랩: 가상 단말이 자동 WPA2 접속·DHCP·ping → **정상 기준 자동 확보**
+3. `session attack` — 가짜 AP(OPEN) 생성 및 실제 Beacon 확인 후 Deauth 시작
+4. `session stop-attack` — 가짜 AP와 Deauth만 중지(정상 AP와 캡처는 유지해 복구 비교)
+5. `session stop` — 모든 프로세스 정리 및 장치/가상 랩 원래 상태 복원 (PCAP·`frames.jsonl` 보존)
+
+### 2. 콘솔 가상 랩 실행 + 대시보드 실시간 연동 (`practice.evil_lab`)
+물리 Wi-Fi 어댑터 없이 터미널에서 직접 실습하면서 대시보드(`http://127.0.0.1:5000`)에 실시간 패킷·증거를 연동할 수 있습니다.
+
+```bash
+# 터미널 1: mac80211_hwsim 가상 랩 + 정상 AP + 가상 피해자 단말 + 대시보드 실시간 연동
+sudo python3 -m practice.evil_lab
+
+# 터미널 2: 가짜 OPEN AP + Deauth 공격 (Ctrl+C 시 공격만 중지, 정상 AP·대시보드 유지)
+sudo python3 -m practice.evil_lab --attack
+# (또는 터미널 1에 출력된 fake_ap/radio 인터페이스로 lab_victim_ap.sh + aireplay-ng 수동 실행도 자동 감지)
+
+# 상태 확인 / 잔여 네임스페이스 정리
+sudo python3 -m practice.evil_lab --status
+sudo python3 -m practice.evil_lab --cleanup
+```
+
+### 3. 단독 CLI 실행 (레거시 스크립트)
 ```bash
 # 1) 개방형 피해 AP 생성 (대상 자동 등록)
 sudo LAB_OPEN=1 bash evil_twin/lab_victim_ap.sh

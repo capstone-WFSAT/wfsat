@@ -51,35 +51,43 @@
     const put = (id, value) => { if ($(id)) $(id).textContent = value; };
     const html = (id, markup) => { if ($(id) && $(id).innerHTML !== markup) $(id).innerHTML = markup; };
     const active = !!session?.active, stopping = session?.status === "stopping";
+    const isCli = session?.source === "cli", isVirtual = !!session?.virtual;
     const runningAttack = ["starting", "running"].includes(session?.attack_status);
     if ($("practiceStart")) $("practiceStart").disabled = busy || !enabled || active;
-    for (const id of ["evilApReset", "practiceStop"]) if ($(id)) $(id).disabled = busy || !enabled || !active || stopping;
+    for (const id of ["evilApReset", "practiceStop"]) if ($(id)) $(id).disabled = busy || !enabled || !active || stopping || isCli;
     put("evilApReset", stopping ? "초기화 중…" : "초기화");
-    put("practiceSessionStatus", session ? `${session.id} · ${session.status}${!active ? " · 최종 관측" : ""}` : "실습 세션 대기");
+    const modeTag = isCli ? " · CLI 가상 랩 연동" : isVirtual ? " · 가상 랩 (hwsim)" : "";
+    put("practiceSessionStatus", session ? `${session.id} · ${session.status}${modeTag}${!active ? " · 최종 관측" : ""}` : "실습 세션 대기");
     html("practiceRoles", (session?.roles || []).map((d) => `<tr><td>${d.slot}</td><td>${escape(d.role)}</td><td>${escape(d.name)}</td><td>${escape(d.phy)}</td><td>${escape(d.path)}</td></tr>`).join(""));
     put("practiceCaptureStatus", Object.entries(session?.capture || {}).map(([source, capture]) => `${source}: ${capture.status} · ${capture.count}개`).join(" / ") || "캡처 시작 전");
     put("practiceErrors", [...(session?.errors || []), ...(session?.warnings || [])].join("\n"));
     put("practiceFiles", session ? `원본 보존: ${session.id}/private/ · ${(session.files || []).join(", ")} · frames.jsonl (전체 필드 기록)` : "원본 PCAP과 분석 근거는 세션별로 보존됩니다.");
     if ($("practiceStart")) $("practiceStart").textContent = session?.scenario === "evil-twin" || !session ? "세션 시작 명령 입력하기" : "세션 시작 · 장치 배정 및 실행";
-    let guide = {title: "정상 AP와 패킷 캡처 시작", command: "session start", description: "유휴 무선 장치 3개를 배정하고 정상 AP와 연속 패킷 캡처를 시작합니다.", observe: "Beacon의 SSID·BSSID·채널·RSN을 확인하세요. AP 정보 창의 SSID와 암호로 피해자 기기를 연결합니다.", condition: "명령을 실행하면 장치 준비가 시작됩니다."};
+    let guide = {title: "정상 AP와 패킷 캡처 시작", command: "session start", description: "유휴 무선 장치 3개(없으면 mac80211_hwsim 가상 랩 자동 생성)를 배정하고 정상 AP와 연속 패킷 캡처를 시작합니다.", observe: "Beacon의 SSID·BSSID·채널·RSN을 확인하세요. 가상 랩에서는 가상 피해자 단말이 자동 접속하며, 실기에서는 AP 정보 창의 SSID와 암호로 연결합니다.", condition: "명령을 실행하면 장치 준비가 시작됩니다."};
     if (active) {
       if (stopping) guide = {title: "세션 정리 중", description: "프로세스를 종료하고 배정 장치의 이전 상태를 복원하고 있습니다.", observe: "정리 결과와 보존된 원본 파일을 확인하세요."};
-      else if (session.errors?.length) guide = {title: "오류 확인 및 세션 종료", command: "session stop", description: "오류를 확인한 뒤 세션 작업을 정리하고 장치를 복원합니다.", observe: "상단 오류 내용과 정리 결과를 확인하세요."};
+      else if (session.errors?.length) guide = {title: "오류 확인 및 세션 종료", command: isCli ? "" : "session stop", description: isCli ? "실습을 실행한 콘솔 터미널에서 Ctrl+C로 종료하고 오류를 확인하세요." : "오류를 확인한 뒤 세션 작업을 정리하고 장치를 복원합니다.", observe: "상단 오류 내용과 정리 결과를 확인하세요."};
       else if (!normal) guide = {title: "정상 AP 광고 확인", description: "정상 AP 생성과 캡처를 진행하고 있습니다. 지금은 추가 명령을 실행할 필요가 없습니다.", observe: "실제 Beacon 또는 Probe Response가 수신되면 SSID·BSSID·채널이 표시됩니다.", condition: "AP 프로세스 준비와 실제 무선 광고 수신은 별개입니다."};
-      else if (!baseline) guide = {title: e.victim ? "정상 연결 패킷 확보" : "피해자 기기를 정상 AP에 연결", description: "PC/휴대폰의 Wi-Fi 설정에서 AP 정보 창에 표시된 SSID와 암호로 접속하세요. 이 단계는 콘솔 명령이 필요하지 않습니다.", observe: "Authentication → Association 성공 응답 → EAPOL 1–4 또는 Data 프레임을 확인하세요.", condition: "연결 수락과 키 교환 또는 데이터 패킷이 모이면 다음 명령이 열립니다."};
-      else if (!e.attack_at) guide = {title: "Evil Twin 공격 시작", command: "session attack", description: "정상 기준을 보존하고 같은 SSID의 가짜 AP를 생성합니다. 가짜 AP 광고가 수신되면 연결 해제를 시작합니다.", observe: "같은 SSID의 다른 BSSID, RSN 차이, Deauth의 Reason Code와 피해자의 후속 데이터 BSSID를 비교하세요.", condition: session.capture?.radio?.status === "receiving" ? "정상 기준 확보 완료 · 명령을 입력하고 실행하세요." : "최근 무선 패킷 수신이 필요합니다. 캡처 상태를 확인하세요.", blocked: session.capture?.radio?.status !== "receiving"};
-      else if (runningAttack) guide = {title: "공격 변화 관측 후 공격만 중지", command: "session stop-attack", description: "가짜 AP와 연결 해제 작업만 중지합니다. 정상 AP와 패킷 캡처는 계속 유지됩니다.", observe: "연결 해제 전후의 Sequence·Retry·보안 필드와 피해자의 실제 데이터 경로를 비교하세요. 가짜 AP 등장만으로 피해자 이동을 판정하지 않습니다."};
-      else guide = {title: "비교를 마친 뒤 전체 종료", command: "session stop", description: "모든 세션 프로세스를 종료하고 배정 장치를 복원합니다. 원본 PCAP과 프레임 기록은 보존됩니다.", observe: "공격 중지 후 재연결 프레임을 확인하고 정상 구간과 비교하세요."};
+      else if (!baseline) guide = {title: e.victim ? "정상 연결 패킷 확보" : isVirtual ? "가상 피해자 단말 자동 접속 대기" : "피해자 기기를 정상 AP에 연결", description: isVirtual ? "격리 네임스페이스(wfsat-et-victim)의 가상 단말이 정상 AP에 자동으로 WPA2 접속·DHCP·ping을 진행 중입니다." : "PC/휴대폰의 Wi-Fi 설정에서 AP 정보 창에 표시된 SSID와 암호로 접속하세요. 이 단계는 콘솔 명령이 필요하지 않습니다.", observe: "Authentication → Association 성공 응답 → EAPOL 1–4 또는 Data 프레임을 확인하세요.", condition: "연결 수락과 키 교환 또는 데이터 패킷이 모이면 다음 단계가 열립니다."};
+      else if (!e.attack_at) guide = isCli
+        ? {title: "콘솔에서 Evil Twin 공격 실행", command: "sudo python3 -m practice.evil_lab --attack", description: "다른 터미널에서 위 명령(또는 lab_victim_ap.sh + aireplay-ng 수동 실행)을 실행하면 대시보드가 가짜 AP·Deauth·재연결을 자동 감지합니다.", observe: "같은 SSID의 다른 BSSID, RSN 차이, Deauth의 Reason Code와 피해자의 후속 데이터 BSSID를 비교하세요.", condition: "CLI 가상 랩 연동 중 · 콘솔에서 직접 공격을 시작하세요."}
+        : {title: "Evil Twin 공격 시작", command: "session attack", description: "정상 기준을 보존하고 같은 SSID의 가짜 AP를 생성합니다. 가짜 AP 광고가 수신되면 연결 해제를 시작합니다.", observe: "같은 SSID의 다른 BSSID, RSN 차이, Deauth의 Reason Code와 피해자의 후속 데이터 BSSID를 비교하세요.", condition: session.capture?.radio?.status === "receiving" ? "정상 기준 확보 완료 · 명령을 입력하고 실행하세요." : "최근 무선 패킷 수신이 필요합니다. 캡처 상태를 확인하세요.", blocked: session.capture?.radio?.status !== "receiving"};
+      else if (runningAttack) guide = isCli
+        ? {title: "공격 변화 관측 후 콘솔에서 공격만 중지", description: "공격을 실행한 터미널에서 Ctrl+C를 누르면 가짜 AP와 Deauth만 중지되고, 정상 AP·캡처·대시보드 연동은 계속 유지됩니다.", observe: "연결 해제 전후의 Sequence·Retry·보안 필드와 피해자의 실제 데이터 경로·DHCP ACK를 비교하세요."}
+        : {title: "공격 변화 관측 후 공격만 중지", command: "session stop-attack", description: "가짜 AP와 연결 해제 작업만 중지합니다. 정상 AP와 패킷 캡처는 계속 유지됩니다.", observe: "연결 해제 전후의 Sequence·Retry·보안 필드와 피해자의 실제 데이터 경로를 비교하세요. 가짜 AP 등장만으로 피해자 이동을 판정하지 않습니다."};
+      else guide = isCli
+        ? {title: "비교를 마친 뒤 실습망 콘솔 종료", description: "가상 랩을 실행한 첫 번째 터미널에서 Ctrl+C를 누르면 모든 프로세스와 가상 무선 장치가 자동 정리됩니다.", observe: "공격 중지 후 재연결 프레임을 확인하고 정상 구간과 비교하세요."}
+        : {title: "비교를 마친 뒤 전체 종료", command: "session stop", description: "모든 세션 프로세스를 종료하고 배정 장치를 복원합니다. 원본 PCAP과 프레임 기록은 보존됩니다.", observe: "공격 중지 후 재연결 프레임을 확인하고 정상 구간과 비교하세요."};
     } else if (session && session.cleanup_complete === false) guide = {title: "이전 세션의 정리 결과 확인", description: "정리가 완료되지 않아 새 세션을 시작할 수 없습니다.", observe: "상단 오류와 장치 상태를 확인하세요."};
     put("practiceGuideTitle", guide.title);
     put("practiceGuideDescription", guide.description);
     put("practiceGuideCommand", guide.command || "");
     if ($("practiceGuideCommand")) $("practiceGuideCommand").hidden = !guide.command;
-    put("practiceGuideCondition", !enabled ? "명령 콘솔 연결 또는 실행 권한이 필요합니다." : guide.condition || "안내된 명령을 직접 입력한 뒤 Enter 또는 실행을 누르세요.");
+    put("practiceGuideCondition", isCli ? (guide.condition || "CLI 콘솔 세션과 실시간 연동 중입니다.") : !enabled ? "명령 콘솔 연결 또는 실행 권한이 필요합니다." : guide.condition || "안내된 명령을 직접 입력한 뒤 Enter 또는 실행을 누르세요.");
     put("practiceGuideObserve", guide.observe);
     const guideRef = v.findings.at(-1)?.ref || baseline?.ref || normal?.ref;
     html("practiceGuideEvidence", guideRef ? `<button type="button" class="exec-chip" data-packet-ref="${escape(guideRef)}">관측 근거 프레임 열기 · ${escape(guideRef)}</button>` : "");
-    const descriptions = {normal_ap: "정상 AP · hostapd/DHCP/공유 설정을 담당하는 스크립트", fake_ap: "가짜 AP · 같은 SSID로 별도 AP 생성", deauth: "정상 AP 연결 해제 프레임 송신", "capture-radio": "무선 관리·데이터 프레임 캡처", "capture-normal": "정상 AP 측 데이터 캡처", "capture-fake": "가짜 AP 측 데이터 캡처"};
+    const descriptions = {normal_ap: "정상 AP · hostapd/DHCP/공유 설정을 담당하는 스크립트", fake_ap: "가짜 AP · 같은 SSID로 별도 AP 생성", deauth: "정상 AP 연결 해제 프레임 송신", "virtual-victim": "가상 피해자 단말 · 격리 netns 내 wpa_supplicant + DHCP + ping", "capture-radio": "무선 관리·데이터 프레임 캡처", "capture-normal": "정상 AP 측 데이터 캡처", "capture-fake": "가짜 AP 측 데이터 캡처"};
     html("practiceInternalCommands", (session?.commands || []).map((entry) => `<article><p>${escape(time(entry.time))} · ${escape(descriptions[entry.name] || entry.name)}</p><pre><code>${escape(entry.command)}</code></pre></article>`).join("") || "<p>아직 실행한 프로세스 기록이 없습니다. 세션을 시작하면 실제 배정된 인터페이스가 포함된 명령을 표시합니다.</p>");
     const guides = ["정상 AP를 생성하고 실제 Beacon 수신을 기다립니다.", "피해자 기기를 정상 AP에 연결하세요. 캡처는 이미 진행 중입니다.", "인증·연결 수락·EAPOL 교환 또는 데이터 프레임을 수집해 정상 기준을 자동 확보합니다.", "정상 연결 기준이 패킷으로 확보됐습니다. 정상 통신을 관찰한 뒤 공격 시작을 누르세요.", "정상 구간과 공격 구간을 비교하세요. 아래 근거와 프레임을 선택해 필드 차이를 확인할 수 있습니다."];
     put("evilCurrentGuide", session?.errors?.length ? session.errors.at(-1) : !active && session ? "실습이 종료됐습니다. 마지막 관측과 원본 증거는 보존됩니다." : guides[v.stage]);

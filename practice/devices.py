@@ -81,13 +81,16 @@ class DevicePool:
         self.roles = {}
         self.changed = []
 
-    def allocate(self, roles):
+    def allocate(self, roles, only_names=None):
         devices = sorted(self.hw.devices(), key=lambda d: natural(d.name))
         uplinks = self.hw.uplinks()
         excluded_phy = {d.phy for d in devices if d.name in uplinks}
         counts = {d.phy: sum(x.phy == d.phy for x in devices) for d in devices}
         candidates = [d for d in devices if d.phy not in excluded_phy and d.mode in ("managed", "monitor") and counts[d.phy] == 1
                       and not any(a.get("scope") == "global" for a in d.addresses or [])]
+        if only_names is not None:
+            by_name = {d.name: d for d in candidates}
+            candidates = [by_name[name] for name in only_names if name in by_name]
         if len(candidates) < len(roles):
             raise RuntimeError(f"독립된 유휴 무선 장치 {len(roles)}개가 필요합니다. 사용 가능 {len(candidates)}개. 실행 중 AP·연결된 장치·가상 인터페이스·업링크는 제외됩니다. 기존 실습을 먼저 종료하세요.")
         self.roles = dict(zip(roles, candidates))
