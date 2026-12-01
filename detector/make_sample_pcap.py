@@ -7,6 +7,7 @@
 #   - evil-twin           : 정상 AP + (ZWSP·쌍둥이 BSSID·OPEN) 가짜 AP
 #   - beacon-flood        : 8초 타임라인 + 번호형 SSID(Free_WiFi_1..30) 급증
 #   - beacon-flood-random : 8초 타임라인 + 비숫자 랜덤 SSID 20개 급증(동일 IE)
+#   - karma               : PNL Directed Probe + 단일 BSSID 다중 SSID 응답 + 통제 Probe + 자동 연결
 # ============================================================
 
 import argparse
@@ -15,7 +16,11 @@ import time
 from scapy.all import (
     RadioTap,
     Dot11,
+    Dot11AssoReq,
+    Dot11AssoResp,
     Dot11Beacon,
+    Dot11ProbeReq,
+    Dot11ProbeResp,
     Dot11Elt,
     wrpcap,
 )
@@ -134,12 +139,97 @@ def build_beacon_flood_frames(*, random_ssids=False):
     return frames
 
 
+def make_probe_req(client_mac, ssid_bytes, rssi=-52, *, timestamp=None):
+    dot11 = Dot11(
+        type=0, subtype=4,
+        addr1="ff:ff:ff:ff:ff:ff",
+        addr2=client_mac,
+        addr3="ff:ff:ff:ff:ff:ff",
+    )
+    frame = dot11 / Dot11ProbeReq() / Dot11Elt(ID=0, info=ssid_bytes)
+    pkt = RadioTap(present="dBm_AntSignal", dBm_AntSignal=rssi) / frame
+    if timestamp is not None:
+        pkt.time = timestamp
+    return pkt
+
+
+def make_probe_resp(bssid, client_mac, ssid_bytes, channel, rssi=-40, encrypted=False, *, timestamp=None):
+    cap = 0x01 | (0x10 if encrypted else 0x00)
+    dot11 = Dot11(
+        type=0, subtype=5,
+        addr1=client_mac,
+        addr2=bssid,
+        addr3=bssid,
+    )
+    frame = (
+        dot11
+        / Dot11ProbeResp(cap=cap)
+        / Dot11Elt(ID=0, info=ssid_bytes)
+        / Dot11Elt(ID=3, info=bytes([channel]))
+    )
+    pkt = RadioTap(present="dBm_AntSignal", dBm_AntSignal=rssi) / frame
+    if timestamp is not None:
+        pkt.time = timestamp
+    return pkt
+
+
+def build_karma_frames():
+    """정상 구간(각 AP 고유 SSID 응답 / 미등록 SSID 무응답) + KARMA 다중 SSID 응답 + 통제 Probe + 자동 연결."""
+    base_ts = float(int(time.time()))
+    frames = []
+    victim = "de:ca:fb:ad:00:11"
+    sensor = "02:53:45:4e:53:01"
+    legit_cafe = "aa:11:22:33:44:01"
+    legit_lib = "bb:22:33:44:55:02"
+    karma_bssid = "02:de:ad:be:ef:99"
+
+    # 0~2초: 정상 AP 비컨 및 정상 단일 SSID 응답
+    for sec in range(3):
+        frames.append(make_beacon(legit_cafe, b"Cafe_Free_WiFi", 6, -50, False, timestamp=base_ts + sec + 0.05))
+        frames.append(make_beacon(legit_lib, b"Library_Guest", 6, -58, False, timestamp=base_ts + sec + 0.15))
+    frames.append(make_probe_req(victim, b"Cafe_Free_WiFi", -52, timestamp=base_ts + 0.40))
+    frames.append(make_probe_resp(legit_cafe, victim, b"Cafe_Free_WiFi", 6, -50, False, timestamp=base_ts + 0.405))
+    frames.append(make_probe_req(victim, b"Station_Guest", -52, timestamp=base_ts + 1.20))
+
+    # 3~6초: KARMA AP가 사전 비컨 없이 서로 다른 여러 PNL SSID에 동일 BSSID로 즉시 응답
+    pnl_ssids = [b"Cafe_Free_WiFi", b"Library_Guest", b"Station_Guest", b"Airport_Free", b"Hotel_Lobby"]
+    for idx, ssid in enumerate(pnl_ssids):
+        t = base_ts + 3.0 + idx * 0.45
+        frames.append(make_probe_req(victim, ssid, -52, timestamp=t))
+        frames.append(make_probe_resp(karma_bssid, victim, ssid, 6, -38, False, timestamp=t + 0.004))
+
+    # 6초: 클라이언트가 KARMA AP(Station_Guest)로 자동 Association
+    assoc_req = (
+        RadioTap(present="dBm_AntSignal", dBm_AntSignal=-50)
+        / Dot11(type=0, subtype=0, addr1=karma_bssid, addr2=victim, addr3=karma_bssid)
+        / Dot11AssoReq(cap=0x01)
+        / Dot11Elt(ID=0, info=b"Station_Guest")
+    )
+    assoc_req.time = base_ts + 6.0
+    assoc_resp = (
+        RadioTap(present="dBm_AntSignal", dBm_AntSignal=-38)
+        / Dot11(type=0, subtype=1, addr1=victim, addr2=karma_bssid, addr3=karma_bssid)
+        / Dot11AssoResp(cap=0x01, status=0, AID=1)
+    )
+    assoc_resp.time = base_ts + 6.012
+    frames.extend([assoc_req, assoc_resp])
+
+    # 7초: 통제 Probe (존재하지 않는 무작위 SSID 3건) → KARMA AP 거짓 응답 검증
+    for idx, test_ssid in enumerate((b"WFSAT_ProbeTest_A1B2", b"WFSAT_ProbeTest_C3D4", b"WFSAT_ProbeTest_E5F6")):
+        t = base_ts + 7.0 + idx * 0.25
+        frames.append(make_probe_req(sensor, test_ssid, -45, timestamp=t))
+        frames.append(make_probe_resp(karma_bssid, sensor, test_ssid, 6, -38, False, timestamp=t + 0.003))
+
+    frames.sort(key=lambda pkt: float(pkt.time))
+    return frames
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Generate synthetic 802.11 Beacon PCAP for et_detector.py")
+    parser = argparse.ArgumentParser(description="Generate synthetic 802.11 PCAP for et_detector.py")
     parser.add_argument("output", nargs="?", default="sample.pcap", help="output pcap path (default: sample.pcap)")
     parser.add_argument(
         "--scenario",
-        choices=("evil-twin", "beacon-flood", "beacon-flood-random"),
+        choices=("evil-twin", "beacon-flood", "beacon-flood-random", "karma"),
         default="evil-twin",
         help="sample traffic pattern to generate (default: evil-twin)",
     )
@@ -149,8 +239,10 @@ def main():
         frames = build_evil_twin_frames()
     elif args.scenario == "beacon-flood":
         frames = build_beacon_flood_frames(random_ssids=False)
-    else:
+    elif args.scenario == "beacon-flood-random":
         frames = build_beacon_flood_frames(random_ssids=True)
+    else:
+        frames = build_karma_frames()
 
     wrpcap(args.output, frames)
     print(f"[+] sample pcap created: {args.output}  (scenario={args.scenario}, frames={len(frames)})")

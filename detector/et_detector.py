@@ -49,6 +49,7 @@ try:
         Dot11AssoReq,
         Dot11AssoResp,
         Dot11Beacon,
+        Dot11ProbeReq,
         Dot11ProbeResp,
         Dot11ReassoReq,
         Dot11ReassoResp,
@@ -90,6 +91,13 @@ _SSID_TRAILING_NUM = re.compile(r"^(.*?)[\s_\-]*\d+$")
 # IE 지문 계산 시 제외할 가변 정보 요소 ID (SSID=0, DS=3, TIM=5, QBSS=11)
 _IE_FP_SKIP_IDS = {0, 3, 5, 11}
 
+# KARMA (S5): 단일 BSSID 가 서로 다른 여러 SSID 의 Probe Request 에 반복 응답
+KARMA_MIN_SSIDS = 3
+KARMA_SUSPECT_MIN_SSIDS = 2
+KARMA_PROBE_TEST_PREFIX = "WFSAT_ProbeTest_"
+KARMA_PAIR_WINDOW_MS = 2000
+KARMA_PAIR_LIMIT = 200
+
 # RSN AKM suite 식별자
 AKM_SAE = b"\x00\x0f\xac\x08"  # WPA3-SAE
 
@@ -121,9 +129,15 @@ class AccessPoint:
     s2_twin_bssid: bool = False
     s3_downgrade: bool = False
     s4_beacon_flood: bool = False  # beacon flood 그룹의 일원
+    s5_karma: bool = False         # 단일 BSSID 다중 SSID Probe Response (KARMA)
     # 부가 정보
     zero_width_found: list = field(default_factory=list)
     twin_of: list = field(default_factory=list)      # 쌍둥이로 지목된 상대 BSSID
+    beacon_ssids: set = field(default_factory=set)
+    probe_resp_ssids: set = field(default_factory=set)
+    unadvertised_probe_ssids: set = field(default_factory=set)
+    controlled_probe_ssids: set = field(default_factory=set)
+    probe_resp_count: int = 0
     score: float = 0.0
     status: str = STATUS_NORMAL
     reasons: list = field(default_factory=list)
@@ -306,18 +320,66 @@ ASSOCIATION_LAYERS = {
 
 def parse_pcap(path: str, beacon_timeline: dict | None = None,
                association_timeline: dict | None = None,
-               bin_new_bssids: dict | None = None) -> dict:
-    """pcap 을 스트리밍으로 읽어 BSSID 별 AccessPoint 를 구성."""
+               bin_new_bssids: dict | None = None,
+               karma_timeline: dict | None = None) -> dict:
+    """pcap 을 스트리밍으로 읽어 BSSID 별 AccessPoint 및 Probe 상관 정보를 구성."""
     aps: dict[str, AccessPoint] = {}
     seen_beacon_bssids: set[str] = set()
+    beacon_first: dict[tuple[str, str], int] = {}
+    recent_probes: list[dict] = []
+    frame_idx = 0
 
     with PcapReader(path) as reader:
         for pkt in reader:
+            frame_idx += 1
             if not pkt.haslayer(Dot11):
                 continue
             dot11 = pkt[Dot11]
+            timestamp_ms = int(pkt.time * 1000)
+
             if association_timeline is not None and dot11.type == 0 and dot11.subtype in ASSOCIATION_LAYERS:
                 record_association(association_timeline, pkt, dot11)
+
+            if pkt.haslayer(Dot11ProbeReq):
+                ssid_raw = extract_ssid(pkt)
+                ssid_norm = normalize_ssid(ssid_raw.decode("utf-8", errors="replace")) if ssid_raw else ""
+                client = (dot11.addr2 or "").lower()
+                if ssid_norm and client:
+                    probe_entry = {
+                        "frame": frame_idx,
+                        "timestamp_ms": timestamp_ms,
+                        "client": client,
+                        "ssid": ssid_norm,
+                        "is_controlled": ssid_norm.startswith(KARMA_PROBE_TEST_PREFIX),
+                    }
+                    recent_probes.append(probe_entry)
+                    if len(recent_probes) > 200:
+                        recent_probes.pop(0)
+                    if karma_timeline is not None:
+                        karma_timeline["directed_probes"] += 1
+                        if not probe_entry["is_controlled"]:
+                            exposed = karma_timeline["exposed_ssids"]
+                            if ssid_norm not in exposed and len(exposed) < 64:
+                                exposed.append(ssid_norm)
+                        else:
+                            ctrl_list = karma_timeline["controlled_ssids"]
+                            if ssid_norm not in ctrl_list and len(ctrl_list) < 32:
+                                ctrl_list.append(ssid_norm)
+                        if len(karma_timeline["pairs"]) < KARMA_PAIR_LIMIT:
+                            karma_timeline["pairs"].append({
+                                "req_frame": frame_idx,
+                                "req_time_ms": timestamp_ms,
+                                "client": client.upper(),
+                                "ssid": ssid_norm,
+                                "is_controlled": probe_entry["is_controlled"],
+                                "resp_frame": None,
+                                "resp_time_ms": None,
+                                "bssid": None,
+                                "latency_ms": None,
+                                "unadvertised": False,
+                            })
+                continue
+
             if not (pkt.haslayer(Dot11Beacon) or pkt.haslayer(Dot11ProbeResp)):
                 continue
 
@@ -332,32 +394,91 @@ def parse_pcap(path: str, beacon_timeline: dict | None = None,
                 aps[bssid] = ap
 
             ap.beacon_count += 1
-            timestamp_ms = int(pkt.time * 1000)
             ap.first_seen_ms = min(ap.first_seen_ms, timestamp_ms) if ap.first_seen_ms is not None else timestamp_ms
             ap.last_seen_ms = max(ap.last_seen_ms, timestamp_ms) if ap.last_seen_ms is not None else timestamp_ms
 
             ssid_raw, channel, enc, ie_fp = parse_beacon_elements(pkt)
+            frame_ssid = ssid_raw.decode("utf-8", errors="replace") if ssid_raw else ""
+            frame_ssid_norm = normalize_ssid(frame_ssid) if frame_ssid else ""
             if ssid_raw and not ap.ssid_raw:
                 ap.ssid_raw = ssid_raw
-                ap.ssid = ssid_raw.decode("utf-8", errors="replace")
-                ap.ssid_norm = normalize_ssid(ap.ssid)
+                ap.ssid = frame_ssid
+                ap.ssid_norm = frame_ssid_norm
 
             if ap.channel is None and channel is not None:
                 ap.channel = channel
             if not ap.ie_fingerprint and ie_fp:
                 ap.ie_fingerprint = ie_fp
 
-            is_beacon = beacon_timeline is not None and pkt.haslayer(Dot11Beacon)
-            if is_beacon:
-                is_new_beacon_bssid = bssid not in seen_beacon_bssids
-                if is_new_beacon_bssid:
-                    seen_beacon_bssids.add(bssid)
-                record_beacon(
-                    beacon_timeline, pkt, bssid, ssid_raw,
-                    channel if channel is not None else ap.channel,
-                    is_new_bssid=is_new_beacon_bssid,
-                    bin_new_bssids=bin_new_bssids,
-                )
+            if pkt.haslayer(Dot11Beacon):
+                if frame_ssid_norm:
+                    ap.beacon_ssids.add(frame_ssid_norm)
+                    beacon_first.setdefault((bssid, frame_ssid_norm), timestamp_ms)
+                if beacon_timeline is not None:
+                    is_new_beacon_bssid = bssid not in seen_beacon_bssids
+                    if is_new_beacon_bssid:
+                        seen_beacon_bssids.add(bssid)
+                    record_beacon(
+                        beacon_timeline, pkt, bssid, ssid_raw,
+                        channel if channel is not None else ap.channel,
+                        is_new_bssid=is_new_beacon_bssid,
+                        bin_new_bssids=bin_new_bssids,
+                    )
+            elif pkt.haslayer(Dot11ProbeResp):
+                ap.probe_resp_count += 1
+                if frame_ssid_norm:
+                    ap.probe_resp_ssids.add(frame_ssid_norm)
+                    dst = (dot11.addr1 or "").lower()
+                    matched = None
+                    for cand in reversed(recent_probes):
+                        dt = timestamp_ms - cand["timestamp_ms"]
+                        if dt < 0 or dt > KARMA_PAIR_WINDOW_MS:
+                            continue
+                        if cand["ssid"] != frame_ssid_norm:
+                            continue
+                        if cand["client"] == dst or not dst or dst == "ff:ff:ff:ff:ff:ff":
+                            matched = cand
+                            break
+                    if matched is None:
+                        for cand in reversed(recent_probes):
+                            dt = timestamp_ms - cand["timestamp_ms"]
+                            if 0 <= dt <= KARMA_PAIR_WINDOW_MS and cand["ssid"] == frame_ssid_norm:
+                                matched = cand
+                                break
+                    ref_ts = matched["timestamp_ms"] if matched is not None else timestamp_ms
+                    first_b = beacon_first.get((bssid, frame_ssid_norm))
+                    unadvertised = first_b is None or first_b > ref_ts
+                    if unadvertised:
+                        ap.unadvertised_probe_ssids.add(frame_ssid_norm)
+                    if frame_ssid_norm.startswith(KARMA_PROBE_TEST_PREFIX):
+                        ap.controlled_probe_ssids.add(frame_ssid_norm)
+                    if karma_timeline is not None:
+                        karma_timeline["probe_responses"] += 1
+                        latency_ms = max(0, timestamp_ms - matched["timestamp_ms"]) if matched is not None else None
+                        updated_existing = False
+                        if matched is not None:
+                            for pair in reversed(karma_timeline["pairs"]):
+                                if pair["req_frame"] == matched["frame"] and pair["resp_frame"] is None:
+                                    pair["resp_frame"] = frame_idx
+                                    pair["resp_time_ms"] = timestamp_ms
+                                    pair["bssid"] = bssid.upper()
+                                    pair["latency_ms"] = latency_ms
+                                    pair["unadvertised"] = unadvertised
+                                    updated_existing = True
+                                    break
+                        if not updated_existing and len(karma_timeline["pairs"]) < KARMA_PAIR_LIMIT:
+                            karma_timeline["pairs"].append({
+                                "req_frame": matched["frame"] if matched else None,
+                                "req_time_ms": matched["timestamp_ms"] if matched else timestamp_ms,
+                                "client": (dst or (matched["client"] if matched else "")).upper() or "—",
+                                "ssid": frame_ssid_norm,
+                                "is_controlled": frame_ssid_norm.startswith(KARMA_PROBE_TEST_PREFIX),
+                                "resp_frame": frame_idx,
+                                "resp_time_ms": timestamp_ms,
+                                "bssid": bssid.upper(),
+                                "latency_ms": latency_ms,
+                                "unadvertised": unadvertised,
+                            })
 
             # 암호화가 확정(비 UNKNOWN)이면 갱신. OPEN 오탐을 줄이려 한 번이라도
             # 암호화 요소가 잡히면 그 값을 우선한다.
@@ -545,7 +666,9 @@ def to_dashboard_rows(aps: dict) -> list:
                 "S2_twin_bssid": ap.s2_twin_bssid,
                 "S3_downgrade": ap.s3_downgrade,
                 "S4_beacon_flood": ap.s4_beacon_flood,
+                "S5_karma": ap.s5_karma,
             },
+            "responded_ssids": sorted(ap.probe_resp_ssids),
             "ssid_raw_hex": ap.ssid_raw.hex(),
             "reasons": ap.reasons,
         })
@@ -558,8 +681,8 @@ def build_findings(aps: dict) -> list:
     for ap in aps.values():
         if ap.status == STATUS_NORMAL:
             continue
-        # beacon flood 로만 걸린 AP 는 별도 집계 finding 으로 처리하므로 여기선 제외
-        if ap.s4_beacon_flood and not (
+        # beacon flood / karma 로만 걸린 AP 는 별도 집계 finding 으로 처리하므로 여기선 제외
+        if (ap.s4_beacon_flood or ap.s5_karma) and not (
                 ap.s1_zero_width or ap.s2_twin_bssid or ap.s3_downgrade):
             continue
         severity = "HIGH" if ap.status == STATUS_ATTACK else "MEDIUM"
@@ -716,6 +839,103 @@ def detect_beacon_flood(aps: dict, beacon_timeline: dict | None = None,
     return findings
 
 
+def detect_karma(aps: dict, karma_timeline: dict | None = None) -> list:
+    """KARMA (S5) 패턴을 탐지한다.
+    1) 단일 BSSID가 서로 다른 N개(기본 3개) 이상의 SSID Probe Request에 반복 응답
+    2) 단일 BSSID가 통제(존재하지 않는 무작위) Probe SSID에 거짓 응답
+    3) 단일 BSSID가 사전 Beacon 광고 없이 2개 이상 서로 다른 SSID에 응답(의심)"""
+    findings = []
+    responders_summary = []
+
+    for ap in aps.values():
+        if not ap.probe_resp_ssids:
+            continue
+        responded = sorted(ap.probe_resp_ssids)
+        unadv = sorted(ap.unadvertised_probe_ssids)
+        ctrl = sorted(ap.controlled_probe_ssids)
+        beaconed = sorted(ap.beacon_ssids)
+
+        is_high = len(responded) >= KARMA_MIN_SSIDS or len(ctrl) >= 1
+        is_medium = not is_high and len(responded) >= KARMA_SUSPECT_MIN_SSIDS and len(unadv) >= 1
+        verdict = "attack" if is_high else ("suspect" if is_medium else "normal")
+
+        responders_summary.append({
+            "bssid": ap.bssid.upper(),
+            "channel": ap.channel,
+            "rssi": ap.rssi,
+            "enc": ap.enc,
+            "beacon_ssids": beaconed,
+            "responded_ssids": responded,
+            "unadvertised_ssids": unadv,
+            "controlled_hits": ctrl,
+            "probe_resp_count": ap.probe_resp_count,
+            "verdict": verdict,
+        })
+
+        if not (is_high or is_medium):
+            continue
+
+        ap.s5_karma = True
+        if is_high:
+            ap.status = STATUS_ATTACK
+            score = round(min(1.0, 0.55 + 0.1 * len(responded) + (0.2 if ctrl else 0.0)), 3)
+            if ap.score < score:
+                ap.score = score
+        else:
+            if ap.status == STATUS_NORMAL:
+                ap.status = STATUS_SUSPECT
+            score = 0.45
+            if ap.score < score:
+                ap.score = score
+
+        reasons = [
+            f"S5: 단일 BSSID({ap.bssid.upper()})가 서로 다른 {len(responded)}개 SSID Probe Request에 응답함 "
+            f"(예시: {', '.join(responded[:5])})"
+        ]
+        if unadv:
+            reasons.append(
+                f"사전 Beacon 광고 없이 Probe Response로 응답한 SSID {len(unadv)}개: {', '.join(unadv[:5])}"
+            )
+        if ctrl:
+            reasons.append(
+                f"통제 Probe(존재하지 않는 테스트 SSID) {len(ctrl)}건에 거짓 응답함: {', '.join(ctrl[:3])}"
+            )
+        ap.reasons.extend(reasons)
+
+        findings.append({
+            "type": "KARMA",
+            "pattern": "multi-ssid-probe-response",
+            "severity": "HIGH" if is_high else "MEDIUM",
+            "ssid": f"{responded[0]} 외 {len(responded) - 1}개" if len(responded) > 1 else responded[0],
+            "suspect_bssid": ap.bssid.upper(),
+            "legit_bssid": [],
+            "channel": ap.channel,
+            "enc": ap.enc,
+            "score": score,
+            "count": len(responded),
+            "responded_ssids": responded,
+            "unadvertised_ssids": unadv,
+            "controlled_hits": ctrl,
+            "reasons": reasons,
+        })
+
+    responders_summary.sort(key=lambda r: (-len(r["responded_ssids"]), -r["probe_resp_count"]))
+    if karma_timeline is not None:
+        karma_timeline["responders"] = responders_summary
+        karma_timeline["metrics"] = {
+            "directed_probes": karma_timeline.get("directed_probes", 0),
+            "probe_responses": karma_timeline.get("probe_responses", 0),
+            "unique_probed_ssids": len(karma_timeline.get("exposed_ssids") or []),
+            "suspect_bssids": sum(1 for r in responders_summary if r["verdict"] != "normal"),
+            "max_ssids_per_bssid": max((len(r["responded_ssids"]) for r in responders_summary), default=0),
+            "controlled_sent": len(karma_timeline.get("controlled_ssids") or []),
+            "controlled_responded": len({s for r in responders_summary for s in r["controlled_hits"]}),
+        }
+
+    findings.sort(key=lambda f: (f["severity"] != "HIGH", -f["count"]))
+    return findings
+
+
 def print_report(aps: dict, findings: list) -> None:
     print("\n" + "=" * 64)
     print(" WFSAT Evil Twin Offline Analysis Report (P0)")
@@ -787,17 +1007,27 @@ def main() -> int:
     beacon_timeline = {"bins": [], "outside_window": 0}
     bin_new_bssids: dict[int, set[str]] = {}
     association_timeline = {"frames": [], "omitted": 0} if args.json else None
-    aps = parse_pcap(args.pcap, beacon_timeline, association_timeline, bin_new_bssids)
+    karma_timeline = {
+        "directed_probes": 0,
+        "probe_responses": 0,
+        "exposed_ssids": [],
+        "controlled_ssids": [],
+        "pairs": [],
+        "responders": [],
+        "metrics": {},
+    }
+    aps = parse_pcap(args.pcap, beacon_timeline, association_timeline, bin_new_bssids, karma_timeline)
     beacon_timeline["metrics"] = compute_beacon_metrics(aps, beacon_timeline)
     if association_timeline is not None:
         association_timeline["frames"].sort(key=lambda frame: frame["timestamp_ms"])
     apply_signals(aps)
     score_aps(aps)
-    # beacon flood 는 score_aps 뒤에 판정(멤버 상태/점수를 덮어써야 하므로).
+    # beacon flood / karma 는 score_aps 뒤에 판정(멤버 상태/점수를 덮어써야 하므로).
     bf_findings = detect_beacon_flood(aps, beacon_timeline, bin_new_bssids)
+    karma_findings = detect_karma(aps, karma_timeline)
 
     rows = to_dashboard_rows(aps)
-    findings = build_findings(aps) + bf_findings
+    findings = build_findings(aps) + bf_findings + karma_findings
     findings.sort(key=lambda f: (f["severity"] != "HIGH", -f.get("score", 0)))
 
     if not args.quiet:
@@ -807,10 +1037,10 @@ def main() -> int:
         out_path = Path(args.json)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         report = {"ap_table": rows, "findings": findings, "beacon_timeline": beacon_timeline,
-                  "association_timeline": association_timeline}
+                  "association_timeline": association_timeline, "karma_timeline": karma_timeline}
         if args.scenario:
             report["scenario"] = args.scenario
-        if args.scenario == "beacon-flood":
+        if args.scenario in ("beacon-flood", "karma"):
             report["capture_source"] = beacon_capture_source(capture_path, log_dir)
         with out_path.open("w", encoding="utf-8") as fh:
             json.dump(report, fh, ensure_ascii=False, indent=2)

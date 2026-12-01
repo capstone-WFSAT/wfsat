@@ -737,12 +737,49 @@
     `, `${data.routeLabel}. 단말 ARP 테이블 ${data.clientEntry.ip}는 ${data.clientEntry.mac}(${data.clientEntry.badge}), 게이트웨이 ARP 테이블 ${data.gatewayEntry.ip}는 ${data.gatewayEntry.mac}(${data.gatewayEntry.badge}). ${data.ttl}.`);
   }
 
+  function renderKarmaProbe(signature, data) {
+    const status = data.status || "normal";
+    const probes = Array.isArray(data.probes) ? data.probes : [];
+    const metaHtml = (data.meta || []).map((item) => `<span class="arp-meta-pill">${escapeHtml(item)}</span>`).join("");
+    const probeRows = probes.map((p) => {
+      const cls = p.status === "attack" ? "state-poisoned" : p.status === "defense" ? "state-protected" : p.status === "warning" ? "state-warning" : "state-normal";
+      return `
+        <div class="karma-sig-row ${cls}">
+          <code>${escapeHtml(p.ssid)}</code>
+          <span class="karma-sig-arrow" aria-hidden="true">→</span>
+          <span class="mono">${escapeHtml(p.responder)}</span>
+        </div>
+      `;
+    }).join("");
+
+    setSignatureBody(signature.title, `
+      <div class="arp-route-bar status-${escapeHtml(status)}">
+        <div class="arp-route-main">
+          <span class="arp-route-badge status-${escapeHtml(status)}">${escapeHtml(data.badge || "")}</span>
+          <strong class="arp-route-path">${escapeHtml(data.headline || "")}</strong>
+        </div>
+        <div class="arp-route-meta">${metaHtml}</div>
+      </div>
+      <div class="karma-sig-grid">
+        <article class="ap-card arp-cache-card state-${status === "attack" ? "poisoned" : status === "defense" ? "protected" : "normal"}">
+          <header class="ap-card-head">
+            <strong>Directed Probe → 응답 매핑</strong>
+            <span class="arp-state-chip state-${status === "attack" ? "poisoned" : status === "defense" ? "protected" : "normal"}">응답 SSID ${escapeHtml(data.respondedCount ?? 0)}개</span>
+          </header>
+          <p class="arp-owner-sub">주요 응답 BSSID <code>${escapeHtml(data.responderBssid || "—")}</code></p>
+          <div class="karma-sig-list">${probeRows}</div>
+        </article>
+      </div>
+    `, `${data.headline}. 응답 BSSID ${data.responderBssid}. ${data.note || ""}`);
+  }
+
   function renderSignature(scenario) {
     const signature = scenario.signature;
     const panel = elements.signaturePanel;
     const renderers = {
       "ap-compare": renderApCompare,
-      "arp-cache": renderArpCache
+      "arp-cache": renderArpCache,
+      "karma-probe": renderKarmaProbe
     };
     const data = signature && Array.isArray(signature.phases) ? signature.phases[state.phaseIndex] : null;
     const renderer = signature ? renderers[signature.type] : null;
@@ -1054,8 +1091,10 @@
   let practiceSession = null;
   let practiceEnabled = false;
   let practiceBusy = false;
+  let lastLiveDetections = null;
   const evilPractice = window.WFSATEvilPractice;
   const arpPractice = window.WFSATArpPractice;
+  const karmaPractice = window.WFSATKarmaPractice;
 
   (function initLiveMode() {
     const LIVE_ENDPOINT = "/api/state";
@@ -1207,7 +1246,8 @@
           sig.S1_zero_width ? "S1" : null,
           sig.S2_twin_bssid ? "S2" : null,
           sig.S3_downgrade ? "S3" : null,
-          sig.S4_beacon_flood ? (isBeaconFlood ? "S4" : "BF") : null
+          sig.S4_beacon_flood ? (isBeaconFlood ? "S4" : "BF") : null,
+          sig.S5_karma ? "S5" : null
         ].filter(Boolean).join(" ") || "—";
         const score = (typeof ap.score === "number") ? ap.score.toFixed(2) : (ap.score || "—");
         return `<tr class="detect-tone-${tone}">
@@ -1233,6 +1273,7 @@
       const evilSession = state.scenarioId === "arp-spoofing" ? null : practiceSession;
       evilPractice.render(document, evilSession, practiceEnabled, practiceBusy);
       arpPractice?.render(document, practiceSession, practiceEnabled, practiceBusy);
+      karmaPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
     }
     let previousAssociationTimeline = "";
 
@@ -1351,6 +1392,7 @@
     function renderLive(data) {
       window.__wfsatLive = data; // Console help shares the selected scenario's data.
       practiceSession = data?.practice || null;
+      lastLiveDetections = data?.detections || null;
       const sessionCards = data?.detections?.source === "practice";
       $("liveEventsHeading").textContent = sessionCards ? "현재 세션 패킷 이벤트" : "실습 호스트 이벤트";
       $("liveElapsedLabel").textContent = sessionCards ? "세션 경과 시간" : "경과 시간";
@@ -1501,7 +1543,8 @@
       "bash evil_twin/lab_victim_ap.sh", "bash evil_twin/et_scan.sh",
       "bash evil_twin/et_sniffing_attack.sh", "python3 detector/et_detector.py",
       "bash beacon_flood/et_beacon_flood.sh", "bash beacon_flood/et_capture.sh",
-      "session start", "session stop-attack", "session stop"
+      "bash karma/et_karma_attack.sh",
+      "session start", "session attack", "session probe-test", "session stop-attack", "session stop"
     ];
     const ranStepsByScenario = new Map();
 
@@ -1628,9 +1671,14 @@
       const evilSession = state.scenarioId === "arp-spoofing" ? null : practiceSession;
       evilPractice.render(document, evilSession, practiceEnabled, practiceBusy);
       arpPractice?.render(document, practiceSession, practiceEnabled, practiceBusy);
+      karmaPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       const beaconAnalyzeBtn = $("beaconAnalyzeBtn");
       if (beaconAnalyzeBtn) {
         beaconAnalyzeBtn.disabled = practiceBusy || !practiceEnabled || !!commandInfo?.report_only;
+      }
+      const karmaAnalyzeBtn = $("karmaAnalyzeBtn");
+      if (karmaAnalyzeBtn) {
+        karmaAnalyzeBtn.disabled = practiceBusy || !practiceEnabled || !!commandInfo?.report_only;
       }
     }
     document.addEventListener("wfsat:practicestate", updateNormalApControls);
@@ -1638,9 +1686,14 @@
       if ($("beaconAnalyzeBtn").disabled) return;
       runCommand("detect");
     });
+    $("karmaAnalyzeBtn")?.addEventListener("click", () => {
+      if ($("karmaAnalyzeBtn").disabled) return;
+      runCommand("detect");
+    });
     for (const [id, action] of [
       ["evilApReset", "stop"],
       ["arpStartBtn", "start"], ["arpAttackBtn", "attack"], ["arpStopAttackBtn", "stop-attack"], ["arpStopBtn", "stop"],
+      ["karmaStartBtn", "start"], ["karmaAttackBtn", "attack"], ["karmaProbeTestBtn", "probe-test"], ["karmaStopAttackBtn", "stop-attack"], ["karmaStopBtn", "stop"],
       ["practiceStart", "start"], ["practiceStop", "stop"]
     ]) {
       $(id)?.addEventListener("click", () => {
@@ -1820,9 +1873,57 @@
       }
     ];
 
+    // ── 트랙 4: KARMA (가상 랩 자동 지원) ─────────────────
+    const STEPS_KARMA = [
+      {
+        key: "start", stage: "setup", name: "캡처·PNL 준비",
+        title: "① KARMA 세션 시작 (캡처 + 가상 PNL 단말)",
+        desc: "유휴 어댑터 2개(없으면 mac80211_hwsim 3라디오 + 격리 가상 단말 자동 생성)를 배정하고 Directed Probe Request 정상 기준을 확보합니다. (Kali CLI: sudo python3 -m practice.karma_lab)",
+        actions: [{ cmd: "session start", desc: "KARMA 실습 세션 + 무선 캡처 시작" }],
+        status: () => practiceSession?.scenario === "karma" && practiceSession?.active ? "무선 캡처 실행 중 · Directed Probe 정상 기준 확보 대기" : "아직 시작 전입니다.",
+        done: () => !!(practiceSession?.scenario === "karma" && practiceSession?.evidence?.baseline)
+      },
+      {
+        key: "attack", stage: "attack", name: "KARMA 실행",
+        title: "② KARMA AP (airbase-ng -P) 시작",
+        desc: "정상 기준이 확보되면 모든 Probe Request에 응답하는 KARMA AP와 DHCP(at0)를 실행합니다. 단일 BSSID가 여러 저장 SSID에 반복 응답하는지 확인하세요.",
+        actions: [{ cmd: "session attack", desc: "KARMA AP (모든 Probe 응답) 실행" }],
+        status: () => "정상 PNL 기준 확보 완료 · 이제 session attack으로 KARMA AP를 시작하세요.",
+        done: () => !!(practiceSession?.scenario === "karma" && (practiceSession?.evidence?.attack_at || practiceSession?.evidence?.suspect_bssid_count > 0))
+      },
+      {
+        key: "probe_test", stage: "detect", name: "통제 Probe 검증",
+        title: "③ 통제 Probe(가짜 SSID 3건) 능동 검증",
+        desc: "존재하지 않는 무작위 SSID(WFSAT_ProbeTest_*)를 송출해 의심 BSSID가 거짓 응답하는지 직접 증명합니다.",
+        actions: [{ cmd: "session probe-test", desc: "통제 Probe 3건 송출 (KARMA 확정 검증)" }],
+        status: () => {
+          const ev = practiceSession?.scenario === "karma" ? practiceSession?.evidence : null;
+          return ev?.controlled_sent ? `통제 Probe ${ev.controlled_responded || 0}/${ev.controlled_sent} 응답 관측됨.` : "session probe-test 로 무작위 SSID 응답 여부를 검증하세요.";
+        },
+        done: () => !!(practiceSession?.scenario === "karma" && practiceSession?.evidence?.controlled_responded > 0)
+      },
+      {
+        key: "stop_attack", stage: "defense", name: "공격 중지·복구",
+        title: "④ 공격만 중지하고 복구 관측",
+        desc: "KARMA AP만 중지하고 무선 캡처는 유지해 새 Probe Request에 더 이상 거짓 응답이 오지 않는지 확인합니다.",
+        actions: [{ cmd: "session stop-attack", desc: "KARMA AP만 중지 (캡처 유지)" }, { cmd: "detect", desc: "최신 세션 PCAP S5 오프라인 분석" }],
+        status: () => practiceSession?.attack_status === "stopped" ? "공격이 중지되었습니다. 전체 종료로 장치를 복원하세요." : "session stop-attack 으로 공격만 중지해 복구를 확인하세요.",
+        done: () => !!(practiceSession?.scenario === "karma" && practiceSession?.evidence?.attack_at && practiceSession?.attack_status === "stopped")
+      },
+      {
+        key: "cleanup", stage: "defense", name: "전체 종료",
+        title: "⑤ 세션 전체 종료 및 S5 자동 분석",
+        desc: "모든 프로세스와 가상 랩/어댑터를 복원하고 radio.pcapng에 대해 자동으로 S5 오프라인 분석을 완료합니다.",
+        actions: [{ cmd: "session stop", desc: "전체 종료 · 최종 S5 분석 · 장치 복원" }],
+        status: () => "session stop 으로 정리한 뒤 보존된 PCAP과 S5 분석 결과를 확인하세요.",
+        done: () => false
+      }
+    ];
+
     const TRACKS = {
       evil: { label: "Evil Twin (스니핑)", steps: STEPS_EVIL },
       beacon: { label: "Beacon Flood", steps: STEPS_BEACON },
+      karma: { label: "KARMA (Probe 응답 위장)", steps: STEPS_KARMA },
       arp: { label: "ARP 스푸핑 (격리 가상망)", steps: STEPS_ARP }
     };
 
@@ -1943,9 +2044,9 @@
         appendConsoleRecord(hint);
         return;
       }
-      const defaultTrack = { "evil-twin": "evil", "beacon-flood": "beacon", "arp-spoofing": "arp" }[state.scenarioId];
+      const defaultTrack = { "evil-twin": "evil", "beacon-flood": "beacon", "karma": "karma", "arp-spoofing": "arp" }[state.scenarioId];
       const selectedTrack = forceTrack || defaultTrack;
-      const guideScenario = { evil: "evil-twin", beacon: "beacon-flood", arp: "arp-spoofing" }[selectedTrack] || state.scenarioId;
+      const guideScenario = { evil: "evil-twin", beacon: "beacon-flood", karma: "karma", arp: "arp-spoofing" }[selectedTrack] || state.scenarioId;
       const progress = readState(guideScenario);
 
       const wrap = document.createElement("div");
@@ -2015,7 +2116,7 @@
       const hint = document.createElement("p");
       hint.className = "exec-help-hint";
       hint.textContent = idx < steps.length - 1
-        ? "이 단계를 마치면 다음에 help 를 입력할 때 다음 단계를 안내합니다. (다른 공격: help evil / help beacon · 처음부터: reset)"
+        ? "이 단계를 마치면 다음에 help 를 입력할 때 다음 단계를 안내합니다. (다른 공격: help evil / help beacon / help karma / help arp · 처음부터: reset)"
         : "마지막 단계입니다. 처음부터 다시 하려면 reset 을 입력하세요.";
       now.appendChild(hint);
 
@@ -2041,8 +2142,8 @@
         printHelp();
         return;
       }
-      // help evil / help beacon → 특정 공격 트랙 강제
-      const mHelp = low.match(/^(?:help|도움말|\?)\s+(evil|beacon|arp)$/);
+      // help evil / help beacon / help karma / help arp → 특정 공격 트랙 강제
+      const mHelp = low.match(/^(?:help|도움말|\?)\s+(evil|beacon|karma|arp)$/);
       if (mHelp) {
         input.value = "";
         printHelp(mHelp[1]);

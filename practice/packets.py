@@ -46,6 +46,19 @@ def number(value, default=None):
         return default
 
 
+def decode_ssid(ssid_raw):
+    """Decode TShark wlan.ssid (hex or plain text) into a clean SSID string."""
+    if not ssid_raw:
+        return ""
+    if ssid_raw == "<MISSING>":
+        return ""
+    try:
+        ssid = bytes.fromhex(ssid_raw.replace(":", "")).decode("utf-8", "replace")
+    except ValueError:
+        ssid = ssid_raw
+    return ssid.rstrip("\x00").strip()
+
+
 def public_ip(value):
     try:
         return ipaddress.ip_address(value).is_global
@@ -87,6 +100,7 @@ def decode(fields, line, source, filename):
     return {"id": f"{source}:{frame}", "source": source, "file": filename,
             "frame": frame, "time": timestamp, "label": label, "type": kind,
             "subtype": subtype, "bssid": raw.get("wlan.bssid", "").lower(),
+            "ssid": decode_ssid(raw.get("wlan.ssid", "")),
             "src": raw.get("wlan.sa", raw.get("eth.src", "")).lower(),
             "dst": raw.get("wlan.da", raw.get("eth.dst", "")).lower(),
             "tx": raw.get("wlan.ta", "").lower(), "rx": raw.get("wlan.ra", "").lower(),
@@ -569,4 +583,561 @@ class ArpEvidence:
             "gateway_poisoned": gateway_poisoned,
             "ttl_dropped": ttl_dropped,
             "visible_frame_limit": self.frames.maxlen,
+        }
+
+
+KARMA_PROBE_TEST_PREFIX = "WFSAT_ProbeTest_"
+KARMA_SUSPECT_MIN_SSIDS = 2
+KARMA_ATTACK_MIN_SSIDS = 3
+KARMA_PAIR_WINDOW_MS = 2000
+
+
+class KarmaEvidence:
+    """Bounded, packet-attributed evidence for KARMA (Probe Response spoofing) labs."""
+
+    def __init__(self, started=0, devices=None, *, require_directed_probe=True):
+        self.started = started
+        self.attack_at = None
+        self.baseline = None
+        self.devices = deepcopy(devices) if devices else {}
+        self.require_directed_probe = require_directed_probe
+        self.frames = deque(maxlen=400)
+        self.association_frames = deque(maxlen=100)
+        self.association_count = 0
+        self.events = deque(maxlen=100)
+        self.event_frames = {}
+        self.counts = Counter()
+        self.post_counts = Counter()
+        self.sources = {}
+        self.aps = {}
+        self.beacon_ssids = {}       # bssid -> set[ssid]
+        self.beacon_first = {}       # (bssid, ssid) -> timestamp_ms
+        self.directed_probes = {}    # client_mac -> {mac, ssids, count, first, last, ref}
+        self.responders = {}         # bssid -> responder telemetry dict
+        self.probe_pairs = deque(maxlen=120)
+        self.controlled_probes = {}  # test_ssid -> {ssid, sent_at, req_ref, responses: [{bssid, time, latency_ms, ref}]}
+        self.clients = {}            # client_mac -> assoc/dhcp/data link info
+        self._recent_probes = deque(maxlen=200)
+        self._seen = deque(maxlen=2000)
+        self._seen_set = set()
+        self._announced_suspect = set()
+        self._announced_karma = set()
+        self._announced_controlled = set()
+        self._announced_lured = set()
+        self._announced_dhcp = set()
+
+    @staticmethod
+    def _is_unicast(mac):
+        try:
+            return len(mac) == 17 and not (int(mac[:2], 16) & 1)
+        except ValueError:
+            return False
+
+    def _add_event(self, timestamp, text, ref=None, frame=None):
+        if ref and any(e.get("ref") == ref and e.get("text") == text for e in self.events):
+            return
+        self.events.append({
+            "time": timestamp,
+            "text": text,
+            "ref": ref,
+            "source": frame["source"] if frame else "karma",
+            "file": frame["file"] if frame else "radio.pcapng",
+            "frame": frame["frame"] if frame else None,
+        })
+        if ref and frame is not None:
+            self.event_frames[ref] = frame
+            refs = {ev.get("ref") for ev in self.events if ev.get("ref")}
+            self.event_frames = {k: v for k, v in self.event_frames.items() if k in refs}
+
+    def _all_exposed_ssids(self):
+        seen = []
+        for info in self.directed_probes.values():
+            for ssid in info["ssids"]:
+                if not ssid.startswith(KARMA_PROBE_TEST_PREFIX) and ssid not in seen:
+                    seen.append(ssid)
+        return seen
+
+    def _max_ssids_per_bssid(self):
+        return max((len(r["responded_ssids"]) for r in self.responders.values()), default=0)
+
+    def _suspect_responders(self):
+        return [
+            r for r in self.responders.values()
+            if len(r["responded_ssids"]) >= KARMA_ATTACK_MIN_SSIDS
+            or (len(r["responded_ssids"]) >= KARMA_SUSPECT_MIN_SSIDS and len(r["unadvertised_ssids"]) >= 1)
+            or len(r["controlled_hits"]) >= 1
+        ]
+
+    def _maybe_baseline(self, packet, *, from_directed_probe=False):
+        if self.baseline or self.attack_at:
+            return
+        if self.require_directed_probe and not from_directed_probe:
+            return
+        if not from_directed_probe:
+            radio = self.sources.get("radio", {})
+            if radio.get("count", 0) < 3 and (packet["time"] - self.started) < 4000:
+                return
+        exposed = self._all_exposed_ssids()
+        self.baseline = {
+            "time": packet["time"],
+            "ref": packet["id"],
+            "directed_probe_count": self.counts["Probe Request"],
+            "probe_response_count": self.counts["Probe Response"],
+            "exposed_ssids": list(exposed),
+            "max_ssids_per_bssid": self._max_ssids_per_bssid(),
+            "suspect_bssid_count": len(self._suspect_responders()),
+            "lured_client_count": len(self._lured_clients()),
+            "counts": dict(self.counts),
+        }
+        reason = (
+            f"정상 PNL 탐색 기준 자동 확보 · Directed Probe ({', '.join(exposed[:3])}) · 응답 KARMA AP 없음"
+            if exposed
+            else "정상 무선 캡처 기준 자동 확보 · Directed Probe 관측 대기"
+        )
+        self._add_event(packet["time"], reason, ref=packet["id"], frame=packet)
+
+    def _client(self, mac):
+        if mac not in self.clients and len(self.clients) >= 256:
+            return None
+        return self.clients.setdefault(mac, {
+            "mac": mac,
+            "associated_bssid": None,
+            "associated_ssid": None,
+            "assoc_status": None,
+            "assoc_ref": None,
+            "assoc_at": None,
+            "dhcp_ip": None,
+            "dhcp_gateway": None,
+            "dhcp_ref": None,
+            "dhcp_at": None,
+            "data_count": 0,
+            "data_bssid": None,
+            "last": 0,
+        })
+
+    def _lured_clients(self):
+        suspect_bssids = {r["bssid"] for r in self._suspect_responders()}
+        out = []
+        for c in self.clients.values():
+            bssid = c.get("associated_bssid") or c.get("data_bssid")
+            if c.get("dhcp_ip") or (bssid and (bssid in suspect_bssids or (self.attack_at and (c.get("assoc_at") or 0) >= self.attack_at))):
+                out.append(c)
+        return out
+
+    def _record_beacon(self, p, ssid):
+        bssid = p["bssid"]
+        if not bssid:
+            return
+        raw = p["fields"]
+        if ssid:
+            self.beacon_ssids.setdefault(bssid, set()).add(ssid)
+            key = (bssid, ssid)
+            if key not in self.beacon_first:
+                self.beacon_first[key] = p["time"]
+            if bssid in self.responders:
+                self.responders[bssid]["beacon_ssids"] = sorted(self.beacon_ssids[bssid])
+        if bssid not in self.aps and len(self.aps) >= 256:
+            return
+        old = self.aps.get(bssid, {})
+        self.aps[bssid] = {
+            "bssid": bssid,
+            "ssid": ssid or old.get("ssid", ""),
+            "channel": number(raw.get("wlan.ds.current_channel")) or old.get("channel"),
+            "rssi": number(raw.get("radiotap.dbm_antsignal")) or old.get("rssi"),
+            "security": "RSN" if raw.get("wlan.rsn.version") else "Privacy" if (number(raw.get("wlan.fixed.capabilities"), 0) & 0x10) else "OPEN",
+            "first": old.get("first", p["time"]),
+            "last": p["time"],
+            "count": old.get("count", 0) + 1,
+            "ref": p["id"],
+        }
+
+    def _record_probe_req(self, p, ssid):
+        if not ssid:
+            return
+        client = p.get("tx") or p.get("src") or ""
+        if not self._is_unicast(client):
+            return
+        is_test = ssid.startswith(KARMA_PROBE_TEST_PREFIX)
+        if not is_test:
+            if client not in self.directed_probes and len(self.directed_probes) < 256:
+                self.directed_probes[client] = {
+                    "mac": client, "ssids": [], "count": 0,
+                    "first": p["time"], "last": p["time"], "ref": p["id"],
+                }
+            info = self.directed_probes.get(client)
+            if info is not None:
+                info["count"] += 1
+                info["last"] = p["time"]
+                info["ref"] = p["id"]
+                if ssid not in info["ssids"] and len(info["ssids"]) < 32:
+                    info["ssids"].append(ssid)
+                    self._add_event(p["time"], f"PNL Directed Probe 관측 · {client} → '{ssid}'", ref=p["id"], frame=p)
+        else:
+            if ssid not in self.controlled_probes and len(self.controlled_probes) < 32:
+                self.controlled_probes[ssid] = {
+                    "ssid": ssid, "client": client, "sent_at": p["time"],
+                    "req_ref": p["id"], "responses": [],
+                }
+                self._add_event(p["time"], f"통제 Probe 송출 · 가짜 SSID '{ssid}'", ref=p["id"], frame=p)
+
+        pair = {
+            "req_id": p["id"],
+            "req_frame": p["frame"],
+            "req_time": p["time"],
+            "client": client,
+            "ssid": ssid,
+            "is_controlled": is_test,
+            "resp_id": None,
+            "resp_frame": None,
+            "resp_time": None,
+            "bssid": None,
+            "latency_ms": None,
+            "unadvertised": False,
+            "suspect_bssid": False,
+        }
+        self.probe_pairs.append(pair)
+        self._recent_probes.append(pair)
+        self._maybe_baseline(p, from_directed_probe=not is_test)
+
+    def _record_probe_resp(self, p, ssid):
+        bssid = p["bssid"]
+        if not bssid or not ssid:
+            return
+        raw = p["fields"]
+        dst = p.get("rx") or p.get("dst") or ""
+        is_test = ssid.startswith(KARMA_PROBE_TEST_PREFIX)
+
+        # Match against the latest Directed Probe Request for this SSID.
+        matched = None
+        for candidate in reversed(self._recent_probes):
+            dt = p["time"] - candidate["req_time"]
+            if dt < 0 or dt > KARMA_PAIR_WINDOW_MS:
+                continue
+            if candidate["ssid"] != ssid:
+                continue
+            if candidate["client"] == dst or not self._is_unicast(dst):
+                matched = candidate
+                break
+        if matched is None:
+            for candidate in reversed(self._recent_probes):
+                dt = p["time"] - candidate["req_time"]
+                if 0 <= dt <= KARMA_PAIR_WINDOW_MS and candidate["ssid"] == ssid:
+                    matched = candidate
+                    break
+
+        first_beacon = self.beacon_first.get((bssid, ssid))
+        # A KARMA responder often starts beaconing a probed SSID *after* receiving the probe (-C).
+        # If no beacon for this SSID existed before the probe (or before this response), mark unadvertised.
+        ref_time = matched["req_time"] if matched is not None else p["time"]
+        unadvertised = first_beacon is None or first_beacon > ref_time
+
+        if bssid not in self.responders and len(self.responders) >= 256:
+            return
+        resp = self.responders.get(bssid)
+        if resp is None:
+            resp = {
+                "bssid": bssid,
+                "channel": number(raw.get("wlan.ds.current_channel")),
+                "rssi": number(raw.get("radiotap.dbm_antsignal")),
+                "security": "RSN" if raw.get("wlan.rsn.version") else "Privacy" if (number(raw.get("wlan.fixed.capabilities"), 0) & 0x10) else "OPEN",
+                "beacon_ssids": sorted(self.beacon_ssids.get(bssid, set())),
+                "responded_ssids": [],
+                "unadvertised_ssids": [],
+                "controlled_hits": [],
+                "probe_resp_count": 0,
+                "matched_count": 0,
+                "latency_sum_ms": 0.0,
+                "avg_latency_ms": None,
+                "first": p["time"],
+                "last": p["time"],
+                "ref": p["id"],
+            }
+            self.responders[bssid] = resp
+        resp["probe_resp_count"] += 1
+        resp["last"] = p["time"]
+        resp["ref"] = p["id"]
+        ch = number(raw.get("wlan.ds.current_channel"))
+        if ch is not None:
+            resp["channel"] = ch
+        rssi = number(raw.get("radiotap.dbm_antsignal"))
+        if rssi is not None and (resp["rssi"] is None or rssi > resp["rssi"]):
+            resp["rssi"] = rssi
+        if ssid not in resp["responded_ssids"] and len(resp["responded_ssids"]) < 64:
+            resp["responded_ssids"].append(ssid)
+        if unadvertised and ssid not in resp["unadvertised_ssids"] and len(resp["unadvertised_ssids"]) < 64:
+            resp["unadvertised_ssids"].append(ssid)
+        if is_test and ssid not in resp["controlled_hits"]:
+            resp["controlled_hits"].append(ssid)
+
+        latency_ms = None
+        if matched is not None:
+            latency_ms = round(max(0.0, p["time"] - matched["req_time"]), 1)
+            resp["matched_count"] += 1
+            resp["latency_sum_ms"] += latency_ms
+            resp["avg_latency_ms"] = round(resp["latency_sum_ms"] / resp["matched_count"], 1)
+
+        is_suspect = (
+            len(resp["responded_ssids"]) >= KARMA_ATTACK_MIN_SSIDS
+            or (len(resp["responded_ssids"]) >= KARMA_SUSPECT_MIN_SSIDS and len(resp["unadvertised_ssids"]) >= 1)
+            or len(resp["controlled_hits"]) >= 1
+        )
+        if matched is not None and matched["resp_id"] is None:
+            matched["resp_id"] = p["id"]
+            matched["resp_frame"] = p["frame"]
+            matched["resp_time"] = p["time"]
+            matched["bssid"] = bssid
+            matched["latency_ms"] = latency_ms
+            matched["unadvertised"] = unadvertised
+            matched["suspect_bssid"] = is_suspect
+        else:
+            self.probe_pairs.append({
+                "req_id": matched["req_id"] if matched else None,
+                "req_frame": matched["req_frame"] if matched else None,
+                "req_time": matched["req_time"] if matched else p["time"],
+                "client": dst if self._is_unicast(dst) else (matched["client"] if matched else "—"),
+                "ssid": ssid,
+                "is_controlled": is_test,
+                "resp_id": p["id"],
+                "resp_frame": p["frame"],
+                "resp_time": p["time"],
+                "bssid": bssid,
+                "latency_ms": latency_ms,
+                "unadvertised": unadvertised,
+                "suspect_bssid": is_suspect,
+            })
+
+        if is_test:
+            entry = self.controlled_probes.setdefault(ssid, {
+                "ssid": ssid, "client": dst, "sent_at": matched["req_time"] if matched else p["time"],
+                "req_ref": matched["req_id"] if matched else None, "responses": [],
+            })
+            if not any(r["bssid"] == bssid for r in entry["responses"]):
+                entry["responses"].append({"bssid": bssid, "time": p["time"], "latency_ms": latency_ms, "ref": p["id"]})
+            ann_key = (bssid, ssid)
+            if ann_key not in self._announced_controlled:
+                self._announced_controlled.add(ann_key)
+                lat_txt = f" ({latency_ms}ms)" if latency_ms is not None else ""
+                self._add_event(
+                    p["time"],
+                    f"통제 Probe 거짓 응답 검증 · '{ssid}' ← {bssid}{lat_txt}",
+                    ref=p["id"],
+                    frame=p,
+                )
+
+        if len(resp["responded_ssids"]) >= KARMA_ATTACK_MIN_SSIDS and bssid not in self._announced_karma:
+            self._announced_karma.add(bssid)
+            self._add_event(
+                p["time"],
+                f"KARMA 다중 SSID 응답 탐지(S5) · {bssid} → {len(resp['responded_ssids'])}개 SSID ({', '.join(resp['responded_ssids'][:3])})",
+                ref=p["id"],
+                frame=p,
+            )
+        elif len(resp["responded_ssids"]) >= KARMA_SUSPECT_MIN_SSIDS and unadvertised and bssid not in self._announced_suspect:
+            self._announced_suspect.add(bssid)
+            self._add_event(
+                p["time"],
+                f"미광고 다중 SSID 응답 의심 · {bssid} → {', '.join(resp['responded_ssids'][:2])}",
+                ref=p["id"],
+                frame=p,
+            )
+
+        # Backfill suspect flag on earlier pairs from the same BSSID.
+        if is_suspect:
+            for pair in self.probe_pairs:
+                if pair["bssid"] == bssid:
+                    pair["suspect_bssid"] = True
+
+        # Keep aps inventory updated for detection table parity.
+        if bssid not in self.aps and len(self.aps) < 256:
+            self.aps[bssid] = {
+                "bssid": bssid, "ssid": ssid, "channel": resp["channel"],
+                "rssi": resp["rssi"], "security": resp["security"],
+                "first": p["time"], "last": p["time"], "count": 1, "ref": p["id"],
+            }
+        elif bssid in self.aps:
+            self.aps[bssid]["last"] = p["time"]
+            self.aps[bssid]["count"] += 1
+
+    def _record_assoc_and_data(self, p):
+        bssid = p["bssid"]
+        if not bssid:
+            return
+        if p["type"] == 0 and p["subtype"] in (0, 1, 2, 3):
+            self.association_frames.append(p)
+            self.association_count += 1
+        tx, rx = p.get("tx") or p["src"], p.get("rx") or p["dst"]
+        mac = tx if tx != bssid else rx
+        if not self._is_unicast(mac):
+            return
+        c = self._client(mac)
+        if c is None:
+            return
+        c["last"] = p["time"]
+        if p["type"] == 0 and p["subtype"] in (0, 2):
+            if p.get("ssid"):
+                c["associated_ssid"] = p["ssid"]
+        elif p["type"] == 0 and p["subtype"] in (1, 3):
+            c["assoc_status"] = p["status"]
+            if p["status"] == 0:
+                c["associated_bssid"] = bssid
+                c["assoc_ref"] = p["id"]
+                c["assoc_at"] = p["time"]
+                key = (mac, bssid)
+                if key not in self._announced_lured:
+                    self._announced_lured.add(key)
+                    ssid_part = f" ('{c['associated_ssid']}')" if c.get("associated_ssid") else ""
+                    self._add_event(
+                        p["time"],
+                        f"클라이언트 연결 수락 · {mac} → {bssid}{ssid_part}",
+                        ref=p["id"],
+                        frame=p,
+                    )
+        elif p["type"] == 2 and p["subtype"] not in (4, 12):
+            c["data_count"] += 1
+            c["data_bssid"] = bssid
+
+    def _record_dhcp(self, p):
+        f = p["fields"]
+        dhcp_mac = f.get("dhcp.hw.mac_addr", "").lower()
+        if number(f.get("dhcp.option.dhcp")) == 5 and self._is_unicast(dhcp_mac):
+            c = self._client(dhcp_mac)
+            if c is None:
+                return
+            ip_addr = f.get("dhcp.ip.your")
+            gw = f.get("dhcp.option.router")
+            c["dhcp_ip"] = ip_addr
+            c["dhcp_gateway"] = gw
+            c["dhcp_ref"] = p["id"]
+            c["dhcp_at"] = p["time"]
+            c["last"] = p["time"]
+            key = (dhcp_mac, ip_addr)
+            if key not in self._announced_dhcp:
+                self._announced_dhcp.add(key)
+                self._add_event(
+                    p["time"],
+                    f"KARMA AP(at0) DHCP ACK 할당 · {dhcp_mac} → {ip_addr} (GW {gw or '—'})",
+                    ref=p["id"],
+                    frame=p,
+                )
+
+    def ingest(self, packet):
+        if not packet or packet["time"] < self.started or packet["id"] in self._seen_set:
+            return
+        if len(self._seen) == self._seen.maxlen:
+            self._seen_set.discard(self._seen[0])
+        self._seen.append(packet["id"])
+        self._seen_set.add(packet["id"])
+
+        self.counts[packet["label"]] += 1
+        self.counts["total"] += 1
+        if self.attack_at and packet["time"] >= self.attack_at:
+            self.post_counts[packet["label"]] += 1
+            self.post_counts["total"] += 1
+
+        source = self.sources.setdefault(packet["source"], {"count": 0, "last": 0, "file": packet["file"]})
+        source["count"] += 1
+        source["last"] = max(source["last"], packet["time"])
+        self.frames.append(packet)
+
+        ssid = packet.get("ssid") or decode_ssid(packet.get("fields", {}).get("wlan.ssid", ""))
+        if packet["source"] == "radio":
+            if packet["type"] == 0 and packet["subtype"] == 8:
+                self._record_beacon(packet, ssid)
+            elif packet["type"] == 0 and packet["subtype"] == 4:
+                self._record_probe_req(packet, ssid)
+            elif packet["type"] == 0 and packet["subtype"] == 5:
+                self._record_probe_resp(packet, ssid)
+            elif packet["type"] in (0, 2):
+                self._record_assoc_and_data(packet)
+            self._maybe_baseline(packet, from_directed_probe=False)
+        elif packet["source"] == "karma_ap":
+            self._record_dhcp(packet)
+
+    def begin_attack(self, timestamp):
+        if not self.baseline:
+            if self.sources.get("radio", {}).get("count", 0) > 0:
+                self.baseline = {
+                    "time": timestamp,
+                    "ref": self.frames[-1]["id"] if self.frames else None,
+                    "directed_probe_count": self.counts["Probe Request"],
+                    "probe_response_count": self.counts["Probe Response"],
+                    "exposed_ssids": self._all_exposed_ssids(),
+                    "max_ssids_per_bssid": self._max_ssids_per_bssid(),
+                    "suspect_bssid_count": len(self._suspect_responders()),
+                    "lured_client_count": len(self._lured_clients()),
+                    "counts": dict(self.counts),
+                }
+            else:
+                raise RuntimeError("먼저 무선 캡처와 정상 기준이 확보되어야 합니다.")
+        if not self.attack_at:
+            self.attack_at = timestamp
+
+    def snapshot(self):
+        exposed = self._all_exposed_ssids()
+        suspects = self._suspect_responders()
+        lured = self._lured_clients()
+        if self.baseline and not self.attack_at:
+            self.baseline["directed_probe_count"] = self.counts["Probe Request"]
+            self.baseline["probe_response_count"] = self.counts["Probe Response"]
+            self.baseline["exposed_ssids"] = list(exposed)
+            self.baseline["max_ssids_per_bssid"] = self._max_ssids_per_bssid()
+            self.baseline["suspect_bssid_count"] = len(suspects)
+            self.baseline["counts"] = dict(self.counts)
+
+        responders_out = []
+        for r in sorted(self.responders.values(), key=lambda x: (-len(x["responded_ssids"]), -x["probe_resp_count"])):
+            is_attack = len(r["responded_ssids"]) >= KARMA_ATTACK_MIN_SSIDS or len(r["controlled_hits"]) >= 1
+            is_suspect = is_attack or (len(r["responded_ssids"]) >= KARMA_SUSPECT_MIN_SSIDS and len(r["unadvertised_ssids"]) >= 1)
+            responders_out.append({
+                "bssid": r["bssid"],
+                "channel": r["channel"],
+                "rssi": r["rssi"],
+                "security": r["security"],
+                "beacon_ssids": list(r["beacon_ssids"]),
+                "responded_ssids": list(r["responded_ssids"]),
+                "unadvertised_ssids": list(r["unadvertised_ssids"]),
+                "controlled_hits": list(r["controlled_hits"]),
+                "probe_resp_count": r["probe_resp_count"],
+                "avg_latency_ms": r["avg_latency_ms"],
+                "first": r["first"],
+                "last": r["last"],
+                "ref": r["ref"],
+                "verdict": "attack" if is_attack else ("suspect" if is_suspect else "normal"),
+            })
+
+        controlled_list = list(self.controlled_probes.values())
+        controlled_responded = sum(1 for item in controlled_list if item["responses"])
+        unadvertised_total = sum(len(r["unadvertised_ssids"]) for r in self.responders.values())
+
+        return {
+            "kind": "karma",
+            "devices": deepcopy(self.devices),
+            "baseline": deepcopy(self.baseline),
+            "attack_at": self.attack_at,
+            "exposed_ssids": exposed,
+            "directed_probes": list(deepcopy(self.directed_probes).values()),
+            "responders": responders_out,
+            "probe_pairs": list(self.probe_pairs),
+            "controlled_probes": deepcopy(controlled_list),
+            "controlled_sent": len(controlled_list),
+            "controlled_responded": controlled_responded,
+            "clients": list(deepcopy(self.clients).values()),
+            "lured_clients": deepcopy(lured),
+            "aps": list(deepcopy(self.aps).values()),
+            "counts": dict(self.counts),
+            "post_counts": dict(self.post_counts),
+            "sources": deepcopy(self.sources),
+            "frames": list(self.frames),
+            "events": list(self.events),
+            "association_frames": list(self.association_frames),
+            "association_omitted": max(0, self.association_count - len(self.association_frames)),
+            "reference_frames": list(self.event_frames.values()),
+            "max_ssids_per_bssid": self._max_ssids_per_bssid(),
+            "suspect_bssid_count": len(suspects),
+            "unadvertised_resp_count": unadvertised_total,
+            "visible_frame_limit": self.frames.maxlen,
+            "limits": [
+                "단일 BSSID의 다중 SSID 응답은 가상 AP(Multi-SSID)와 구분하기 위해 사전 Beacon 미광고 여부 및 통제 Probe 응답을 함께 확인합니다.",
+                "실제 클라이언트 유인 여부는 Probe Response가 아닌 Association 수락 및 at0 DHCP ACK에서 별도로 확인합니다.",
+            ],
         }

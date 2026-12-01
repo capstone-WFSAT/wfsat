@@ -22,7 +22,8 @@ import time
 from practice.arp_network import ARP_BPF_FILTER, ArpNetwork, CLIENT_GATEWAY, CLIENT_IP, SERVER_IP
 from practice.devices import DevicePool
 from practice.evil_lab import EvilVirtualLab, hwsim_available
-from practice.packets import ARP_FIELDS, ARP_REQUIRED, ArpEvidence, Evidence, FIELDS, REQUIRED, decode
+from practice.karma_lab import DEFAULT_PNL_SSIDS, KarmaVirtualLab, make_probe_test_ssids, send_scapy_probe_requests
+from practice.packets import ARP_FIELDS, ARP_REQUIRED, ArpEvidence, Evidence, FIELDS, KarmaEvidence, REQUIRED, decode
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENARIOS = {
@@ -45,9 +46,15 @@ class Session:
         self.scenario, self.output = scenario, Path(output)
         self.pool = pool or DevicePool()
         self.queue = queue.Queue(maxsize=20000)
-        self.evidence = ArpEvidence(started=now()) if scenario == "arp-spoofing" else Evidence(started=now())
+        if scenario == "arp-spoofing":
+            self.evidence = ArpEvidence(started=now())
+        elif scenario == "karma":
+            self.evidence = KarmaEvidence(started=now())
+        else:
+            self.evidence = Evidence(started=now())
         self.arp_net = None
         self.evil_lab = None
+        self.karma_lab = None
         self.virtual = False
         self.nat_enabled = True
         self.processes, self.logs, self.ready = {}, {}, {}
@@ -178,6 +185,7 @@ class Session:
         uplinks = self.pool.hw.uplinks()
         self.uplink = os.environ.get("LAB_UPLINK") or next(iter(sorted(uplinks)), "")
         use_virtual_evil = False
+        use_virtual_karma = False
         if self.scenario == "evil-twin":
             mode = os.environ.get("WFSAT_EVIL_VIRTUAL", "auto").strip().lower()
             if mode in ("1", "true", "yes", "on"):
@@ -196,6 +204,24 @@ class Session:
                         use_virtual_evil = True
                 except (RuntimeError, OSError, ValueError):
                     pass
+        elif self.scenario == "karma":
+            mode = os.environ.get("WFSAT_KARMA_VIRTUAL", "auto").strip().lower()
+            if mode in ("1", "true", "yes", "on"):
+                use_virtual_karma = True
+            elif mode == "auto":
+                try:
+                    existing = self.pool.hw.devices()
+                    excluded_phy = {d.phy for d in existing if d.name in uplinks}
+                    counts = {d.phy: sum(x.phy == d.phy for x in existing) for d in existing}
+                    idle_count = sum(
+                        1 for d in existing
+                        if d.phy not in excluded_phy and d.mode in ("managed", "monitor")
+                        and counts[d.phy] == 1 and not any(a.get("scope") == "global" for a in d.addresses or [])
+                    )
+                    if idle_count < len(SCENARIOS["karma"]) and hwsim_available():
+                        use_virtual_karma = True
+                except (RuntimeError, OSError, ValueError):
+                    pass
         if use_virtual_evil:
             self.virtual = True
             if self.uplink not in uplinks or not shutil.which("iptables"):
@@ -208,12 +234,28 @@ class Session:
                 passphrase=os.environ.get("LAB_PASS", "labpass123"),
             )
             self.evil_lab.create()
-        elif self.scenario in ("evil-twin", "karma") and self.uplink not in uplinks:
+        elif use_virtual_karma:
+            self.virtual = True
+            if self.uplink not in uplinks or not shutil.which("iptables"):
+                self.uplink = ""
+                self.nat_enabled = False
+                self.warnings.append("기본 인터넷 업링크 또는 iptables가 없어 NAT 없이(오프라인 가상 랩) 실행합니다.")
+            pnl_raw = os.environ.get("KARMA_PNL_SSIDS", "")
+            pnl_ssids = tuple(s.strip() for s in pnl_raw.split(",") if s.strip()) or DEFAULT_PNL_SSIDS
+            self.karma_lab = KarmaVirtualLab(channel=self.channel, pnl_ssids=pnl_ssids)
+            self.karma_lab.create()
+        elif self.scenario == "evil-twin" and self.uplink not in uplinks:
             raise RuntimeError("기본 라우트가 있는 별도 인터넷 업링크가 필요합니다.")
+        elif self.scenario == "karma" and (self.uplink not in uplinks or not shutil.which("iptables")):
+            self.uplink = ""
+            self.nat_enabled = False
+            self.warnings.append("기본 인터넷 업링크 또는 iptables가 없어 NAT 없이(KARMA_NAT=0) 실행합니다.")
         self.saved_forward = Path("/proc/sys/net/ipv4/ip_forward").read_text().strip()
         only_names = (
             [self.evil_lab.roles[r]["name"] for r in SCENARIOS["evil-twin"]]
-            if self.evil_lab is not None else None
+            if self.evil_lab is not None else
+            [self.karma_lab.roles[r]["name"] for r in SCENARIOS["karma"]]
+            if self.karma_lab is not None else None
         )
         self.roles = self.pool.allocate(SCENARIOS[self.scenario], only_names=only_names)
         for role in self.roles:
@@ -234,6 +276,25 @@ class Session:
                     "command": f"ip netns exec {self.evil_lab.victim_ns} wpa_supplicant -i {self.evil_lab.victim_iface} (auto DHCP + ping)",
                 })
             self.ready_deadline = time.monotonic() + 20
+        elif self.scenario == "karma":
+            for binary in ("airbase-ng", "dnsmasq"):
+                if not shutil.which(binary):
+                    raise RuntimeError(f"필수 도구 누락: {binary}")
+            if self.karma_lab is not None:
+                self.evidence.devices = self.karma_lab.device_info()
+                self.evidence.require_directed_probe = True
+                self.karma_lab.start_victim(self.output / "private" / "victim")
+                self.commands.append({
+                    "name": "virtual-victim",
+                    "time": now(),
+                    "command": f"ip netns exec {self.karma_lab.victim_ns} wpa_supplicant -i {self.karma_lab.victim_iface} (PNL: {', '.join(self.karma_lab.pnl_ssids)})",
+                })
+            else:
+                self.evidence.require_directed_probe = False
+                self.evidence.devices = {
+                    role: {"iface": dev.name, "phy": dev.phy, "mac": dev.mac.lower(), "netns": "root", "pnl": []}
+                    for role, dev in self.roles.items()
+                }
         else:
             self.start_other()
         self.status = "running"
@@ -268,11 +329,51 @@ class Session:
     def stop_attack(self):
         self.stop_process("deauth")
         self.stop_process("capture-fake")
+        self.stop_process("capture-karma_ap")
         self.stop_process("fake_ap")
         self.stop_process("other-attack")
         self.ready.pop("fake_ap", None)
         self.attack_status = "stopped"
         self.attack_deadline = None
+
+    def start_karma_lab_exercise(self):
+        env = dict(
+            os.environ,
+            interface=self.roles["transmitter"].name,
+            WFSAT_SESSION_ID=self.output.name,
+            WFSAT_LOG_DIR=str(self.output / "private" / "legacy"),
+            KARMA_CHANNEL=str(self.channel),
+            KARMA_NAT="1" if self.nat_enabled else "0",
+            KARMA_UPLINK=self.uplink,
+        )
+        self.launch("other-attack", ["bash", SCRIPTS["karma"]], env)
+        self.attack_status = "running"
+
+    def _run_karma_probe_test(self):
+        ssids = make_probe_test_ssids(3)
+        self.commands.append({
+            "name": "probe-test",
+            "time": now(),
+            "command": f"controlled-probe ({', '.join(ssids)})",
+        })
+        def _worker():
+            if self.karma_lab is not None:
+                ok, detail = self.karma_lab.send_controlled_probes(ssids)
+            else:
+                ok, detail = send_scapy_probe_requests(self.roles["radio"].name, ssids)
+            if not ok:
+                self.warnings.append(f"통제 Probe 송출 주의: {detail}")
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _iface_has_ipv4(self, iface):
+        if not Path(f"/sys/class/net/{iface}").exists():
+            return False
+        try:
+            out = self.pool.hw.run("ip", "-j", "-4", "addr", "show", "dev", iface)
+            rows = json.loads(out) if out.strip() else []
+            return bool(rows and rows[0].get("addr_info"))
+        except (RuntimeError, ValueError, IndexError, KeyError):
+            return False
 
     def start_arp_lab_exercise(self):
         if not self.arp_net:
@@ -297,12 +398,22 @@ class Session:
             self.stopping = True
         elif action == "stop-attack":
             self.stop_attack()
+        elif action == "probe-test":
+            if self.scenario != "karma":
+                raise RuntimeError("통제 Probe 검증은 KARMA 시나리오에서만 지원합니다.")
+            self._run_karma_probe_test()
         elif action == "attack":
             if self.scenario == "arp-spoofing":
                 if self.attack_status in ("starting", "running"):
                     raise RuntimeError("이미 실습 작업이 실행 중입니다.")
                 self.evidence.begin_attack(now())
                 self.start_arp_lab_exercise()
+                return
+            if self.scenario == "karma":
+                if self.attack_status in ("starting", "running"):
+                    raise RuntimeError("이미 KARMA 실습이 실행 중입니다.")
+                self.evidence.begin_attack(now())
+                self.start_karma_lab_exercise()
                 return
             if self.scenario != "evil-twin" or self.attack_status in ("starting", "running"):
                 raise RuntimeError("이 세션에서 공격을 시작할 수 없는 상태입니다.")
@@ -343,6 +454,10 @@ class Session:
             victim_role = self.evil_lab.victim_role_dict(slot=len(roles) + 1)
             if victim_role:
                 roles = [*roles, victim_role]
+        elif self.karma_lab is not None:
+            victim_role = self.karma_lab.victim_role_dict(slot=len(roles) + 1)
+            if victim_role:
+                roles = [*roles, victim_role]
         data = {"id": self.output.name, "scenario": self.scenario, "source": "session", "virtual": self.virtual,
                 "status": self.status,
                 "cleanup_complete": self.cleanup_complete,
@@ -366,7 +481,7 @@ class Session:
             def controls():
                 for line in sys.stdin:
                     action = line.strip()
-                    if action in ("attack", "stop-attack", "stop"):
+                    if action in ("attack", "stop-attack", "probe-test", "stop"):
                         self.put(("command", action))
                 self.put(("command", "stop"))  # bridge exit / broken control pipe
             threading.Thread(target=controls, daemon=True).start()
@@ -384,10 +499,16 @@ class Session:
                         self.evidence.update_neighbors(self.arp_net.neighbor_snapshot(), timestamp=now())
                     else:
                         self.pool.verify()
+                    if (self.scenario == "karma" and self.attack_status == "running"
+                            and "karma_ap" not in self.capture_started and self._iface_has_ipv4("at0")):
+                        try:
+                            self.capture("karma_ap", "at0")
+                        except RuntimeError:
+                            pass
                     for name, proc in list(self.processes.items()):
                         if proc.poll() is not None:
                             if name == "other-attack" and proc.returncode == 0:
-                                if self.scenario == "arp-spoofing":
+                                if self.scenario in ("arp-spoofing", "karma"):
                                     self.processes.pop(name, None)
                                     self.attack_status = "stopped"
                                     continue
@@ -425,9 +546,9 @@ class Session:
         except OSError as exc:
             self.errors.append(f"상태 저장 실패: {exc}")
 
-    def _auto_analyze_beacon(self):
+    def _auto_analyze_offline(self):
         pcap = self.output / "private" / "radio.pcapng"
-        if self.scenario != "beacon-flood" or not pcap.is_file():
+        if self.scenario not in ("beacon-flood", "karma") or not pcap.is_file():
             return
         try:
             if pcap.stat().st_size == 0:
@@ -436,22 +557,23 @@ class Session:
             return
         log_root = self.output.parents[1] if len(self.output.parents) >= 2 else self.output.parent
         env = dict(os.environ, WFSAT_LOG_DIR=str(log_root))
+        label = "Beacon Flood" if self.scenario == "beacon-flood" else "KARMA"
         try:
             res = subprocess.run(
                 [sys.executable, str(ROOT / "detector" / "et_detector.py"), str(pcap),
-                 "--scenario", "beacon-flood", "--log-dir", str(log_root), "--quiet"],
+                 "--scenario", self.scenario, "--log-dir", str(log_root), "--quiet"],
                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
             )
             if res.returncode not in (0, 1):
                 detail = (res.stderr or res.stdout or "").strip()[-300:]
-                self.warnings.append(f"Beacon Flood 자동 분석 실패 ({res.returncode}): {detail}")
+                self.warnings.append(f"{label} 자동 분석 실패 ({res.returncode}): {detail}")
         except (OSError, subprocess.SubprocessError) as exc:
-            self.warnings.append(f"Beacon Flood 자동 분석 실패: {exc}")
+            self.warnings.append(f"{label} 자동 분석 실패: {exc}")
 
     def shutdown(self):
         self.status = "stopping"
         self.safe_publish()
-        for name in ("deauth", "capture-fake", "fake_ap", "other-attack", "arp-ping", *list(self.processes)):
+        for name in ("deauth", "capture-fake", "capture-karma_ap", "fake_ap", "other-attack", "arp-ping", *list(self.processes)):
             try:
                 self.stop_process(name)
             except (OSError, subprocess.SubprocessError) as exc:
@@ -466,15 +588,19 @@ class Session:
                         self.handle(kind, value, journal)
         except OSError as exc:
             self.errors.append(f"마지막 패킷 기록 실패: {exc}")
-        self._auto_analyze_beacon()
+        self._auto_analyze_offline()
         before_cleanup = len(self.errors)
         if self.evil_lab is not None:
             self.evil_lab.stop_victim()
+        if self.karma_lab is not None:
+            self.karma_lab.stop_victim()
         if self.arp_net is not None:
             self.errors.extend(self.arp_net.close())
         self.errors.extend(self.pool.restore())
         if self.evil_lab is not None:
             self.errors.extend(self.evil_lab.close())
+        if self.karma_lab is not None:
+            self.errors.extend(self.karma_lab.close())
         if self.saved_forward is not None:
             try:
                 Path("/proc/sys/net/ipv4/ip_forward").write_text(self.saved_forward)

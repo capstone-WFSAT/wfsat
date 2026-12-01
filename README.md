@@ -50,7 +50,7 @@ sudo --preserve-env=DISPLAY,XAUTHORITY python3 bridge.py
 | --- | --- | --- | --- |
 | **Evil Twin** | [`evil_twin/README.md`](evil_twin/README.md) | Rogue AP · `hostapd`, `dnsmasq`, `aireplay-ng` | 무선 어댑터 3개 + 인터넷 업링크 |
 | **Beacon Flood** | [`beacon_flood/README.md`](beacon_flood/README.md) | 802.11 관리 프레임 DoS · `mdk4`/`mdk3` | 무선 어댑터 1~2개 |
-| **KARMA** | [`karma/README.md`](karma/README.md) | Probe Response 위장 · `airbase-ng -P`, `dnsmasq` | 무선 어댑터 1~2개 |
+| **KARMA** | [`karma/README.md`](karma/README.md) | Probe Response 위장 · `airbase-ng -P`, `dnsmasq`, `mac80211_hwsim` | 가상 랩 자동 지원 (또는 무선 어댑터 2개) |
 | **ARP 스푸핑** | [`arp_spoofing/README.md`](arp_spoofing/README.md) | LAN L2/L3 MITM · `arpspoof`, `ip netns` | Kali VM 단독 (격리 가상망 내장, 무선 어댑터 불필요) |
 | **WPS 공격** | [`wps/README.md`](wps/README.md) | WPS PIN / Pixie Dust · `reaver`, `wash`, `pixiewps` | 무선 어댑터 1~2개 |
 
@@ -58,11 +58,12 @@ sudo --preserve-env=DISPLAY,XAUTHORITY python3 bridge.py
 
 ## 오프라인 PCAP 탐지 분석
 
-저장된 PCAP/PCAPNG 파일을 분석해 Evil Twin(S1~S3)과 Beacon Flood(S4) 탐지 결과 및 타임라인 JSON을 생성합니다. 자세한 내용은 [`detector/README.md`](detector/README.md)를 참고하세요.
+저장된 PCAP/PCAPNG 파일을 분석해 Evil Twin(S1~S3), Beacon Flood(S4), KARMA(S5) 탐지 결과 및 타임라인 JSON을 생성합니다. 자세한 내용은 [`detector/README.md`](detector/README.md)를 참고하세요.
 
 ```bash
 python3 detector/et_detector.py capture.pcap --scenario evil-twin
 python3 detector/et_detector.py capture.pcap --scenario beacon-flood
+python3 detector/et_detector.py capture.pcap --scenario karma
 ```
 
 ---
@@ -73,8 +74,8 @@ python3 detector/et_detector.py capture.pcap --scenario beacon-flood
 
 | 명령 / 별칭 | 설명 |
 | --- | --- |
-| `session start` / `attack` / `stop-attack` / `stop` | 패킷 기반 실습 세션 시작 · 공격 실행 · 공격만 중지 · 전체 종료 |
-| `help` (`help evil` · `help beacon` · `help arp`) | 현재 시나리오 단계별 실행 안내 |
+| `session start` / `attack` / `probe-test` / `stop-attack` / `stop` | 패킷 기반 실습 세션 시작 · 공격 실행 · KARMA 통제 Probe 검증 · 공격만 중지 · 전체 종료 |
+| `help` (`help evil` · `help beacon` · `help karma` · `help arp`) | 현재 시나리오 단계별 실행 안내 |
 | `deps` · `iface` · `wifi` · `config` | 의존성 점검 · 무선 인터페이스 및 `et_config.conf` 조회 |
 | `ap` · `attack` · `beacon` · `karma` · `arp` · `wps` | 시나리오별 공격 실행 (세션 경로 연동) |
 | `capture` · `detect` · `stop` (`stop all`) | 관리 프레임 캡처 · PCAP 분석 · 실행 중 공격 중지 |
@@ -93,7 +94,7 @@ wfsat/
 ├─ et_check_deps.sh          # 필수 도구 점검/설치 스크립트
 ├─ et_stop.sh                # 실행 중인 공격 프로세스 일괄 중지
 ├─ dashboard_html/           # 프론트엔드 정적 파일 (index.html, app.js, scenarios.js, *-practice.js, styles.css)
-├─ practice/                 # 패킷 기반 실습 세션 엔진 (session.py, control.py, devices.py, packets.py, arp_network.py)
+├─ practice/                 # 패킷 기반 실습 세션 엔진 (session.py, control.py, devices.py, packets.py, evil_lab.py, karma_lab.py, arp_network.py)
 ├─ detector/                 # 오프라인 PCAP 탐지 분석기 및 README.md
 ├─ evil_twin/                # Evil Twin 스크립트 및 README.md
 ├─ beacon_flood/             # Beacon Flood 스크립트 및 README.md

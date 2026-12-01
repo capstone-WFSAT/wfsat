@@ -64,7 +64,7 @@ class Controller:
                 return {"ok": True, "session": self.path.name, "running": True}
             if not self.active() or scenario != self.scenario:
                 return {"ok": False, "error": "실행 중인 해당 실습 세션이 없습니다."}
-            if action not in ("attack", "stop-attack", "stop"):
+            if action not in ("attack", "stop-attack", "probe-test", "stop"):
                 return {"ok": False, "error": "지원하지 않는 세션 동작입니다."}
             state = self.state(scenario)
             if action == "attack" and not state.get("evidence", {}).get("baseline"):

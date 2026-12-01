@@ -127,8 +127,8 @@ ALLOWED_COMMANDS = [
      "allow_args": True, "root": True, "background": True, "desc": "reaver pixie-dust/PIN 공격 (WPS_BSSID 없으면 wash 스캔, WPS_CHANNEL/WPS_PIXIE 는 env)"},
     {"label": "패킷 캡처", "alias": "capture", "prefix": "bash beacon_flood/et_capture.sh", "group": "탐지",
      "allow_args": True, "root": True, "background": True, "desc": "관리 프레임 몇 초 캡처 → pcap 저장 (CAP_SECS/CAP_CHANNEL env)"},
-    {"label": "Evil Twin/Beacon 탐지", "alias": "detect", "prefix": "python3 detector/et_detector.py", "group": "탐지",
-     "allow_args": True, "root": True, "desc": "pcap 분석으로 Evil Twin·Beacon Flood 탐지 (Beacon Flood에서는 인자 없이 최신 세션 자동 분석)"},
+    {"label": "오프라인 PCAP 탐지", "alias": "detect", "prefix": "python3 detector/et_detector.py", "group": "탐지",
+     "allow_args": True, "root": True, "desc": "pcap 분석으로 Evil Twin·Beacon Flood·KARMA(S5) 탐지 (Beacon Flood/KARMA에서는 인자 없이 최신 세션 자동 분석)"},
     {"label": "공격 중지", "alias": "stop", "prefix": "bash et_stop.sh", "group": "조회",
      "allow_args": True, "root": True, "desc": "실행 중인 공격 중지 (stop all = 피해 AP까지)"},
     {"label": "무선 인터페이스", "alias": "iface", "prefix": "iw dev", "group": "조회",
@@ -338,9 +338,9 @@ def exec_job_log(job_id, offset):
             "offset": new_offset, "running": bool(running), "returncode": returncode}
 
 
-def _latest_beacon_capture():
-    """가장 최근 Beacon Flood 세션의 radio.pcapng 또는 capture_*.pcap 경로를 반환."""
-    if _PRACTICE is not None and _PRACTICE.scenario == "beacon-flood" and _PRACTICE.path is not None:
+def _latest_scenario_capture(scenario):
+    """가장 최근 해당 시나리오 세션의 radio.pcapng 또는 capture_*.pcap 경로를 반환."""
+    if _PRACTICE is not None and _PRACTICE.scenario == scenario and _PRACTICE.path is not None:
         return os.path.join(str(_PRACTICE.path), "private", "radio.pcapng")
     practice_dir = os.path.join(LOG_DIR, "practice")
     candidates = sorted(
@@ -350,14 +350,24 @@ def _latest_beacon_capture():
     )
     for meta_path in candidates:
         meta = _read_json_file(meta_path)
-        if isinstance(meta, dict) and meta.get("scenario") == "beacon-flood":
+        if isinstance(meta, dict) and meta.get("scenario") == scenario:
             files = meta.get("files") or []
             if "radio.pcapng" in files or meta.get("status") in ("running", "finished"):
                 return os.path.join(os.path.dirname(meta_path), "private", "radio.pcapng")
+    if scenario == "karma":
+        cli_live = read_cli_karma_live()
+        if isinstance(cli_live, dict) and cli_live.get("id"):
+            cli_pcap = os.path.join(LOG_DIR, "practice", cli_live["id"], "private", "radio.pcapng")
+            if os.path.isfile(cli_pcap):
+                return cli_pcap
     captures = sorted(glob.glob(os.path.join(LOG_DIR, "capture_*.pcap")), key=os.path.getmtime, reverse=True)
     if captures:
         return captures[0]
     return None
+
+
+def _latest_beacon_capture():
+    return _latest_scenario_capture("beacon-flood")
 
 
 def run_command(cmd, *, scenario=None):
@@ -374,8 +384,8 @@ def run_command(cmd, *, scenario=None):
         return {"ok": False, "command": cmd, "error": "빈 명령입니다."}
     if cmd.startswith("session "):
         tokens = cmd.split()
-        if len(tokens) != 2 or tokens[1] not in ("start", "attack", "stop-attack", "stop"):
-            return {"ok": False, "error": "session start|attack|stop-attack|stop 만 지원합니다."}
+        if len(tokens) != 2 or tokens[1] not in ("start", "attack", "stop-attack", "probe-test", "stop"):
+            return {"ok": False, "error": "session start|attack|stop-attack|probe-test|stop 만 지원합니다."}
         return practice_command(tokens[1], scenario)
     cmd = _resolve_alias(cmd)  # 별칭(scan/attack/…)을 실제 명령으로 변환
     for ch in _FORBIDDEN_CHARS:
@@ -403,7 +413,7 @@ def run_command(cmd, *, scenario=None):
     if tuple(tokens) in starters:
         if scenario != starters[tuple(tokens)]:
             return {"ok": False, "error": "명령과 선택한 실습이 다릅니다."}
-        if scenario == "arp-spoofing" and _PRACTICE is not None and _PRACTICE.active() and _PRACTICE.scenario == "arp-spoofing":
+        if scenario in ("arp-spoofing", "karma") and _PRACTICE is not None and _PRACTICE.active() and _PRACTICE.scenario == scenario:
             return practice_command("attack", scenario)
         return practice_command("start", scenario)
     if scenario == "evil-twin" and tokens == ["bash", "evil_twin/lab_victim_ap.sh"]:
@@ -419,12 +429,13 @@ def run_command(cmd, *, scenario=None):
             return {"ok": False, "error": "실행 중인 세션의 배정/캡처를 변경할 수 없습니다. session stop 으로 전체 종료하세요."}
     is_detector = tokens[:2] == ["python3", "detector/et_detector.py"]
     if is_detector:
-        if scenario == "beacon-flood" and (len(tokens) == 2 or tokens[2:] == ["--latest"]):
-            pcap_path = _latest_beacon_capture()
+        if scenario in ("beacon-flood", "karma") and (len(tokens) == 2 or tokens[2:] == ["--latest"]):
+            pcap_path = _latest_scenario_capture(scenario)
             if not pcap_path:
+                label = "Beacon Flood" if scenario == "beacon-flood" else "KARMA"
                 return {"ok": False, "command": cmd,
-                        "error": "분석할 Beacon Flood 캡처 파일이 없습니다. 먼저 세션을 시작하거나 capture를 실행하세요."}
-            tokens = ["python3", "detector/et_detector.py", pcap_path, "--scenario", "beacon-flood"]
+                        "error": f"분석할 {label} 캡처 파일이 없습니다. 먼저 세션을 시작하거나 capture를 실행하세요."}
+            tokens = ["python3", "detector/et_detector.py", pcap_path, "--scenario", scenario]
         if "--log-dir" not in tokens:
             tokens.extend(["--log-dir", LOG_DIR])
     # root 가 필요한 명령이면 브리지가 root 가 아닌 한 sudo 를 자동으로 붙인다.
@@ -509,8 +520,9 @@ def read_detections(*, scenario=None, include_association=False):
         "ap_table": data.get("ap_table") or [],
         "findings": data.get("findings") or [],
         "beacon_timeline": data.get("beacon_timeline"),
+        "karma_timeline": data.get("karma_timeline"),
     }
-    if scenario == "beacon-flood" and isinstance(data.get("capture_source"), dict):
+    if scenario in ("beacon-flood", "karma") and isinstance(data.get("capture_source"), dict):
         detections["capture_source"] = data["capture_source"]
     if include_association:
         detections["association_timeline"] = data.get("association_timeline")
@@ -636,6 +648,121 @@ def read_cli_evil_live():
     return data
 
 
+def read_cli_karma_live():
+    path = os.path.join(LOG_DIR, "scenarios", "karma", "karma_live.json")
+    data = _read_json_file(path)
+    if not isinstance(data, dict) or data.get("scenario") != "karma":
+        return None
+    if data.get("active") and not _pid_alive(data.get("pid")):
+        data = dict(data)
+        data["active"] = False
+        data["status"] = "failed"
+        errors = list(data.get("errors") or [])
+        errors.append("CLI 가상 KARMA 프로세스가 정리 없이 종료됐습니다. 'sudo python3 -m practice.karma_lab --cleanup'으로 상태를 확인하세요.")
+        data["errors"] = errors
+    return data
+
+
+def karma_practice_live_data(session):
+    """Project live KARMA packet session into summary, events, and S5 detections."""
+    evidence = session.get("evidence") or {}
+    attack_status = session.get("attack_status", "idle")
+    roles = session.get("roles") or []
+    tx_iface = next((role.get("name") for role in roles if role.get("role") == "transmitter"), None)
+    radio_iface = next((role.get("name") for role in roles if role.get("role") == "radio"), None)
+    iface_label = f"{tx_iface} / {radio_iface}" if tx_iface and radio_iface else (tx_iface or radio_iface)
+    responders = evidence.get("responders") or []
+    exposed = evidence.get("exposed_ssids") or []
+    lured = evidence.get("lured_clients") or []
+    suspects = [r for r in responders if r.get("verdict") != "normal"]
+    effective_attack = "running" if (attack_status == "running" or (session.get("active") and suspects)) else attack_status
+
+    summary = {
+        "scenario": "karma",
+        "status": session.get("status") if session.get("status") in ("failed", "finished", "stopping") else effective_attack,
+        "essid": f"노출 PNL {len(exposed)}개 · 최대 {evidence.get('max_ssids_per_bssid', 0)}개/BSSID" if exposed else "KARMA 관측",
+        "bssid": suspects[0]["bssid"] if suspects else "(KARMA 응답 대기)",
+        "channel": next((r.get("channel") for r in responders if r.get("channel") is not None), None),
+        "interface": iface_label,
+        "dos_method": "KARMA (airbase-ng -P)" if effective_attack == "running" else ("중지됨" if effective_attack == "stopped" else "미시작"),
+        "elapsed_seconds": max(0, int((session.get("updated", 0) - session.get("started", 0)) / 1000)),
+        "connected_clients": len(lured),
+        "credentials_captured": None,
+    }
+    events = [
+        {
+            "type": "packet_observation",
+            "timestamp": datetime.fromtimestamp(ev["time"] / 1000, timezone.utc).isoformat() if ev.get("time") else "",
+            "data": {"text": ev.get("text", ""), "ref": ev.get("ref") or ""},
+        }
+        for ev in evidence.get("events", [])
+    ]
+    labels = {0: "association_request", 1: "association_response", 2: "reassociation_request", 3: "reassociation_response"}
+    assoc_raw = evidence.get("association_frames") or []
+    assoc_frames = [
+        {
+            "timestamp_ms": f["time"],
+            "event": labels[f["subtype"]],
+            "bssid": f["bssid"],
+            "client": f.get("tx") if f.get("tx") != f["bssid"] else f.get("rx"),
+            "status": f.get("status"),
+            "ref": f["id"],
+        }
+        for f in assoc_raw
+        if f.get("source") == "radio" and f.get("type") == 0 and f.get("subtype") in labels
+    ]
+    ap_table = []
+    for r in responders:
+        ssids = r.get("responded_ssids") or []
+        verdict = r.get("verdict")
+        status_label = "공격중" if verdict == "attack" else ("의심" if verdict == "suspect" else "정상")
+        score = round(min(1.0, 0.55 + 0.1 * len(ssids) + (0.2 if r.get("controlled_hits") else 0.0)), 2) if verdict == "attack" else (0.45 if verdict == "suspect" else 0.0)
+        ap_table.append({
+            "ssid": f"{ssids[0]} 외 {len(ssids) - 1}개" if len(ssids) > 1 else (ssids[0] if ssids else "<hidden>"),
+            "bssid": r["bssid"].upper(),
+            "channel": r.get("channel"),
+            "rssi": r.get("rssi"),
+            "enc": r.get("security") or "OPEN",
+            "status": status_label,
+            "score": score,
+            "signals": {"S5_karma": verdict != "normal"},
+            "responded_ssids": ssids,
+        })
+    findings = [
+        {
+            "type": "KARMA",
+            "severity": "HIGH" if r.get("verdict") == "attack" else "MEDIUM",
+            "suspect_bssid": r["bssid"].upper(),
+            "ssid": ", ".join((r.get("responded_ssids") or [])[:4]),
+            "count": len(r.get("responded_ssids") or []),
+            "responded_ssids": r.get("responded_ssids") or [],
+            "controlled_hits": r.get("controlled_hits") or [],
+        }
+        for r in suspects
+    ]
+    detections = {
+        "source": "practice",
+        "ap_table": ap_table,
+        "findings": findings,
+        "association_timeline": {"frames": assoc_frames, "omitted": evidence.get("association_omitted", 0)},
+        "karma_timeline": {
+            "responders": responders,
+            "pairs": evidence.get("probe_pairs") or [],
+            "exposed_ssids": exposed,
+            "metrics": {
+                "directed_probes": (evidence.get("counts") or {}).get("Probe Request", 0),
+                "probe_responses": (evidence.get("counts") or {}).get("Probe Response", 0),
+                "unique_probed_ssids": len(exposed),
+                "suspect_bssids": len(suspects),
+                "max_ssids_per_bssid": evidence.get("max_ssids_per_bssid", 0),
+                "controlled_sent": evidence.get("controlled_sent", 0),
+                "controlled_responded": evidence.get("controlled_responded", 0),
+            },
+        },
+    }
+    return summary, events, detections
+
+
 def arp_practice_live_data(session, cli_summary=None):
     evidence = session.get("evidence") or {}
     cli_running = isinstance(cli_summary, dict) and cli_summary.get("status") == "running"
@@ -741,6 +868,33 @@ def build_state(scenario=None):
             "practice": practice,
             "detections": read_detections(scenario=scenario, include_association=not REPORT_ONLY),
         }
+    if show_host and scenario == "karma":
+        cli_live = read_cli_karma_live()
+        karma_session = None
+        if practice and practice.get("active"):
+            karma_session = practice
+        elif cli_live and cli_live.get("active"):
+            karma_session = cli_live
+        elif practice and cli_live:
+            karma_session = practice if practice.get("updated", 0) >= cli_live.get("updated", 0) else cli_live
+        else:
+            karma_session = practice or cli_live
+        if karma_session:
+            summary, events, detections = karma_practice_live_data(karma_session)
+            offline = read_detections(scenario="karma", include_association=not REPORT_ONLY)
+            if offline.get("capture_source"):
+                detections["capture_source"] = offline["capture_source"]
+            if not detections["ap_table"] and offline.get("ap_table"):
+                detections["ap_table"] = offline["ap_table"]
+                detections["findings"] = offline.get("findings") or []
+            return {
+                "scenario": scenario,
+                "status": karma_session.get("status"),
+                "summary": summary,
+                "events": events,
+                "practice": karma_session,
+                "detections": detections,
+            }
     summary = read_summary(scenario) if show_host else None
     return {
         "scenario": scenario,
@@ -829,7 +983,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < length <= 1024:
                     raise ValueError("invalid request size")
                 payload = json.loads(self.rfile.read(length))
-                if not isinstance(payload, dict) or payload.get("action") not in ("start", "attack", "stop-attack", "stop"):
+                if not isinstance(payload, dict) or payload.get("action") not in ("start", "attack", "stop-attack", "probe-test", "stop"):
                     raise ValueError("invalid action")
                 self._send_json(practice_command(payload["action"], payload.get("scenario")))
             except (ValueError, TypeError, OSError) as exc:

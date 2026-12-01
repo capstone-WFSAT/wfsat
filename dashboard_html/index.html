@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="무선 네트워크 공격의 흐름과 탐지 근거를 단계별로 살펴보는 WFSAT 교육용 시뮬레이션 대시보드">
   <title>WFSAT | 무선 공격 시각화 실험실</title>
-  <link rel="stylesheet" href="styles.css?v=22">
+  <link rel="stylesheet" href="styles.css?v=23">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">본문으로 바로가기</a>
@@ -567,6 +567,65 @@
           <p id="arpFilesInfo" class="exec-note">원본 PCAP은 세션별 private 폴더에 보존됩니다.</p>
         </section>
 
+        <section id="karmaPracticePanel" class="panel evil-experience arp-live-panel" data-live-scenarios="karma" hidden aria-labelledby="karmaExperienceHeading">
+          <div class="panel-heading compact">
+            <div>
+              <p class="section-kicker">실시간 · 가상 랩 자동 지원 KARMA 실습</p>
+              <h3 id="karmaExperienceHeading">PNL 탐색 · 단일 BSSID 다중 응답(S5) · 통제 Probe 검증</h3>
+            </div>
+            <span id="karmaSourceBadge" class="live-status-badge" data-state="idle">대기 중</span>
+          </div>
+          <ol id="karmaPhaseSteps" class="evil-phase-steps">
+            <li>1 · 캡처·PNL 준비</li><li>2 · 정상 기준 확보</li><li>3 · KARMA AP 실행</li><li>4 · 다중 응답·자동연결</li><li>5 · 통제 Probe·복구</li>
+          </ol>
+          <p id="karmaCurrentGuide" role="status">대시보드에서 '세션 시작'을 누르거나 Kali 터미널에서 'sudo python3 -m practice.karma_lab'을 실행하세요.</p>
+          <div class="evil-ap-controls arp-live-controls">
+            <button id="karmaStartBtn" class="exec-send" type="button" disabled>1. 세션 시작 (캡처+가상단말)</button>
+            <button id="karmaAttackBtn" class="exec-chip arp-btn-attack" type="button" disabled>2. KARMA 공격 실행</button>
+            <button id="karmaProbeTestBtn" class="exec-chip" type="button" disabled>3. 통제 Probe 검증</button>
+            <button id="karmaStopAttackBtn" class="exec-chip" type="button" disabled>4. 공격 중지 (복구 확인)</button>
+            <button id="karmaStopBtn" class="exec-chip" type="button" disabled>5. 전체 종료</button>
+            <button id="karmaAnalyzeBtn" class="exec-chip" type="button" disabled>세션 PCAP 분석 (S5)</button>
+          </div>
+          <div id="karmaLiveHosts" class="arp-live-hosts" aria-label="KARMA 실습 장치 현황"></div>
+          <div id="karmaResponderCards" class="arp-live-tables karma-responder-grid" aria-label="BSSID별 Probe Response 응답 SSID 현황"></div>
+          <p class="exec-note">단일 BSSID가 사전 Beacon 광고 없이 서로 다른 여러 SSID의 Probe Request에 응답하는지(S5)와 통제 Probe(<code>WFSAT_ProbeTest_*</code>) 거짓 응답을 실시간 패킷에서 산출합니다.</p>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="karma" hidden aria-labelledby="karmaCompareHeading">
+          <h3 id="karmaCompareHeading">정상 기준과 현재 관측 비교</h3>
+          <p id="karmaBaselineInfo">Directed Probe Request가 관측되면 공격 전 정상 기준을 자동으로 확보합니다.</p>
+          <div class="table-scroll" tabindex="0" aria-label="KARMA 정상 기준과 현재 상태 비교">
+            <table class="live-detect-table">
+              <thead><tr><th scope="col">항목</th><th scope="col">정상 기준 (공격 전)</th><th scope="col">현재 관측</th></tr></thead>
+              <tbody id="karmaCompareBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="karma" hidden aria-labelledby="karmaProbePairHeading">
+          <h3 id="karmaProbePairHeading">실시간 Probe Request ↔ Probe Response 매칭</h3>
+          <div class="evil-ap-controls">
+            <button class="exec-chip" data-karma-filter="all" type="button" aria-pressed="true">전체</button>
+            <button class="exec-chip" data-karma-filter="suspect" type="button" aria-pressed="false">다중응답 · 미광고</button>
+            <button class="exec-chip" data-karma-filter="controlled" type="button" aria-pressed="false">통제 Probe만</button>
+            <button class="exec-chip" data-karma-filter="unanswered" type="button" aria-pressed="false">무응답 (정상)</button>
+          </div>
+          <p id="karmaProbePairCount" class="exec-note"></p>
+          <div class="table-scroll packet-table" tabindex="0" aria-label="실시간 Directed Probe 요청 및 응답 매칭 표">
+            <table class="live-detect-table">
+              <thead><tr><th>요청 #</th><th>단말 MAC</th><th>요청 SSID</th><th>응답 #</th><th>응답 BSSID</th><th>지연</th><th>판정</th></tr></thead>
+              <tbody id="karmaProbePairBody"></tbody>
+            </table>
+          </div>
+          <p class="exec-note">요청/응답 번호를 클릭하면 아래 프레임 원본 필드 인스펙터에서 실제 <code>tshark</code> 필드를 확인할 수 있습니다.</p>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="karma" hidden aria-labelledby="karmaFindingsHeading">
+          <h3 id="karmaFindingsHeading">실시간 KARMA 탐지 근거 (S5 · 통제 Probe · 자동 연결)</h3>
+          <div id="karmaFindings"></div>
+        </section>
+
         <section class="panel evil-experience" data-live-scenarios="evil-twin beacon-flood karma wps" hidden aria-labelledby="evilPacketHeading">
           <h3 id="evilPacketHeading">프레임 목록 · 출처와 시퀀스</h3>
           <div class="evil-ap-controls">
@@ -604,7 +663,7 @@
             <ol id="liveEventList" class="live-event-list" hidden aria-live="polite"></ol>
           </article>
 
-          <article class="panel live-detect-panel" aria-labelledby="liveDetectHeading" data-live-scenarios="evil-twin beacon-flood" hidden>
+          <article class="panel live-detect-panel" aria-labelledby="liveDetectHeading" data-live-scenarios="evil-twin beacon-flood karma" hidden>
             <div class="panel-heading compact">
               <div>
                 <p class="section-kicker">C · DETECTION</p>
@@ -674,7 +733,7 @@
         <section class="panel evil-experience" data-live-scenarios="evil-twin beacon-flood karma wps" hidden aria-labelledby="practiceSessionHeading">
           <h3 id="practiceSessionHeading">실습 세션 · 장치 배정과 실제 캡처</h3>
           <p id="practiceSessionStatus" role="status">실습 세션 대기</p>
-          <div class="evil-ap-controls" data-live-scenarios="beacon-flood karma wps" hidden>
+          <div class="evil-ap-controls" data-live-scenarios="beacon-flood wps" hidden>
             <button id="practiceStart" class="exec-send" type="button" disabled>세션 시작 · 장치 배정 및 실행</button>
             <button id="practiceStop" class="exec-chip" type="button" disabled>전체 종료 · 복원</button>
           </div>
@@ -754,6 +813,32 @@ sudo python3 -m practice.arp_network --sniff 10
 sudo python3 -m practice.arp_network --status</code></pre>
               </details>
             </section>
+            <section class="karma-practice-progress" aria-label="KARMA 실습 단계" data-live-scenarios="karma" hidden>
+              <div class="practice-command-guide" aria-labelledby="karmaGuideTitle">
+                <p class="section-kicker">지금 할 일</p>
+                <h4 id="karmaGuideTitle">KARMA 실습 세션 시작</h4>
+                <p id="karmaGuideDescription"></p>
+                <code id="karmaGuideCommand">session start</code>
+                <h4>실행 후 관측할 것</h4>
+                <p id="karmaGuideObserve"></p>
+              </div>
+              <details class="practice-command-details">
+                <summary>Kali 터미널 가상 랩 직접 실행 연동</summary>
+                <p class="exec-note">물리 Wi-Fi 어댑터 없이 <code>mac80211_hwsim</code> 3라디오 + 격리 가상 단말로 KARMA를 재현하고 대시보드와 실시간 연동합니다:</p>
+                <pre><code># 1) 가상 랩 + PNL 가상 단말 + tshark 캡처 시작
+sudo python3 -m practice.karma_lab
+# 2) 다른 터미널에서 KARMA AP (airbase-ng -P) 실행
+sudo python3 -m practice.karma_lab --attack
+# 3) 통제 Probe(가짜 SSID 3건) 능동 검증
+sudo python3 -m practice.karma_lab --probe-test
+# 4) 상태 확인 / 잔여 네임스페이스 정리
+sudo python3 -m practice.karma_lab --status
+sudo python3 -m practice.karma_lab --cleanup</code></pre>
+                <p class="exec-note">오프라인 합성 PCAP 테스트:</p>
+                <pre><code>python3 detector/make_sample_pcap.py /tmp/karma_sample.pcap --scenario karma
+python3 detector/et_detector.py /tmp/karma_sample.pcap --scenario karma</code></pre>
+              </details>
+            </section>
             <p id="execModeNote" class="exec-note"><strong>허용된 명령만</strong> 실행됩니다.</p>
             <div id="execChips" class="exec-chips" aria-label="빠른 명령"></div>
             <button id="execLogOpen" class="exec-chip" type="button" aria-controls="execLogDetails">실행 로그 보기</button>
@@ -775,9 +860,10 @@ sudo python3 -m practice.arp_network --status</code></pre>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="scenarios.js?v=5" defer></script>
+  <script src="scenarios.js?v=6" defer></script>
   <script src="evil-practice.js?v=6" defer></script>
   <script src="arp-practice.js?v=2" defer></script>
-  <script src="app.js?v=19" defer></script>
+  <script src="karma-practice.js?v=1" defer></script>
+  <script src="app.js?v=20" defer></script>
 </body>
 </html>

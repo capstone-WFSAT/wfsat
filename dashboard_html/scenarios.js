@@ -245,6 +245,83 @@
         { term: "PNL", description: "기기에 저장된 선호 네트워크 목록입니다." },
         { term: "MAC 랜덤화", description: "탐색 과정에서 실제 MAC 대신 임시 주소를 사용하는 기능입니다." }
       ],
+      signature: {
+        type: "karma-probe",
+        kicker: "02.5 · PROBE RESPONSE PATTERN",
+        heading: "단말 PNL 탐색과 단일 BSSID 다중 응답 비교",
+        title: "하나의 BSSID가 서로 다른 Wi-Fi 이름에 모두 응답할까요?",
+        caption: "단계가 진행되면서 기기의 Directed Probe(PNL)가 노출되고, KARMA AP가 사전 광고(Beacon) 없이 모든 SSID에 응답한 뒤 통제 Probe로 정체가 드러나는 흐름을 확인하세요.",
+        phases: [
+          {
+            status: "normal",
+            badge: "수동 탐색 (안전)",
+            headline: "기기가 주변 AP의 Beacon을 수동으로 대기합니다",
+            meta: ["Directed Probe 0건", "MAC 랜덤화 활성"],
+            probes: [
+              { ssid: "(Wildcard Probe)", status: "normal", responder: "주변 정상 AP만 응답" }
+            ],
+            responderBssid: "—",
+            respondedCount: 0,
+            note: "저장된 Wi-Fi 이름을 먼저 말하지 않고 실제 존재하는 AP의 Beacon만 확인하므로 PNL이 노출되지 않습니다."
+          },
+          {
+            status: "warning",
+            badge: "PNL 노출 시작",
+            headline: "기기가 과거 접속한 Open Wi-Fi 이름을 Directed Probe로 질문합니다",
+            meta: ["Directed Probe 3건", "응답 AP 0개 (정상)"],
+            probes: [
+              { ssid: "Cafe_Free_WiFi", status: "warning", responder: "응답 없음" },
+              { ssid: "Library_Guest", status: "warning", responder: "응답 없음" },
+              { ssid: "Station_Guest", status: "warning", responder: "응답 없음" }
+            ],
+            responderBssid: "응답 AP 없음",
+            respondedCount: 0,
+            note: "자동 연결 설정 때문에 주변에 없는 와이파이 이름을 소리 내어 찾고 있지만, 아직 위장 응답 AP는 없습니다."
+          },
+          {
+            status: "attack",
+            badge: "S5 다중 SSID 응답",
+            headline: "단일 BSSID(DE:AD:BE:EF:00:01)가 3개 SSID 모두에 4ms 내 응답합니다",
+            meta: ["사전 Beacon 없음", "단일 BSSID 3개 SSID 응답"],
+            probes: [
+              { ssid: "Cafe_Free_WiFi", status: "attack", responder: "DE:AD:BE:EF:00:01 (4ms)" },
+              { ssid: "Library_Guest", status: "attack", responder: "DE:AD:BE:EF:00:01 (4ms)" },
+              { ssid: "Station_Guest", status: "attack", responder: "DE:AD:BE:EF:00:01 (3ms)" }
+            ],
+            responderBssid: "DE:AD:BE:EF:00:01",
+            respondedCount: 3,
+            note: "서로 다른 장소의 Wi-Fi 이름인데도 같은 BSSID가 사전 Beacon 광고 없이 즉시 Probe Response를 보내는 것이 KARMA(S5) 핵심 징후입니다."
+          },
+          {
+            status: "attack",
+            badge: "자동 연결 · DHCP 유인",
+            headline: "기기가 저장된 Open 네트워크로 착각해 공격자 AP(at0)에 자동 접속합니다",
+            meta: ["OPEN 인증 수락", "DHCP 10.0.0.52 / GW 10.0.0.1"],
+            probes: [
+              { ssid: "Cafe_Free_WiFi", status: "attack", responder: "DE:AD:BE:EF:00:01 · Assoc 수락" },
+              { ssid: "Library_Guest", status: "attack", responder: "DE:AD:BE:EF:00:01" },
+              { ssid: "Station_Guest", status: "attack", responder: "DE:AD:BE:EF:00:01" }
+            ],
+            responderBssid: "DE:AD:BE:EF:00:01 (at0)",
+            respondedCount: 3,
+            note: "사용자 확인 없이 자동 연결된 뒤 공격자의 dnsmasq(at0)에서 IP와 게이트웨이를 받아 트래픽이 공격자를 거치게 됩니다."
+          },
+          {
+            status: "defense",
+            badge: "통제 Probe 검증 완료",
+            headline: "존재하지 않는 무작위 테스트 SSID 3건에도 거짓 응답해 정체가 확인됩니다",
+            meta: ["통제 Probe 3/3 응답", "자동 연결 해제 적용"],
+            probes: [
+              { ssid: "WFSAT_ProbeTest_A1B2", status: "defense", responder: "DE:AD:BE:EF:00:01 (거짓 응답)" },
+              { ssid: "WFSAT_ProbeTest_C3D4", status: "defense", responder: "DE:AD:BE:EF:00:01 (거짓 응답)" },
+              { ssid: "WFSAT_ProbeTest_E5F6", status: "defense", responder: "DE:AD:BE:EF:00:01 (거짓 응답)" }
+            ],
+            responderBssid: "DE:AD:BE:EF:00:01 (탐지됨)",
+            respondedCount: 3,
+            note: "실제로 없는 이름을 물었는데도 응답하는 통제 Probe 검증으로 KARMA AP를 확정하고, Open Wi-Fi 자동 연결을 해제해 차단합니다."
+          }
+        ]
+      },
       phases: [
         { label: "정상 상태", kicker: "PASSIVE DISCOVERY", title: "기기는 주변 AP의 Beacon을 기다립니다", description: "저장된 네트워크가 실제로 있을 때만 연결을 시도합니다.", plain: "기기가 먼저 와이파이 이름을 공개하지 않고 주변의 안내 신호를 기다리는 안전한 상태입니다.", severity: "neutral", rate: 22, alerts: 0, evidence: ["Directed Probe 거의 없음", "등록 AP에만 연결", "MAC 랜덤화 활성"], states: { client: "normal", "real-ap": "normal", attacker: "idle", sensor: "normal" }, links: [link("real-ap", "client", "normal", "Beacon"), link("client", "sensor", "normal", "수동 탐색")], packet: packet("real-ap", "client", "BEACON", "normal"), event: event("Passive Scan", "normal", "사용자 기기", "Beacon 기반 네트워크 탐색", "정상"), packetFields: { "Probe": "Wildcard only", "MAC": "Randomized", "Auto Join": "Disabled" } },
         { label: "공격 준비", kicker: "PNL DISCLOSURE", title: "기기가 저장된 네트워크 이름을 질문합니다", description: "자동 연결 설정 때문에 주변에 Cafe_Free_WiFi가 있는지 Probe Request로 묻습니다.", plain: "기기가 예전에 연결했던 와이파이 이름을 주변에 소리 내어 물어봅니다.", severity: "medium", rate: 47, alerts: 2, evidence: ["특정 SSID가 포함된 Directed Probe", "동일 기기에서 여러 저장 SSID 노출", "Open 네트워크 자동 연결 설정"], states: { client: "warning", "real-ap": "idle", attacker: "warning", sensor: "warning" }, links: [link("client", "attacker", "warning", "Cafe_Free_WiFi?"), link("client", "sensor", "warning", "PNL 노출")], packet: packet("client", "attacker", "PROBE?", "warning"), event: event("Directed Probe", "warning", "DA:7A:xx:xx:12:34", "Cafe_Free_WiFi 탐색", "의심"), packetFields: { "SSID": "Cafe_Free_WiFi", "Probe Type": "Directed", "Privacy": "PNL exposed" } },
