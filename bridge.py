@@ -380,6 +380,8 @@ def run_command(cmd, *, scenario=None):
     if tuple(tokens) in starters:
         if scenario != starters[tuple(tokens)]:
             return {"ok": False, "error": "명령과 선택한 실습이 다릅니다."}
+        if scenario == "arp-spoofing" and _PRACTICE is not None and _PRACTICE.active() and _PRACTICE.scenario == "arp-spoofing":
+            return practice_command("attack", scenario)
         return practice_command("start", scenario)
     if scenario == "evil-twin" and tokens == ["bash", "evil_twin/lab_victim_ap.sh"]:
         return practice_command("start", scenario)
@@ -556,6 +558,63 @@ def practice_live_data(session):
     return summary, events, detections
 
 
+def _pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def read_cli_arp_live():
+    path = os.path.join(LOG_DIR, "scenarios", "arp-spoofing", "arp_live.json")
+    data = _read_json_file(path)
+    if not isinstance(data, dict) or data.get("scenario") != "arp-spoofing":
+        return None
+    if data.get("active") and not _pid_alive(data.get("pid")):
+        data = dict(data)
+        data["active"] = False
+        data["status"] = "failed"
+        errors = list(data.get("errors") or [])
+        errors.append("CLI 실습망 프로세스가 정리 없이 종료됐습니다. '--cleanup'으로 네임스페이스를 확인하세요.")
+        data["errors"] = errors
+    return data
+
+
+def arp_practice_live_data(session, cli_summary=None):
+    evidence = session.get("evidence") or {}
+    cli_running = isinstance(cli_summary, dict) and cli_summary.get("status") == "running"
+    observed_active = bool(evidence.get("client_poisoned") or evidence.get("gateway_poisoned") or evidence.get("ttl_dropped"))
+    if session.get("attack_status") == "running" or cli_running or observed_active:
+        effective_attack = "running"
+    else:
+        effective_attack = session.get("attack_status", "idle")
+    summary = {
+        "status": session.get("status") if session.get("status") in ("failed", "finished", "stopping") else effective_attack,
+        "interface": "atk0 (wfsat-attacker)",
+        "dos_method": "ARP Spoofing (arpspoof)" if effective_attack == "running" else "미시작",
+        "elapsed_seconds": max(0, int((session.get("updated", 0) - session.get("started", 0)) / 1000)),
+        "connected_clients": None,
+        "credentials_captured": None,
+    }
+    events = [
+        {
+            "type": "packet_observation",
+            "timestamp": datetime.fromtimestamp(ev["time"] / 1000, timezone.utc).isoformat() if ev.get("time") else "",
+            "data": {"text": ev.get("text", ""), "ref": ev.get("ref") or ""},
+        }
+        for ev in evidence.get("events", [])
+    ]
+    detections = {"source": "practice", "ap_table": [], "findings": []}
+    return summary, events, detections
+
+
 def build_state(scenario=None):
     """선택한 시나리오의 실습 상태. 출처가 없는 자료는 레거시 요청에서만 읽는다."""
     show_host = not REPORT_ONLY and (scenario is None or scenario in LAB_SCENARIOS)
@@ -564,6 +623,21 @@ def build_state(scenario=None):
         summary, events, detections = practice_live_data(practice)
         return {"scenario": scenario, "status": practice.get("status"), "summary": summary,
                 "events": events, "practice": practice, "detections": detections}
+    if show_host and scenario == "arp-spoofing":
+        cli_live = read_cli_arp_live()
+        arp_session = None
+        if practice and practice.get("active"):
+            arp_session = practice
+        elif cli_live and cli_live.get("active"):
+            arp_session = cli_live
+        elif practice and cli_live:
+            arp_session = practice if practice.get("updated", 0) >= cli_live.get("updated", 0) else cli_live
+        else:
+            arp_session = practice or cli_live
+        if arp_session:
+            summary, events, detections = arp_practice_live_data(arp_session, cli_summary=read_summary("arp-spoofing"))
+            return {"scenario": scenario, "status": arp_session.get("status"), "summary": summary,
+                    "events": events, "practice": arp_session, "detections": detections}
     summary = read_summary(scenario) if show_host else None
     return {
         "scenario": scenario,

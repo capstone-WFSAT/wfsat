@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="무선 네트워크 공격의 흐름과 탐지 근거를 단계별로 살펴보는 WFSAT 교육용 시뮬레이션 대시보드">
   <title>WFSAT | 무선 공격 시각화 실험실</title>
-  <link rel="stylesheet" href="styles.css?v=20">
+  <link rel="stylesheet" href="styles.css?v=21">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">본문으로 바로가기</a>
@@ -500,7 +500,74 @@
           <div id="evilFindings"></div>
           <p class="exec-note">SSID 중복·BSSID 차이·시퀀스 불연속·Retry 하나만으로 공격을 확정하지 않습니다. 정상 로밍·다중 AP·재시작·캡처 누락 등 다른 가능성도 검토하세요.</p>
         </section>
-        <section class="panel evil-experience" aria-labelledby="evilPacketHeading">
+        <section id="arpPracticePanel" class="panel evil-experience arp-live-panel" data-live-scenarios="arp-spoofing" hidden aria-labelledby="arpExperienceHeading">
+          <div class="panel-heading compact">
+            <div>
+              <p class="section-kicker">격리 가상망 · 실시간 ARP 실습</p>
+              <h3 id="arpExperienceHeading">정상 통신과 ARP 스푸핑 · 실시간 패킷·ARP 테이블 비교</h3>
+            </div>
+            <span id="arpSourceBadge" class="live-status-badge" data-state="idle">대기 중</span>
+          </div>
+          <ol id="arpPhaseSteps" class="evil-phase-steps">
+            <li>1 · 가상망·캡처 준비</li><li>2 · 정상 기준 자동 확보</li><li>3 · ARP 스푸핑 실행</li><li>4 · 오염·MITM 증거 비교</li><li>5 · 복구 확인·종료</li>
+          </ol>
+          <p id="arpCurrentGuide" role="status">대시보드에서 '세션 시작'을 누르거나 Kali 터미널에서 'sudo python3 -m practice.arp_network'를 실행하세요.</p>
+          <div class="evil-ap-controls arp-live-controls">
+            <button id="arpStartBtn" class="exec-send" type="button" disabled>1. 세션 시작 (가상망+캡처)</button>
+            <button id="arpAttackBtn" class="exec-chip arp-btn-attack" type="button" disabled>2. ARP 스푸핑 실행</button>
+            <button id="arpStopAttackBtn" class="exec-chip" type="button" disabled>3. 공격 중지 (복구 확인)</button>
+            <button id="arpStopBtn" class="exec-chip" type="button" disabled>4. 전체 종료</button>
+          </div>
+          <div id="arpLiveHosts" class="arp-live-hosts" aria-label="격리 가상망 4개 호스트 현황"></div>
+          <div id="arpLiveTables" class="arp-live-tables" aria-label="단말 및 게이트웨이 실시간 ARP 테이블"></div>
+          <p class="exec-note">실시간 ARP 테이블은 각 네임스페이스의 실제 <code>ip neigh</code>에서, TTL과 가로채기 패킷은 <code>client0</code>·<code>br-lan</code>·<code>atk0</code>의 <code>tshark</code> 캡처에서 직접 읽습니다.</p>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="arp-spoofing" hidden aria-labelledby="arpCompareHeading">
+          <h3 id="arpCompareHeading">정상 기준과 현재 관측 비교</h3>
+          <p id="arpBaselineInfo">2초 주기 ping(client → server)과 정상 ARP 응답이 관측되면 기준을 자동 확보합니다.</p>
+          <div class="table-scroll" tabindex="0" aria-label="ARP 정상 기준과 현재 상태 비교">
+            <table class="live-detect-table">
+              <thead><tr><th scope="col">항목</th><th scope="col">정상 기준 (공격 전)</th><th scope="col">현재 관측</th></tr></thead>
+              <tbody id="arpCompareBody"></tbody>
+            </table>
+          </div>
+          <p id="arpCaptureStatus" class="exec-note">캡처 대기 중</p>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="arp-spoofing" hidden aria-labelledby="arpFindingsHeading">
+          <h3 id="arpFindingsHeading">실시간 탐지 근거 (패킷 · ARP 테이블)</h3>
+          <div id="arpFindings"></div>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="arp-spoofing" hidden aria-labelledby="arpPacketHeading">
+          <h3 id="arpPacketHeading">실시간 ARP / ICMP 프레임 목록</h3>
+          <div class="evil-ap-controls">
+            <button class="exec-chip" data-arp-filter="all" type="button" aria-pressed="true">전체</button>
+            <button class="exec-chip" data-arp-filter="arp" type="button" aria-pressed="false">ARP만</button>
+            <button class="exec-chip" data-arp-filter="icmp" type="button" aria-pressed="false">ICMP만</button>
+            <button class="exec-chip" data-arp-filter="attacker" type="button" aria-pressed="false">공격자(atk0) 가로채기</button>
+          </div>
+          <p id="arpPacketCount" class="exec-note"></p>
+          <div class="table-scroll packet-table" tabindex="0" aria-label="실시간 캡처된 ARP/ICMP 프레임 목록">
+            <table class="live-detect-table">
+              <thead><tr><th>출처 #번호</th><th>UTC</th><th>프레임 종류</th><th>송신 IP (MAC)</th><th>대상 IP (MAC)</th><th>TTL · 비고</th></tr></thead>
+              <tbody id="arpPacketBody"></tbody>
+            </table>
+          </div>
+          <details id="arpPacketInspector" open>
+            <summary id="arpPacketDetailTitle">프레임 번호를 선택하면 tshark 원본 필드를 볼 수 있습니다.</summary>
+            <div class="table-scroll" tabindex="0">
+              <table class="live-detect-table">
+                <thead><tr><th>원본 필드</th><th>값</th></tr></thead>
+                <tbody id="arpPacketDetail"></tbody>
+              </table>
+            </div>
+          </details>
+          <p id="arpFilesInfo" class="exec-note">원본 PCAP은 세션별 private 폴더에 보존됩니다.</p>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="evil-twin beacon-flood karma wps" hidden aria-labelledby="evilPacketHeading">
           <h3 id="evilPacketHeading">프레임 목록 · 출처와 시퀀스</h3>
           <div class="evil-ap-controls">
             <button class="exec-chip" data-packet-filter="all" type="button">자동 축약</button>
@@ -597,10 +664,10 @@
             <p class="exec-log-empty">이 실습의 명령 실행 기록이 없습니다.</p>
           </div>
         </details>
-        <section class="panel evil-experience" aria-labelledby="practiceSessionHeading">
+        <section class="panel evil-experience" data-live-scenarios="evil-twin beacon-flood karma wps" hidden aria-labelledby="practiceSessionHeading">
           <h3 id="practiceSessionHeading">실습 세션 · 장치 배정과 실제 캡처</h3>
           <p id="practiceSessionStatus" role="status">실습 세션 대기</p>
-          <div class="evil-ap-controls" data-live-scenarios="beacon-flood karma arp-spoofing wps" hidden>
+          <div class="evil-ap-controls" data-live-scenarios="beacon-flood karma wps" hidden>
             <button id="practiceStart" class="exec-send" type="button" disabled>세션 시작 · 장치 배정 및 실행</button>
             <button id="practiceStop" class="exec-chip" type="button" disabled>전체 종료 · 복원</button>
           </div>
@@ -646,6 +713,25 @@
                 <li>결과 확인 · <strong id="evilStepResult">증거 대기 중</strong></li>
               </ol>
             </section>
+            <section class="arp-practice-progress" aria-label="ARP 스푸핑 실습 단계" data-live-scenarios="arp-spoofing" hidden>
+              <div class="practice-command-guide" aria-labelledby="arpGuideTitle">
+                <p class="section-kicker">지금 할 일</p>
+                <h4 id="arpGuideTitle">격리 가상망과 실시간 캡처 시작</h4>
+                <p id="arpGuideDescription"></p>
+                <code id="arpGuideCommand">session start</code>
+                <h4>실행 후 관측할 것</h4>
+                <p id="arpGuideObserve"></p>
+              </div>
+              <details class="practice-command-details">
+                <summary>Kali 터미널 직접 실행 연동</summary>
+                <p class="exec-note">대시보드 버튼을 쓰지 않고 Kali 터미널에서 아래 명령을 실행해도 이 화면에 실시간으로 연동됩니다.</p>
+                <pre><code># 1) 격리 가상망 시작 (2초 ping + tshark 자동 연동)
+sudo python3 -m practice.arp_network
+
+# 2) 다른 터미널에서 공격 실행
+sudo python3 -m practice.arp_network --attack</code></pre>
+              </details>
+            </section>
             <p id="execModeNote" class="exec-note"><strong>허용된 명령만</strong> 실행됩니다.</p>
             <div id="execChips" class="exec-chips" aria-label="빠른 명령"></div>
             <button id="execLogOpen" class="exec-chip" type="button" aria-controls="execLogDetails">실행 로그 보기</button>
@@ -669,6 +755,7 @@
 
   <script src="scenarios.js?v=5" defer></script>
   <script src="evil-practice.js?v=6" defer></script>
-  <script src="app.js?v=18" defer></script>
+  <script src="arp-practice.js?v=1" defer></script>
+  <script src="app.js?v=19" defer></script>
 </body>
 </html>

@@ -1124,6 +1124,7 @@
   let practiceEnabled = false;
   let practiceBusy = false;
   const evilPractice = window.WFSATEvilPractice;
+  const arpPractice = window.WFSATArpPractice;
 
   (function initLiveMode() {
     const LIVE_ENDPOINT = "/api/state";
@@ -1197,8 +1198,11 @@
     function eventDetail(ev) {
       const d = ev && ev.data ? ev.data : {};
       switch (ev && ev.type) {
-        case "packet_observation":
-          return `${escapeHtml(d.text)} · <button type="button" class="exec-chip" data-packet-ref="${escapeHtml(d.ref)}">${escapeHtml(d.ref)}</button>`;
+        case "packet_observation": {
+          if (!d.ref) return escapeHtml(d.text);
+          const attr = state.scenarioId === "arp-spoofing" ? "data-arp-packet-ref" : "data-packet-ref";
+          return `${escapeHtml(d.text)} · <button type="button" class="exec-chip" ${attr}="${escapeHtml(d.ref)}">${escapeHtml(d.ref)}</button>`;
+        }
         case "attack_start":
           return `대상 ${escapeHtml(d.essid || "?")} · CH ${escapeHtml(d.channel)} · ${escapeHtml(d.dos_method || "-")}`;
         case "client_connected":
@@ -1310,7 +1314,9 @@
     };
 
     function renderEvilPractice() {
-      evilPractice.render(document, practiceSession, practiceEnabled, practiceBusy);
+      const evilSession = state.scenarioId === "arp-spoofing" ? null : practiceSession;
+      evilPractice.render(document, evilSession, practiceEnabled, practiceBusy);
+      arpPractice?.render(document, practiceSession, practiceEnabled, practiceBusy);
     }
     let previousAssociationTimeline = "";
 
@@ -1788,10 +1794,16 @@
 
     function updateNormalApControls() {
       practiceBusy = running;
-      evilPractice.render(document, practiceSession, practiceEnabled, practiceBusy);
+      const evilSession = state.scenarioId === "arp-spoofing" ? null : practiceSession;
+      evilPractice.render(document, evilSession, practiceEnabled, practiceBusy);
+      arpPractice?.render(document, practiceSession, practiceEnabled, practiceBusy);
     }
     document.addEventListener("wfsat:practicestate", updateNormalApControls);
-    for (const [id, action] of [["evilApStart", "start"], ["evilApReset", "stop"], ["evilAttackStart", "attack"], ["evilAttackStop", "stop-attack"], ["practiceStart", "start"], ["practiceStop", "stop"]]) {
+    for (const [id, action] of [
+      ["evilApStart", "start"], ["evilApReset", "stop"], ["evilAttackStart", "attack"], ["evilAttackStop", "stop-attack"],
+      ["arpStartBtn", "start"], ["arpAttackBtn", "attack"], ["arpStopAttackBtn", "stop-attack"], ["arpStopBtn", "stop"],
+      ["practiceStart", "start"], ["practiceStop", "stop"]
+    ]) {
       $(id)?.addEventListener("click", () => {
         if ($(id).disabled) return;
         if (state.scenarioId === "evil-twin" && ["start", "attack"].includes(action)) fillCommand(`session ${action}`);
@@ -1939,9 +1951,49 @@
       }
     ];
 
+    // ── 트랙 3: ARP Spoofing (격리 가상망) ────────────────
+    const STEPS_ARP = [
+      {
+        key: "start", stage: "setup", name: "가상망 준비",
+        title: "① 격리 가상망과 실시간 캡처 시작",
+        desc: "4개 네임스페이스(wfsat-client·attacker·gateway·server), 3곳의 tshark 캡처, 2초 주기 ping을 시작합니다. (Kali 터미널에서 sudo python3 -m practice.arp_network 실행도 동일하게 연동됩니다.)",
+        actions: [{ cmd: "session start", desc: "ARP 가상망 + 캡처 + 자동 ping 시작" }],
+        status: () => practiceSession?.scenario === "arp-spoofing" && practiceSession?.active ? "가상망 실행 중 · 정상 기준을 확인하세요." : "아직 시작 전입니다.",
+        done: () => !!(practiceSession?.scenario === "arp-spoofing" && practiceSession?.evidence?.baseline)
+      },
+      {
+        key: "attack", stage: "attack", name: "스푸핑 실행",
+        title: "② 양방향 ARP 스푸핑 실행",
+        desc: "정상 기준(게이트웨이 MAC · TTL 63)이 확보되면 공격자(wfsat-attacker)에서 et_arp_spoof.sh를 실행합니다.",
+        actions: [{ cmd: "session attack", desc: "양방향 위조 ARP Reply 주입 시작" }],
+        status: () => "정상 기준 확보 완료 · 이제 ARP 스푸핑을 시작해 보세요.",
+        done: () => !!(practiceSession?.scenario === "arp-spoofing" && (practiceSession?.evidence?.attack_at || practiceSession?.evidence?.spoofed_arp_count > 0))
+      },
+      {
+        key: "observe", stage: "detect", name: "MITM 관측·복구",
+        title: "③ 오염·TTL 감소 확인 후 공격 중지",
+        desc: "단말/게이트웨이 ARP 테이블이 atk0 MAC으로 바뀌고 TTL이 63 → 62로 줄어드는 것을 확인한 뒤, 공격만 중지해 정상 ARP 복구 과정을 관찰하세요.",
+        actions: [{ cmd: "session stop-attack", desc: "공격만 중지 · 정상 ARP 복구 관측" }],
+        status: () => "실시간 표와 프레임 목록에서 ARP 오염과 atk0 가로채기를 확인하세요.",
+        done: () => {
+          const ev = practiceSession?.scenario === "arp-spoofing" ? practiceSession?.evidence : null;
+          return !!(ev && (ev.attack_at || ev.spoofed_arp_count > 0) && !ev.client_poisoned && !ev.gateway_poisoned && !ev.ttl_dropped);
+        }
+      },
+      {
+        key: "cleanup", stage: "defense", name: "전체 종료",
+        title: "④ 가상망 전체 종료 및 정리",
+        desc: "복구 확인을 마치면 세션을 종료해 4개 네임스페이스를 정리합니다. 원본 PCAP 파일은 세션 폴더에 보존됩니다.",
+        actions: [{ cmd: "session stop", desc: "가상망·캡처 전체 종료" }],
+        status: () => "정상 매핑 복구가 확인되었습니다. session stop 으로 정리하세요.",
+        done: () => false
+      }
+    ];
+
     const TRACKS = {
       evil: { label: "Evil Twin (스니핑)", steps: STEPS_EVIL },
-      beacon: { label: "Beacon Flood", steps: STEPS_BEACON }
+      beacon: { label: "Beacon Flood", steps: STEPS_BEACON },
+      arp: { label: "ARP 스푸핑 (격리 가상망)", steps: STEPS_ARP }
     };
 
     // 현재 상태로부터 진행 중인 트랙을 추정. 아직 아무 것도 안 했으면 null.
@@ -2051,9 +2103,9 @@
         appendConsoleRecord(hint);
         return;
       }
-      const defaultTrack = { "evil-twin": "evil", "beacon-flood": "beacon" }[state.scenarioId];
+      const defaultTrack = { "evil-twin": "evil", "beacon-flood": "beacon", "arp-spoofing": "arp" }[state.scenarioId];
       const selectedTrack = forceTrack || defaultTrack;
-      const guideScenario = { evil: "evil-twin", beacon: "beacon-flood" }[selectedTrack] || state.scenarioId;
+      const guideScenario = { evil: "evil-twin", beacon: "beacon-flood", arp: "arp-spoofing" }[selectedTrack] || state.scenarioId;
       const progress = readState(guideScenario);
 
       const wrap = document.createElement("div");
@@ -2150,7 +2202,7 @@
         return;
       }
       // help evil / help beacon → 특정 공격 트랙 강제
-      const mHelp = low.match(/^(?:help|도움말|\?)\s+(evil|beacon)$/);
+      const mHelp = low.match(/^(?:help|도움말|\?)\s+(evil|beacon|arp)$/);
       if (mHelp) {
         input.value = "";
         printHelp(mHelp[1]);

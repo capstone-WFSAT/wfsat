@@ -3420,3 +3420,136 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* =========================================================
+ * ARP 스푸핑 실습(라이브) 패널
+ * ========================================================= */
+.arp-live-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 16px;
+}
+
+.arp-btn-attack {
+  border-color: rgba(255, 93, 115, 0.48);
+  color: #ffd3da;
+}
+
+.arp-btn-attack:not(:disabled):hover {
+  border-color: var(--red);
+  background: var(--red-soft);
+}
+
+.arp-live-hosts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.arp-live-host {
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: rgba(6, 22, 38, 0.55);
+  min-width: 0;
+}
+
+.arp-live-host.is-ready {
+  border-color: rgba(52, 200, 255, 0.28);
+}
+
+.arp-live-host.is-poisoned {
+  border-color: rgba(255, 200, 87, 0.45);
+  background: rgba(255, 200, 87, 0.06);
+}
+
+.arp-live-host.is-attack {
+  border-color: rgba(255, 93, 115, 0.5);
+  background: rgba(255, 93, 115, 0.08);
+}
+
+.arp-live-host header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.arp-live-host strong {
+  font-size: 13px;
+}
+
+.arp-live-host code {
+  color: var(--cyan);
+  font-size: 11px;
+}
+
+.arp-live-host p {
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.arp-live-host small {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.arp-live-tables {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0 14px;
+}
+
+.arp-cache-card.state-idle {
+  border-style: dashed;
+  border-color: var(--border);
+}
+
+.arp-state-chip.state-idle {
+  background: rgba(145, 168, 188, 0.12);
+  color: var(--muted);
+}
+
+#arpGuideCommand {
+  display: block;
+  padding: 10px;
+  margin: 12px 0;
+  color: var(--cyan);
+  background: var(--bg);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+#arpGuideCommand[hidden] {
+  display: none;
+}
+
+#arpPacketInspector summary {
+  cursor: pointer;
+  margin: 14px 0 10px;
+}
+
+#arpPacketDetail td {
+  overflow-wrap: anywhere;
+  max-width: 420px;
+}
+
+@media (max-width: 1180px) {
+  .arp-live-hosts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 820px) {
+  .arp-live-hosts,
+  .arp-live-tables {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

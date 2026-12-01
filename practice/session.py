@@ -19,8 +19,9 @@ import sys
 import threading
 import time
 
+from practice.arp_network import ARP_BPF_FILTER, ArpNetwork, CLIENT_GATEWAY, CLIENT_IP, SERVER_IP
 from practice.devices import DevicePool
-from practice.packets import Evidence, FIELDS, REQUIRED, decode
+from practice.packets import ARP_FIELDS, ARP_REQUIRED, ArpEvidence, Evidence, FIELDS, REQUIRED, decode
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENARIOS = {
@@ -43,7 +44,8 @@ class Session:
         self.scenario, self.output = scenario, Path(output)
         self.pool = pool or DevicePool()
         self.queue = queue.Queue(maxsize=20000)
-        self.evidence = Evidence(started=now())
+        self.evidence = ArpEvidence(started=now()) if scenario == "arp-spoofing" else Evidence(started=now())
+        self.arp_net = None
         self.processes, self.logs, self.ready = {}, {}, {}
         self.commands = []
         self.readers = []
@@ -87,12 +89,16 @@ class Session:
         finally:
             proc.stdout.close()
 
-    def capture(self, source, interface):
+    def capture(self, source, interface, *, netns=None, bpf_filter=None):
         filename = f"{source}.pcapng"
         if (self.output / "private" / filename).exists():
             raise RuntimeError(f"기존 증거 파일을 덮어쓰지 않습니다: {filename}")
-        argv = ["tshark", "-n", "-l", "-i", interface, "-w", str(self.output / "private" / filename),
-                "-P", "-T", "fields", "-E", "separator=/t", "-E", "occurrence=f"]
+        argv = ["ip", "netns", "exec", netns] if netns else []
+        argv.extend(["tshark", "-n", "-l", "-i", interface])
+        if bpf_filter:
+            argv.extend(["-f", bpf_filter])
+        argv.extend(["-w", str(self.output / "private" / filename),
+                     "-P", "-T", "fields", "-E", "separator=/t", "-E", "occurrence=f"])
         for field in self.fields:
             argv.extend(["-e", field])
         proc = self.launch(f"capture-{source}", argv, stream=True)
@@ -125,11 +131,33 @@ class Session:
         self.readers.append(reader)
         reader.start()
 
+    def _setup_arp_lab(self):
+        for binary in ("ip", "sysctl", "tshark", "ping"):
+            if not shutil.which(binary):
+                raise RuntimeError(f"필수 도구 누락: {binary}")
+        raw_fields = self.pool.hw.run("tshark", "-G", "fields")
+        self.available_fields = {line.split("\t")[2] for line in raw_fields.splitlines() if line.startswith("F\t") and len(line.split("\t")) > 2}
+        if not ARP_REQUIRED <= self.available_fields:
+            raise RuntimeError(f"TShark 필수 필드 미지원: {sorted(ARP_REQUIRED - self.available_fields)}")
+        self.fields = [field for field in ARP_FIELDS if field in self.available_fields]
+        self.roles = {}
+        self.arp_net = ArpNetwork()
+        self.arp_net.create()
+        self.evidence.devices = self.arp_net.device_info()
+        for source, ns, iface in self.arp_net.capture_targets():
+            self.capture(source, iface, netns=ns, bpf_filter=ARP_BPF_FILTER)
+        self.launch("arp-ping", ["ip", "netns", "exec", self.arp_net.client, "ping", "-i", "2", "-W", "1", SERVER_IP])
+        self.evidence.update_neighbors(self.arp_net.neighbor_snapshot(), timestamp=now())
+        self.status = "running"
+
     def setup(self):
         if not hasattr(os, "geteuid") or os.geteuid() != 0:
             raise RuntimeError("실습 세션은 root 권한이 필요합니다.")
         self.output.mkdir(parents=True, exist_ok=True)
         (self.output / "private").mkdir(mode=0o700, exist_ok=True)
+        if self.scenario == "arp-spoofing":
+            self._setup_arp_lab()
+            return
         for binary in ("iw", "ip", "tshark"):
             if not shutil.which(binary):
                 raise RuntimeError(f"필수 도구 누락: {binary}")
@@ -147,15 +175,6 @@ class Session:
         if self.uplink not in uplinks:
             raise RuntimeError("기본 라우트가 있는 별도 인터넷 업링크가 필요합니다.")
         self.saved_forward = Path("/proc/sys/net/ipv4/ip_forward").read_text().strip()
-        if self.scenario == "arp-spoofing":
-            # Existing ARP exercise uses its configured LAN; do not reset that uplink.
-            interface = os.environ.get("ARP_IFACE", self.uplink)
-            self.roles = {}
-            self.lan_interface = interface
-            self.capture("lan", interface)
-            self.start_other()
-            self.status = "running"
-            return
         self.roles = self.pool.allocate(SCENARIOS[self.scenario])
         for role in self.roles:
             self.pool.prepare(role, "monitor" if role == "radio" else "managed", self.channel)
@@ -194,7 +213,8 @@ class Session:
             self.errors.append(f"{name}: 정상 종료 시간 초과. 강제 종료 후 정리 상태 확인 필요")
         except ProcessLookupError:
             pass
-        if proc.returncode not in (0, -signal.SIGTERM, -signal.SIGINT):
+        allowed = (0, 1, -signal.SIGTERM, -signal.SIGINT) if name == "arp-ping" else (0, -signal.SIGTERM, -signal.SIGINT)
+        if proc.returncode not in allowed:
             self.errors.append(f"{name}: 종료 코드 {proc.returncode} · {self.logs[name].name}")
 
     def stop_attack(self):
@@ -206,13 +226,36 @@ class Session:
         self.attack_status = "stopped"
         self.attack_deadline = None
 
+    def start_arp_lab_exercise(self):
+        if not self.arp_net:
+            raise RuntimeError("가상 실습망이 준비되지 않았습니다.")
+        if not shutil.which("arpspoof"):
+            raise RuntimeError("필수 도구 누락: arpspoof (sudo apt install -y dsniff)")
+        env = dict(
+            os.environ,
+            ARP_IFACE="atk0",
+            ARP_GATEWAY=CLIENT_GATEWAY,
+            ARP_TARGET=CLIENT_IP,
+            WFSAT_SESSION_ID=self.output.name,
+            WFSAT_LOG_DIR=str(self.output / "private" / "legacy"),
+        )
+        self.launch("other-attack", ["ip", "netns", "exec", self.arp_net.attacker, "bash", SCRIPTS["arp-spoofing"]], env)
+        self.attack_status = "running"
+
     def action(self, action):
-        self.pool.verify()
+        if self.scenario != "arp-spoofing":
+            self.pool.verify()
         if action == "stop":
             self.stopping = True
         elif action == "stop-attack":
             self.stop_attack()
         elif action == "attack":
+            if self.scenario == "arp-spoofing":
+                if self.attack_status in ("starting", "running"):
+                    raise RuntimeError("이미 실습 작업이 실행 중입니다.")
+                self.evidence.begin_attack(now())
+                self.start_arp_lab_exercise()
+                return
             if self.scenario != "evil-twin" or self.attack_status in ("starting", "running"):
                 raise RuntimeError("이 세션에서 공격을 시작할 수 없는 상태입니다.")
             radio = self.evidence.sources.get("radio", {})
@@ -247,10 +290,11 @@ class Session:
                 # Wait for the fake AP's actual Beacon before any deauth transmission.
 
     def publish(self):
-        data = {"id": self.output.name, "scenario": self.scenario, "status": self.status,
+        roles = list(self.evidence.devices.values()) if self.scenario == "arp-spoofing" else self.pool.describe()
+        data = {"id": self.output.name, "scenario": self.scenario, "source": "session", "status": self.status,
                 "cleanup_complete": self.cleanup_complete,
                 "updated": now(), "started": self.evidence.started, "pid": os.getpid(),
-                "roles": self.pool.describe(), "uplink": getattr(self, "uplink", None),
+                "roles": roles, "uplink": getattr(self, "uplink", None),
                 "host_ready": self.ready, "commands": self.commands[-30:],
                 "attack_status": self.attack_status, "errors": self.errors[-20:], "warnings": self.warnings[-40:],
                 "evidence": self.evidence.snapshot(), "files": [p.name for p in (self.output / "private").glob("*.pcapng")],
@@ -283,10 +327,17 @@ class Session:
                     if time.monotonic() - last < 1:
                         continue
                     last = time.monotonic()
-                    self.pool.verify()
+                    if self.scenario == "arp-spoofing" and self.arp_net:
+                        self.evidence.update_neighbors(self.arp_net.neighbor_snapshot(), timestamp=now())
+                    else:
+                        self.pool.verify()
                     for name, proc in list(self.processes.items()):
                         if proc.poll() is not None:
                             if name == "other-attack" and proc.returncode == 0:
+                                if self.scenario == "arp-spoofing":
+                                    self.processes.pop(name, None)
+                                    self.attack_status = "stopped"
+                                    continue
                                 self.stopping = True
                                 self.attack_status = "finished"
                                 continue
@@ -324,7 +375,7 @@ class Session:
     def shutdown(self):
         self.status = "stopping"
         self.safe_publish()
-        for name in ("deauth", "capture-fake", "fake_ap", "other-attack", *list(self.processes)):
+        for name in ("deauth", "capture-fake", "fake_ap", "other-attack", "arp-ping", *list(self.processes)):
             try:
                 self.stop_process(name)
             except (OSError, subprocess.SubprocessError) as exc:
@@ -340,6 +391,8 @@ class Session:
         except OSError as exc:
             self.errors.append(f"마지막 패킷 기록 실패: {exc}")
         before_cleanup = len(self.errors)
+        if self.arp_net is not None:
+            self.errors.extend(self.arp_net.close())
         self.errors.extend(self.pool.restore())
         if self.saved_forward is not None:
             try:
