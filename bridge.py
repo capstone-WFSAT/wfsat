@@ -475,6 +475,8 @@ def read_detections(*, scenario=None, include_association=False):
         "findings": data.get("findings") or [],
         "beacon_timeline": data.get("beacon_timeline"),
     }
+    if scenario == "beacon-flood" and isinstance(data.get("capture_source"), dict):
+        detections["capture_source"] = data["capture_source"]
     if include_association:
         detections["association_timeline"] = data.get("association_timeline")
     return detections

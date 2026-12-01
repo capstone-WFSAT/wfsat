@@ -575,6 +575,17 @@ def print_report(aps: dict, findings: list) -> None:
 # main
 # ------------------------------------------------------------
 
+def beacon_capture_source(path: Path, log_dir: Path) -> dict:
+    source = {"filename": path.name}
+    try:
+        parts = path.resolve().relative_to((log_dir / "practice").resolve()).parts
+    except (OSError, ValueError):
+        return source
+    if len(parts) == 3 and parts[0].startswith("session_") and parts[1:] == ("private", "radio.pcapng"):
+        source["session_id"] = parts[0]
+    return source
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Evil Twin offline pcap analyzer (P0)"
@@ -588,11 +599,12 @@ def main() -> int:
                         help="suppress stdout report (save JSON only)")
     args = parser.parse_args()
 
+    log_dir = Path(os.environ.get("WFSAT_LOG_DIR", "/tmp/et_logs"))
     if args.scenario and not args.json:
-        log_dir = Path(os.environ.get("WFSAT_LOG_DIR", "/tmp/et_logs"))
         args.json = log_dir / "scenarios" / args.scenario / "detect.json"
 
-    if not Path(args.pcap).is_file():
+    capture_path = Path(args.pcap)
+    if not capture_path.is_file():
         sys.stderr.write(f"[!] file not found: {args.pcap}\n")
         return 1
 
@@ -620,6 +632,8 @@ def main() -> int:
                   "association_timeline": association_timeline}
         if args.scenario:
             report["scenario"] = args.scenario
+        if args.scenario == "beacon-flood":
+            report["capture_source"] = beacon_capture_source(capture_path, log_dir)
         with out_path.open("w", encoding="utf-8") as fh:
             json.dump(report, fh, ensure_ascii=False, indent=2)
         if not args.quiet:

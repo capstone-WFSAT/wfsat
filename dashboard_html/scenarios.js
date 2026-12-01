@@ -5,6 +5,20 @@
   const packet = (from, to, label, tone) => ({ from, to, label, tone });
   const event = (type, tone, source, detail, status) => ({ type, tone, source, detail, status });
 
+  const beaconLearning = {
+    bins: [
+      { count: 38, bssids: 4, newBssids: 0, matchingBssids: 1 },
+      { count: 36, bssids: 4, newBssids: 0, matchingBssids: 1 },
+      { count: 39, bssids: 4, newBssids: 0, matchingBssids: 1 },
+      { count: 184, bssids: 37, newBssids: 33, matchingBssids: 33 },
+      { count: 742, bssids: 42, newBssids: 5, matchingBssids: 38 },
+      { count: 681, bssids: 42, newBssids: 0, matchingBssids: 38 },
+      { count: 151, bssids: 35, newBssids: 0, matchingBssids: 31 },
+      { count: 37, bssids: 4, newBssids: 0, matchingBssids: 1 }
+    ],
+    denseNormal: { count: 702, bssids: 73, newBssids: 0, matchingBssids: 20 }
+  };
+
   const commonGlossary = [
     { term: "SSID", description: "사람에게 보이는 와이파이 이름입니다." },
     { term: "BSSID", description: "각 AP 무선 인터페이스를 식별하는 MAC 주소입니다." },
@@ -90,43 +104,108 @@
       shortName: "비콘 플러드",
       title: "비콘 플러드 공격",
       english: "Beacon Flood",
-      layer: "802.11 Beacon",
-      summary: "공격자가 수많은 가짜 SSID와 BSSID의 Beacon을 뿌려 주변 AP 목록과 무선 채널을 혼잡하게 만드는 모습을 확인합니다.",
+      layer: "802.11 관리 프레임 · DoS",
+      summary: "브로드캐스트 Beacon이 급증하면 주변 기기의 Wi‑Fi 목록과 무선 채널이 혼잡해질 수 있습니다. 정상 기준선, 신규 BSSID 출현, Beacon 설정의 유사도를 함께 비교합니다.",
+      beaconLearning,
       learning: {
-        estimatedMinutes: 3,
-        objectives: ["정상 Beacon 주기 기억하기", "가짜 SSID·BSSID 급증 찾기", "비율 제한과 OUI 필터의 역할 이해하기"],
+        estimatedMinutes: 4,
+        objectives: ["초당 Beacon 수와 신규 BSSID 수 비교하기", "서로 다른 BSSID의 Beacon 설정 비교하기", "밀집 환경에서 정상과 의심 구간 구분하기"],
         checkpoint: {
-          prompt: "비콘 플러드에서 정상 AP 증가와 공격을 구분하는 핵심 단서는 무엇인가요?",
+          prompt: "Beacon 수가 높은 정상 밀집 환경과 비교할 때, 어느 관측이 Beacon Flood 의심을 더 뒷받침하나요?",
           options: [
-            { id: "a", label: "짧은 시간에 랜덤한 SSID와 BSSID가 대량으로 생깁니다." },
-            { id: "b", label: "등록 AP 한 대가 같은 SSID로 계속 Beacon을 보냅니다." },
-            { id: "c", label: "클라이언트 한 대가 데이터 프레임을 전송합니다." }
+            { id: "a", label: "기준선보다 Beacon이 늘고, 새 BSSID가 몰려 나타나며, 여러 BSSID의 Beacon 설정이 비슷합니다." },
+            { id: "b", label: "Beacon 수가 높지만 평소 관측한 BSSID가 주로 반복됩니다." },
+            { id: "c", label: "새 Wi‑Fi 이름 한 개가 목록에 나타납니다." }
           ],
           correctOptionId: "a",
-          explanation: "고유 SSID·BSSID 수와 Beacon 비율이 동시에 급증하고 랜덤 OUI가 많아지면 정상 AP 추가보다 대량 생성 공격에 가깝습니다.",
+          explanation: "같은 채널의 평소 관측과 비교해 Beacon 수, 신규 BSSID 출현률, 여러 BSSID의 Beacon 설정 유사도를 함께 봅니다. 정상 밀집 환경에서도 Beacon 수가 높을 수 있고 같은 장비 설정이 반복될 수 있습니다.",
           reviewPhaseIndex: 2
         }
       },
-      technical: "짧은 시간에 고유 SSID/BSSID 수, Beacon 비율, 새 OUI 비율이 함께 급증하는지 분석합니다. 실제 AP의 일반적인 Beacon 간격과 비교하면 대량 생성 패턴을 구별할 수 있습니다.",
+      technical: "Beacon은 대상 AP와의 연결·인증 없이 주변 기기에 도달하는 브로드캐스트 관리 프레임입니다. 프레임의 Beacon Interval을 센서가 기록한 같은 BSSID의 수신 간격과 비교할 수 있습니다. 수신 간격은 캡처 누락의 영향도 받으므로 PPS와 신규 BSSID 등 다른 근거를 함께 확인합니다.",
       baseAps: 4,
       nodes: [
-        { id: "client", role: "client", icon: "📱", label: "사용자 기기", detail: "AP 목록 표시" },
+        { id: "client", role: "client", icon: "📱", label: "주변 사용자 기기", detail: "Wi‑Fi 목록 표시" },
         { id: "real-ap", role: "real-ap", icon: "📡", label: "정상 AP", detail: "4개 · 안정 상태" },
-        { id: "attacker", role: "attacker", icon: "📣", label: "Beacon 생성기", detail: "랜덤 SSID/BSSID" },
-        { id: "sensor", role: "sensor", icon: "🔎", label: "WFSAT 센서", detail: "Beacon rate 분석" }
+        { id: "attacker", role: "attacker", icon: "📣", label: "의심 Beacon 송신원", detail: "여러 SSID·BSSID" },
+        { id: "sensor", role: "sensor", icon: "🔎", label: "관측 센서", detail: "고정 채널 · 학습 예시" }
       ],
-      defense: { name: "Beacon 임계값·OUI 필터", description: "단위 시간당 새 SSID/BSSID 수와 랜덤 OUI 패턴을 제한해 가짜 AP를 숨기고 정상 AP를 우선 표시합니다.", before: "가짜 AP 42개 노출", after: "정상 AP 4개 유지" },
+      defense: {
+        heading: "탐지 결과 읽기",
+        name: "관측 근거로 의심 그룹 기록",
+        description: "학습 예시는 세 가지 지표를 대조합니다. 현재 WFSAT 실습 분석은 저장된 PCAP에서 숫자 접미사를 공유하는 유사 SSID가 여러 BSSID에 나타나는 패턴(S4)을 표시합니다.",
+        beforeLabel: "센서 관측",
+        before: "Beacon 수와 신규 BSSID 증가",
+        afterLabel: "분석 결과",
+        after: "의심 BSSID 그룹과 근거 기록"
+      },
       glossary: [
-        { term: "Beacon", description: "AP가 자신의 이름과 기능을 주기적으로 알리는 관리 프레임입니다." },
-        { term: "Beacon Interval", description: "AP가 Beacon을 보내는 시간 간격입니다." },
-        { term: "채널 점유", description: "한 무선 채널이 프레임 전송으로 사용되는 비율입니다." }
+        { term: "Beacon", description: "AP가 자신의 이름과 기능을 주변에 주기적으로 알리는 관리 프레임입니다." },
+        { term: "Beacon Interval", description: "Beacon 프레임이 광고하는 전송 주기입니다. 센서에서 관측한 수신 간격은 별도로 계산합니다." },
+        { term: "채널 점유율", description: "관측 시간 중 채널이 사용된 시간의 비율입니다." },
+        { term: "정보 요소(IE)", description: "SSID, 지원 전송률, 보안 설정 등을 담는 관리 프레임의 구성 요소입니다." }
       ],
       phases: [
-        { label: "정상 상태", kicker: "NORMAL BEACONS", title: "주변 AP 네 개가 일정한 간격으로 자신을 알립니다", description: "AP 목록과 Beacon 비율이 안정적으로 유지됩니다.", plain: "평소에는 실제 AP 몇 개만 일정한 속도로 이름을 알립니다.", severity: "neutral", rate: 38, alerts: 0, evidence: ["고유 SSID 4개", "Beacon 간격 약 100ms", "등록 OUI 비율 100%"], states: { client: "normal", "real-ap": "normal", attacker: "idle", sensor: "normal" }, links: [link("real-ap", "client", "normal", "Beacon"), link("real-ap", "sensor", "normal", "4 AP")], packet: packet("real-ap", "client", "BEACON", "normal"), event: event("Beacon", "normal", "정상 AP", "4개 SSID 안정 관측", "정상"), packetFields: { "Unique SSID": "4", "Interval": "100ms", "Beacon Rate": "38 pkt/s" } },
-        { label: "공격 준비", kicker: "FAKE IDENTITY SET", title: "공격 도구가 가짜 SSID와 BSSID 목록을 만듭니다", description: "랜덤 이름과 주소를 가진 Beacon 전송 준비가 시작됩니다.", plain: "공격자가 존재하지 않는 와이파이 이름을 빠르게 만들고 있습니다.", severity: "low", rate: 64, alerts: 0, aps: 7, evidence: ["짧은 간격으로 새 BSSID 등장", "로컬 관리 MAC 주소 비율 증가", "SSID 문자열 패턴 반복"], states: { client: "normal", "real-ap": "normal", attacker: "warning", sensor: "normal" }, links: [link("real-ap", "client", "normal", "정상 Beacon"), link("attacker", "sensor", "warning", "새 BSSID")], packet: packet("attacker", "sensor", "BEACON", "warning"), event: event("New BSSID", "warning", "02:11:xx:xx:xx:01", "미등록 SSID 3개 등장", "관찰"), packetFields: { "Unique SSID": "7", "Local MAC": "3", "Rate": "64 pkt/s" } },
-        { label: "공격 진행", kicker: "BEACON BURST", title: "수십 개의 가짜 AP가 동시에 나타납니다", description: "공격자는 초당 수백 개의 Beacon을 전송해 AP 목록을 채웁니다.", plain: "와이파이 목록이 갑자기 가짜 이름으로 가득 차기 시작합니다.", severity: "high", rate: 742, alerts: 36, aps: 42, evidence: ["5초 동안 신규 SSID 38개", "Beacon 비율이 기준선의 19배", "BSSID가 연속적으로 변경됨"], states: { client: "warning", "real-ap": "normal", attacker: "danger", sensor: "warning" }, links: [link("attacker", "client", "attack", "가짜 Beacon 폭주"), link("attacker", "sensor", "attack", "742 pkt/s"), link("real-ap", "client", "normal", "정상 Beacon")], packet: packet("attacker", "client", "BEACON×", "attack"), event: event("Beacon Flood", "attack", "02:11:xx:xx:xx:xx", "신규 SSID 38개 / 5s", "위험"), packetFields: { "Unique SSID": "42", "Beacon Rate": "742 pkt/s", "New BSSID": "38 / 5s" } },
-        { label: "영향 발생", kicker: "CHANNEL CONGESTION", title: "AP 목록과 무선 채널이 혼잡해집니다", description: "사용자는 정상 AP를 찾기 어렵고 기기의 스캔 처리량과 채널 점유율이 증가합니다.", plain: "가짜 와이파이가 너무 많아 진짜 네트워크를 찾기 어렵고 연결도 느려집니다.", severity: "critical", rate: 918, alerts: 51, aps: 63, evidence: ["채널 점유율 87%", "정상 AP 검색 지연 4.2초", "클라이언트 CPU·배터리 사용 증가"], states: { client: "warning", "real-ap": "warning", attacker: "danger", sensor: "danger" }, links: [link("attacker", "client", "attack", "Beacon Noise"), link("attacker", "sensor", "attack", "채널 혼잡"), link("real-ap", "client", "warning", "정상 신호 가림")], packet: packet("attacker", "client", "63 SSID", "attack"), event: event("Channel Busy", "attack", "CH 6", "점유율 87% · 스캔 지연", "심각"), packetFields: { "Channel Utilization": "87%", "Scan Delay": "4.2s", "Visible AP": "63" } },
-        { label: "탐지·대응", kicker: "NOISE FILTERED", title: "가짜 Beacon을 묶어 정상 AP만 강조합니다", description: "센서는 새 BSSID 생성 속도와 OUI 패턴을 이용해 공격 Beacon을 필터링합니다.", plain: "가짜 와이파이 묶음을 숨기고 사용자가 신뢰할 수 있는 AP만 보도록 정리했습니다.", severity: "resolved", rate: 57, alerts: 1, aps: 4, evidence: ["생성 속도 기반 59개 BSSID 그룹화", "랜덤 OUI 패턴 일치", "등록 AP 4개를 별도 신뢰 표시"], states: { client: "defense", "real-ap": "defense", attacker: "danger", sensor: "defense" }, links: [link("real-ap", "client", "defense", "신뢰 Beacon"), link("sensor", "attacker", "defense", "필터 적용")], packet: packet("real-ap", "client", "TRUSTED", "defense"), event: event("Flood Filtered", "defense", "WFSAT", "59개 가짜 BSSID 그룹 차단", "대응 완료"), packetFields: { "Detection": "Beacon Flood", "Filtered": "59 BSSID", "Trusted AP": "4" } }
+        {
+          label: "정상 상태", kicker: "정상 기준선", title: "기존 BSSID의 Beacon이 반복해서 보입니다",
+          description: "센서는 채널 하나에서 기존 BSSID 네 개의 Beacon을 관측합니다.",
+          plain: "평소에는 같은 네트워크가 일정한 간격으로 이름을 알립니다.",
+          focus: "정상 구간과 밀집 환경의 Beacon 수를 비교하세요.", beaconBin: 0, severity: "neutral", alerts: 0,
+          evidence: ["센서 · 기존 BSSID 4개", "센서 · 신규 BSSID 0개", "센서 · 같은 BSSID의 수신 간격 약 102ms"],
+          states: { client: "normal", "real-ap": "normal", attacker: "idle", sensor: "normal" },
+          links: [link("real-ap", "client", "normal", "Beacon"), link("real-ap", "sensor", "normal", "기준선 관측")],
+          packet: packet("real-ap", "client", "BEACON", "normal"),
+          event: event("Beacon 관측", "normal", "관측 센서", "기존 BSSID 반복", "정상 예시"),
+          packetFields: { "SSID": "Campus_WiFi", "Beacon Interval": "100 TU (102.4ms)" }
+        },
+        {
+          label: "초기 관측", kicker: "신규 BSSID 증가", title: "처음 보는 BSSID가 한 구간에 몰려 나타납니다",
+          description: "3–4초 구간에서 기존 BSSID 4개와 처음 관측한 BSSID 33개가 함께 보입니다.",
+          plain: "평소 보던 네트워크 사이에 새로 보이는 이름이 빠르게 늘어납니다.",
+          focus: "관측된 BSSID 전체와 이 구간에서 처음 본 BSSID를 구분하세요.", beaconBin: 3, severity: "medium", alerts: 0,
+          evidence: ["센서 · 초당 Beacon 184개", "센서 · 신규 BSSID 33개", "센서 · 여러 BSSID에서 같은 Beacon 설정 반복"],
+          states: { client: "normal", "real-ap": "normal", attacker: "warning", sensor: "warning" },
+          links: [link("real-ap", "client", "normal", "정상 Beacon"), link("attacker", "sensor", "warning", "새 BSSID 관측")],
+          packet: packet("attacker", "sensor", "BEACON", "warning"),
+          event: event("신규 BSSID 관측", "warning", "관측 센서", "1초 동안 33개 첫 관측", "관찰 중"),
+          packetFields: { "예시 SSID": "Guest_Demo_01", "Beacon Interval": "100 TU (102.4ms)" }
+        },
+        {
+          label: "Beacon 급증", kicker: "복합 지표 비교", title: "Beacon 수가 늘고 여러 BSSID의 설정이 반복됩니다",
+          description: "4–5초 구간에서 Beacon 742개를 관측합니다. BSSID 42개 중 38개에서 지원 전송률과 보안 정보가 일치합니다.",
+          plain: "새 이름이 몰려 나온 직후 Beacon이 급증하고, 주소가 다른데도 세부 설정이 반복됩니다.",
+          focus: "PPS가 비슷한 정상 밀집 예시와 신규 BSSID, 설정 일치 비율을 비교하세요.", beaconBin: 4, severity: "high", alerts: 1,
+          evidence: ["센서 · 초당 Beacon 742개", "센서 · 3–5초 동안 신규 BSSID 누적 38개", "센서 · 42개 BSSID 중 38개에서 선택한 IE 설정 일치", "센서 · Guest_Demo_01의 한 BSSID에서 수신 간격 중앙값 약 54ms"],
+          states: { client: "warning", "real-ap": "normal", attacker: "danger", sensor: "warning" },
+          links: [link("attacker", "client", "attack", "브로드캐스트 Beacon"), link("attacker", "sensor", "attack", "Beacon 급증"), link("real-ap", "client", "normal", "정상 Beacon")],
+          packet: packet("attacker", "client", "BEACON", "attack"),
+          event: event("Beacon 급증", "warning", "관측 센서", "초당 742개 · 신규 BSSID 5개 추가", "의심"),
+          packetFields: { "예시 SSID": "Guest_Demo_01", "Beacon Interval": "100 TU (102.4ms)", "비교한 IE": "지원 전송률 · 보안 정보(RSN)" }
+        },
+        {
+          label: "기기 영향", kicker: "센서와 기기 관찰", title: "Wi‑Fi 목록에 낯선 이름이 늘어날 수 있습니다",
+          description: "주변 기기는 Beacon을 받아 이름을 목록에 표시할 수 있습니다. 실제 접속과 통신 여부는 기기에서 따로 확인합니다.",
+          plain: "검색 목록이 복잡해지면 평소 쓰던 네트워크를 찾기 어려울 수 있습니다.",
+          focus: "센서의 프레임 관측과 사용자 기기에서 확인한 현상을 구분하세요.", beaconBin: 5, severity: "high", alerts: 1,
+          evidence: ["센서 · 5–6초 구간에서 Beacon 681개, 신규 BSSID 0개", "기기에서 확인할 항목 · 낯선 이름 증가와 정상 네트워크 검색 지연", "별도 계측 항목 · 채널 점유율과 기기 처리 부담"],
+          states: { client: "warning", "real-ap": "normal", attacker: "danger", sensor: "warning" },
+          links: [link("attacker", "client", "attack", "브로드캐스트 Beacon"), link("attacker", "sensor", "attack", "반복 관측"), link("real-ap", "client", "normal", "정상 Beacon")],
+          packet: packet("attacker", "client", "BEACON", "attack"),
+          event: event("Beacon 반복 관측", "warning", "관측 센서", "기존에 관측한 BSSID에서 급증이 이어짐", "의심"),
+          packetFields: { "프레임 종류": "Beacon", "수신 주소": "브로드캐스트" }
+        },
+        {
+          label: "탐지 근거 정리", kicker: "의심 그룹 기록", title: "세 지표를 대조해 Beacon Flood 의심 근거를 기록합니다",
+          description: "기준선 대비 Beacon 증가, 3–5초 구간의 신규 BSSID 집중, 여러 BSSID에서 반복된 Beacon 설정을 함께 확인합니다.",
+          plain: "Beacon이 많은 이유를 판단하려면 평소와 비교해 어떤 주소가 처음 보였고 어떤 설정이 반복됐는지 확인합니다.",
+          focus: "세 지표가 함께 달라진 구간을 찾아 판단 근거를 정리하세요.", beaconBin: 5, severity: "high", severityLabel: "의심", alerts: 1,
+          evidence: ["센서 · Beacon 수가 정상 기준선 대비 증가", "센서 · 3–5초에 신규 BSSID 38개 집중", "센서 · 서로 다른 BSSID의 지원 전송률과 보안 정보 반복"],
+          states: { client: "warning", "real-ap": "normal", attacker: "danger", sensor: "warning" },
+          links: [link("real-ap", "sensor", "normal", "기준선 비교"), link("attacker", "sensor", "warning", "의심 프레임 비교")],
+          packet: packet("attacker", "sensor", "BEACON", "warning"),
+          event: event("의심 그룹 기록", "warning", "학습 분석", "Beacon 수·신규 BSSID·IE 비교", "검토 대상"),
+          eventTime: "관측 후"
+        }
       ]
     },
     {
@@ -270,6 +349,17 @@
     scenario.glossary = [...scenario.glossary, ...commonGlossary].slice(0, 6);
     scenario.phases.forEach((phase, index) => {
       phase.index = index;
+      if (scenario.beaconLearning) {
+        const bin = scenario.beaconLearning.bins[phase.beaconBin];
+        phase.rate = bin.count;
+        phase.aps = bin.bssids;
+        phase.sensor = phase.alerts ? "의심" : "관측 중";
+        phase.apsDelta = `이 구간에서 처음 관측 ${bin.newBssids}개`;
+        phase.alertsDelta = phase.alerts ? "의심 그룹 관측" : "의심 그룹 관측 전";
+        phase.rateDelta = `${phase.beaconBin}–${phase.beaconBin + 1}초 관측`;
+        phase.sensorDelta = "고정 채널 · 학습용 예시";
+        return;
+      }
       phase.aps = typeof phase.aps === "number" ? phase.aps : scenario.baseAps;
       phase.sensor = phase.severity === "resolved" ? "방어 적용" : phase.severity === "critical" ? "경고" : "정상";
       phase.apsDelta = phase.aps === scenario.baseAps ? "기준선과 동일" : `기준선보다 +${phase.aps - scenario.baseAps}`;

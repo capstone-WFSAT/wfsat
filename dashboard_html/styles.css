@@ -3055,35 +3055,20 @@ body:has(.live-view:not([hidden])) .toast {
 .live-detect-table td.mono { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; }
 
 .beacon-panel, .association-panel { grid-column: 1 / -1; min-width: 0; }
-.victim-observation input:not([type="checkbox"]), .victim-observation select,
-.victim-observation textarea, .victim-observation button {
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--text);
-  background: var(--panel);
+
+.beacon-panel { padding: clamp(14px, 3vw, 18px); }
+.beacon-summary { margin-block: 14px; }
+.beacon-summary dd { overflow-wrap: anywhere; word-break: normal; }
+
+.beacon-learning-panel {
+  padding: clamp(14px, 3vw, 18px);
 }
-.victim-observation button { cursor: pointer; }
-.victim-observation form {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
-  gap: 12px;
-  align-items: start;
-}
-.victim-observation fieldset {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-.victim-observation label { display: grid; gap: 4px; }
-.victim-observation .observation-check {
-  grid-template-columns: auto 1fr;
-  align-items: center;
-}
-.victim-observation form > button { grid-column: 1 / -1; justify-self: start; }
-.victim-observation form > p { grid-column: 1 / -1; margin: 0; }
+
+.beacon-learning-panel > * { margin-block: 0; }
+.beacon-learning-panel > * + * { margin-block-start: 10px; }
+.beacon-learning-panel > .table-scroll,
+.beacon-learning-panel > .table-scroll + p { margin-block-start: 14px; }
+
 .beacon-bars {
   display: flex;
   gap: 3px;

@@ -31,11 +31,13 @@ S4는 숫자 접미사를 가진 유사 SSID가 여러 BSSID에 나타나는 Bea
 
 ## Beacon 타임라인
 
-대시보드 학습 탭의 Beacon Flood 비교 표는 고정 채널 관측을 가정한 합성 예시로, 아래의 PCAP 분석 결과 형식과 별개다.
+대시보드 학습 탭은 고정 채널 관측을 가정한 합성 예시에서 Beacon PPS, 신규 BSSID 수, 선택한 정보 요소(IE)가 일치하는 BSSID 그룹의 비율을 비교한다. 아래 실습용 PCAP 분석 결과에는 초별 Beacon 타임라인과 별도 S4 판정이 포함된다.
 
 `--json` 결과의 `beacon_timeline`에는 `start_ms`(첫 Beacon의 Unix 시각, 밀리초), `bins`(1초 구간 목록), `outside_window`(표시 범위를 벗어난 Beacon 수)가 담긴다. 집계와 상세 표에는 Beacon 프레임만 포함한다. 각 구간의 `count`는 캡처된 Beacon 전체 수이며 `frames`는 캡처 순서상 처음 24개다. 구간의 최대 표시 범위는 첫 Beacon부터 120초다. Beacon이 없으면 `bins`가 비어 있다.
 
 막대 높이는 캡처에서 관찰한 Beacon 수다. S4 판정은 기존 SSID·BSSID 패턴 기준을 사용한다.
+
+Beacon Flood 분석 결과의 `capture_source.filename`은 원본 경로를 제외한 파일명이다. 원본이 `<WFSAT_LOG_DIR>/practice/<세션 ID>/private/radio.pcapng`이면 `capture_source.session_id`도 기록한다. 저장된 분석 결과에서 출처 정보가 빠진 경우 대시보드는 파일명이나 세션을 미확인으로 표시한다.
 
 ## 연결 타임라인
 

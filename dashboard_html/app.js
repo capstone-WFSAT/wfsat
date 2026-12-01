@@ -30,11 +30,15 @@
     nextButton: $("nextButton"),
     stepBarLabel: $("stepBarLabel"),
     stepBarFill: $("stepBarFill"),
+    metricApsLabel: $("metricApsLabel"),
     metricAps: $("metricAps"),
     metricApsDelta: $("metricApsDelta"),
+    metricAlertsLabel: $("metricAlertsLabel"),
     metricAlerts: $("metricAlerts"),
     metricAlertsDelta: $("metricAlertsDelta"),
+    metricRateLabel: $("metricRateLabel"),
     metricRate: $("metricRate"),
+    metricRateUnit: $("metricRateUnit"),
     metricRateDelta: $("metricRateDelta"),
     metricSensor: $("metricSensor"),
     metricSensorDelta: $("metricSensorDelta"),
@@ -50,9 +54,12 @@
     evidenceList: $("evidenceList"),
     technicalExplanation: $("technicalExplanation"),
     packetFields: $("packetFields"),
+    defenseHeading: $("defenseHeading"),
     defenseName: $("defenseName"),
     defenseDescription: $("defenseDescription"),
+    defenseBeforeLabel: $("defenseBeforeLabel"),
     defenseBefore: $("defenseBefore"),
+    defenseAfterLabel: $("defenseAfterLabel"),
     defenseAfter: $("defenseAfter"),
     progressFill: $("progressFill"),
     phaseTimeline: $("phaseTimeline"),
@@ -61,6 +68,7 @@
     packetLayer: $("packetLayer"),
     networkStage: $("networkStage"),
     trafficChart: $("trafficChart"),
+    chartHeading: $("chartHeading"),
     chartSummary: $("chartSummary"),
     eventLog: $("eventLog"),
     identityList: $("identityList"),
@@ -247,7 +255,6 @@
     elements.scenarioEnglish.textContent = scenario.english;
     elements.scenarioTitle.textContent = scenario.title;
     elements.scenarioSummary.textContent = scenario.summary;
-    $("beaconLearningPanel").hidden = scenario.id !== "beacon-flood";
     $("karmaLearningPanel").hidden = scenario.id !== "karma";
     $("arpLearningPanel").hidden = scenario.id !== "arp-spoofing";
     $("wpsLearningPanel").hidden = scenario.id !== "wps";
@@ -255,7 +262,12 @@
     elements.learningObjectiveList.innerHTML = learning.objectives.map((objective) => `<li>${escapeHtml(objective)}</li>`).join("");
   }
 
-  function renderMetrics(phase) {
+  function renderMetrics(scenario, phase) {
+    const beaconLearning = scenario.beaconLearning;
+    elements.metricApsLabel.textContent = beaconLearning ? "관측된 BSSID" : "관측된 AP";
+    elements.metricAlertsLabel.textContent = beaconLearning ? "의심 그룹" : "위협 이벤트";
+    elements.metricRateLabel.textContent = beaconLearning ? "초당 Beacon 수" : "패킷 처리량";
+    elements.metricRateUnit.textContent = beaconLearning ? " 개/초" : " pkt/s";
     elements.metricAps.textContent = phase.aps;
     elements.metricApsDelta.textContent = phase.apsDelta;
     elements.metricAlerts.textContent = phase.alerts;
@@ -274,9 +286,9 @@
     elements.phaseKicker.textContent = phase.kicker;
     elements.phaseTitle.textContent = phase.title;
     elements.phaseDescription.textContent = phase.description;
-    elements.phaseFocus.textContent = phaseFocusLabels[state.phaseIndex] || phaseFocusLabels[0];
+    elements.phaseFocus.textContent = phase.focus ?? (phaseFocusLabels[state.phaseIndex] || phaseFocusLabels[0]);
     elements.plainExplanation.textContent = phase.plain;
-    elements.severityBadge.textContent = severityLabels[phase.severity];
+    elements.severityBadge.textContent = phase.severityLabel ?? severityLabels[phase.severity];
     elements.severityBadge.className = `severity-badge ${phase.severity}`;
     elements.technicalExplanation.textContent = scenario.technical;
 
@@ -291,9 +303,12 @@
       <dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd>
     `).join("");
 
+    elements.defenseHeading.textContent = scenario.defense.heading ?? "추천 방어";
     elements.defenseName.textContent = scenario.defense.name;
     elements.defenseDescription.textContent = scenario.defense.description;
+    elements.defenseBeforeLabel.textContent = scenario.defense.beforeLabel ?? "적용 전";
     elements.defenseBefore.textContent = scenario.defense.before;
+    elements.defenseAfterLabel.textContent = scenario.defense.afterLabel ?? "적용 후";
     elements.defenseAfter.textContent = scenario.defense.after;
   }
 
@@ -446,6 +461,17 @@
   }
 
   function createTrafficSeries(scenario, phaseIndex) {
+    if (scenario.beaconLearning) {
+      const { bins } = scenario.beaconLearning;
+      const { beaconBin } = scenario.phases[phaseIndex];
+      const normalBins = bins.slice(0, 3);
+      const baseline = Math.round(normalBins.reduce((sum, bin) => sum + bin.count, 0) / normalBins.length);
+      return {
+        baselineSeries: bins.map(() => baseline),
+        observedSeries: bins.slice(0, beaconBin + 1).map((bin) => bin.count)
+      };
+    }
+
     const baseline = scenario.phases[0].rate;
     const current = scenario.phases[phaseIndex].rate;
     const count = 30;
@@ -481,7 +507,12 @@
     const canvas = elements.trafficChart;
     const context = canvas.getContext("2d");
     const rect = canvas.getBoundingClientRect();
-    elements.chartSummary.textContent = `${scenario.title} ${phase.label}: 정상 기준선 ${scenario.phases[0].rate} 패킷/초, 현재 ${phase.rate} 패킷/초입니다.`;
+    const beaconLearning = scenario.beaconLearning;
+    const { baselineSeries, observedSeries } = createTrafficSeries(scenario, state.phaseIndex);
+    elements.chartHeading.textContent = beaconLearning ? "초별 Beacon 수 변화" : "패킷 변화";
+    elements.chartSummary.textContent = beaconLearning
+      ? `${scenario.title} 학습용 예시. 정상 구간 평균 약 ${baselineSeries[0]}개/초, ${phase.rateDelta} ${phase.rate}개/초입니다.`
+      : `${scenario.title} ${phase.label}: 정상 기준선 ${scenario.phases[0].rate} 패킷/초, 현재 ${phase.rate} 패킷/초입니다.`;
     if (rect.width < 10) return;
     const width = Math.max(320, rect.width);
     const height = Math.max(190, rect.height);
@@ -491,7 +522,6 @@
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.clearRect(0, 0, width, height);
 
-    const { baselineSeries, observedSeries } = createTrafficSeries(scenario, state.phaseIndex);
     const padding = { top: 17, right: 14, bottom: 25, left: 43 };
     const chartWidth = width - padding.left - padding.right;
     const chartHeight = height - padding.top - padding.bottom;
@@ -513,9 +543,9 @@
       context.fillText(value.toLocaleString("ko-KR"), padding.left - 7, y);
     }
 
-    function point(index, value, length) {
+    function point(index, value) {
       return {
-        x: padding.left + chartWidth * index / (length - 1),
+        x: padding.left + chartWidth * index / (baselineSeries.length - 1),
         y: padding.top + chartHeight * (1 - value / maximum)
       };
     }
@@ -524,7 +554,7 @@
       context.save();
       context.beginPath();
       series.forEach((value, index) => {
-        const coordinate = point(index, value, series.length);
+        const coordinate = point(index, value);
         if (index === 0) context.moveTo(coordinate.x, coordinate.y);
         else context.lineTo(coordinate.x, coordinate.y);
       });
@@ -537,17 +567,19 @@
       context.restore();
     }
 
+    const observedColor = !beaconLearning && state.phaseIndex === 4 ? "#3ed6a1" : state.phaseIndex >= 2 ? "#ff5d73" : "#34c8ff";
+    const lastPoint = point(observedSeries.length - 1, observedSeries[observedSeries.length - 1]);
     if (state.phaseIndex >= 2) {
       const gradient = context.createLinearGradient(0, padding.top, 0, height - padding.bottom);
       gradient.addColorStop(0, "rgba(255, 93, 115, 0.22)");
       gradient.addColorStop(1, "rgba(255, 93, 115, 0.005)");
       context.beginPath();
       observedSeries.forEach((value, index) => {
-        const coordinate = point(index, value, observedSeries.length);
+        const coordinate = point(index, value);
         if (index === 0) context.moveTo(coordinate.x, coordinate.y);
         else context.lineTo(coordinate.x, coordinate.y);
       });
-      context.lineTo(width - padding.right, height - padding.bottom);
+      context.lineTo(lastPoint.x, height - padding.bottom);
       context.lineTo(padding.left, height - padding.bottom);
       context.closePath();
       context.fillStyle = gradient;
@@ -555,20 +587,21 @@
     }
 
     drawLine(baselineSeries, "rgba(145, 168, 188, 0.62)", 1.5, true);
-    drawLine(observedSeries, state.phaseIndex === 4 ? "#3ed6a1" : state.phaseIndex >= 2 ? "#ff5d73" : "#34c8ff", 2.3, false);
+    drawLine(observedSeries, observedColor, 2.3, false);
 
     context.textAlign = "center";
     context.textBaseline = "top";
     context.fillStyle = "#6e879c";
-    [0, 10, 20, 29].forEach((index) => {
-      const coordinate = point(index, 0, observedSeries.length);
-      context.fillText(`${index - 29}s`, coordinate.x, height - padding.bottom + 8);
+    const tickIndexes = beaconLearning ? [0, 2, 4, 7] : [0, 10, 20, 29];
+    tickIndexes.forEach((index) => {
+      const coordinate = point(index, 0);
+      const label = beaconLearning ? `${index}–${index + 1}초` : `${index - 29}s`;
+      context.fillText(label, coordinate.x, height - padding.bottom + 8);
     });
 
-    const lastPoint = point(observedSeries.length - 1, observedSeries[observedSeries.length - 1], observedSeries.length);
     context.beginPath();
     context.arc(lastPoint.x, lastPoint.y, 3.5, 0, Math.PI * 2);
-    context.fillStyle = state.phaseIndex === 4 ? "#3ed6a1" : state.phaseIndex >= 2 ? "#ff5d73" : "#34c8ff";
+    context.fillStyle = observedColor;
     context.fill();
 
   }
@@ -577,9 +610,10 @@
     const visiblePhases = scenario.phases.slice(0, state.phaseIndex + 1).map((phase, index) => ({ ...phase, originalIndex: index })).reverse();
     elements.eventLog.innerHTML = visiblePhases.map((phase) => {
       const currentEvent = phase.event;
+      const observedTime = scenario.beaconLearning ? `${phase.beaconBin}–${phase.beaconBin + 1}초` : `T+${phaseTime[phase.originalIndex]}`;
       return `
         <tr>
-          <td>T+${phaseTime[phase.originalIndex]}</td>
+          <td>${escapeHtml(phase.eventTime ?? observedTime)}</td>
           <td><span class="event-type ${escapeHtml(currentEvent.tone)}">${escapeHtml(currentEvent.type)}</span></td>
           <td>${escapeHtml(currentEvent.source)}</td>
           <td>${escapeHtml(currentEvent.detail)}</td>
@@ -821,7 +855,7 @@
     }
     renderScenarioNavigation();
     renderHero(scenario);
-    renderMetrics(phase);
+    renderMetrics(scenario, phase);
     renderNarrative(scenario, phase);
     renderTimeline(scenario);
     renderTopology(scenario, phase);
@@ -832,11 +866,28 @@
     renderGlossary(scenario);
     renderCheckpoint(scenario);
     renderAssociationExample(scenario);
+    renderBeaconLearningExample(scenario);
     for (const panel of document.querySelectorAll("[data-live-scenarios]")) {
       panel.hidden = !panel.dataset.liveScenarios.split(" ").includes(scenario.id);
     }
     $("liveScenarioTitle").textContent = scenario.title;
+    $("liveStatusNote").textContent = scenario.id === "evil-twin"
+      ? "실행 여부·인터페이스·오류를 확인합니다. 피해자의 연결 변화는 정상 AP 상태와 패킷 근거에서 확인하세요."
+      : "실습 호스트에 기록된 실행 여부·인터페이스·오류를 표시합니다.";
     updatePlaybackUi();
+  }
+
+  function renderBeaconLearningExample(scenario) {
+    const panel = $("beaconLearningPanel");
+    const example = scenario.beaconLearning;
+    panel.hidden = !example;
+    if (panel.hidden) return;
+
+    const rows = example.bins.map((bin, index) => ({ ...bin, label: `${index}–${index + 1}초` }));
+    rows.push({ ...example.denseNormal, label: "정상 밀집 환경 (1초)" });
+    $("beaconLearningRows").innerHTML = rows.map(({ label, count, newBssids, matchingBssids, bssids }) => `
+      <tr><th scope="row">${escapeHtml(label)}</th><td>${count}</td><td>${newBssids}</td><td>${matchingBssids} / ${bssids}</td></tr>
+    `).join("");
   }
 
   function renderAssociationExample(scenario) {
@@ -976,68 +1027,6 @@
   });
 
   render({ recordCompletion: false });
-
-  function initObservationForm(id, storageKey, getHint) {
-    const form = $(`${id}Form`);
-    if (!form) return;
-    const hint = $(`${id}Hint`);
-    const status = $(`${id}Status`);
-
-    function updateHint() {
-      hint.textContent = getHint(new FormData(form));
-    }
-
-    try {
-      const stored = JSON.parse(localStorage.getItem(storageKey) || "{}");
-      for (const field of form.elements) {
-        if (!field.name) continue;
-        if (field.type === "checkbox") field.checked = stored?.[field.name] === "on";
-        else if (typeof stored?.[field.name] === "string") field.value = stored[field.name];
-      }
-    } catch (error) {
-      status.textContent = "저장된 관찰 기록을 읽을 수 없습니다.";
-    }
-
-    updateHint();
-    form.addEventListener("input", () => {
-      status.textContent = "";
-      updateHint();
-    });
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(new FormData(form))));
-        status.textContent = "관찰 기록을 이 브라우저에 저장했습니다.";
-      } catch (error) {
-        status.textContent = "브라우저에 기록을 저장할 수 없습니다.";
-      }
-    });
-  }
-
-  initObservationForm("beaconObservation", "wfsat.beaconFloodObservation", (data) => {
-    if (data.has("newNetworks") && data.has("similarNames")) {
-      return "비슷한 이름이 여러 개 갑자기 보였다면 공통 이름이나 숫자 패턴을 의심 근거로 기록하세요.";
-    }
-    if (data.has("newNetworks") || data.has("similarNames") || data.has("hardToFind")) {
-      return "Wi‑Fi 목록의 변화만으로 원인을 특정하기 어렵습니다. 평소 목록과 비교해 관찰한 내용을 기록하세요.";
-    }
-    return "실습 전과 실습 중의 Wi‑Fi 목록을 비교하고 직접 확인한 항목을 표시하세요.";
-  });
-
-  initObservationForm("karmaReconnectObservation", "wfsat.karmaReconnectObservation", (data) => {
-    if (data.get("connectionResult") === "automatic") {
-      return "자동 재연결은 정상 환경에서도 일어납니다. 관찰 시각과 센서에서 확인한 응답 및 연결 내역을 대조하세요.";
-    }
-    return "Wi‑Fi 이름만으로는 어느 AP에 연결됐는지 구분하기 어려울 수 있습니다. 센서 자료가 있다면 연결 프레임의 BSSID를 함께 확인하세요.";
-  });
-
-  initObservationForm("arpObservation", "wfsat.arpObservation", () => {
-    return "확인할 수 없는 항목은 비워 두세요. 연결 이상에는 여러 원인이 있을 수 있으므로 기기에서 확인한 게이트웨이 정보와 센서의 ARP Reply를 관찰 시각에 맞춰 비교하세요.";
-  });
-
-  initObservationForm("wpsObservation", "wfsat.wpsObservation", () => {
-    return "등록 실패에는 여러 원인이 있을 수 있습니다. 알림이 반복됐는지 확인하고, 같은 시각의 관리 기록이나 센서 메시지가 있다면 함께 검토하세요.";
-  });
 
   /* =====================================================================
    * 실습(라이브) 모드 — bridge.py 의 /api/state 를 폴링해 실제 수집 데이터를 표시.
@@ -1189,6 +1178,7 @@
     }
 
     function renderDetections(detections) {
+      const isBeaconFlood = state.scenarioId === "beacon-flood";
       const rows = detections && Array.isArray(detections.ap_table) ? detections.ap_table : [];
       const findings = detections && Array.isArray(detections.findings) ? detections.findings : [];
       $("liveDetectSource").textContent = detections?.source === "practice" ? "데이터 출처 · 현재 실습 세션의 radio PCAP. 동일 SSID의 다른 AP는 의심 후보이며 공격 확정 판정은 아닙니다." : "데이터 출처 · 센서 PCAP. 이 시나리오에 저장된 분석 결과의 AP 목록과 탐지 신호입니다.";
@@ -1201,19 +1191,20 @@
       }
       live.detectEmpty.hidden = true;
       live.detectWrap.hidden = false;
-      live.detectMeta.textContent = `AP ${rows.length} · 탐지 ${findings.length}`;
+      live.detectMeta.textContent = isBeaconFlood ? `AP ${rows.length}` : `AP ${rows.length} · 탐지 ${findings.length}`;
       live.detectBody.innerHTML = rows.map((ap) => {
-        const tone = DETECT_TONE[ap.status] || "normal";
         const sig = ap.signals || {};
+        const status = isBeaconFlood && sig.S4_beacon_flood ? "S4 패턴 관측" : ap.status;
+        const tone = status === "S4 패턴 관측" ? "warning" : DETECT_TONE[status] || "normal";
         const flags = [
           sig.S1_zero_width ? "S1" : null,
           sig.S2_twin_bssid ? "S2" : null,
           sig.S3_downgrade ? "S3" : null,
-          sig.S4_beacon_flood ? "BF" : null
+          sig.S4_beacon_flood ? (isBeaconFlood ? "S4" : "BF") : null
         ].filter(Boolean).join(" ") || "—";
         const score = (typeof ap.score === "number") ? ap.score.toFixed(2) : (ap.score || "—");
         return `<tr class="detect-tone-${tone}">
-          <td><span class="detect-verdict detect-tone-${tone}">${escapeHtml(ap.status || "?")}</span></td>
+          <td><span class="detect-verdict detect-tone-${tone}">${escapeHtml(status || "?")}</span></td>
           <td>${escapeHtml(ap.ssid || "&lt;hidden&gt;")}</td>
           <td class="mono">${escapeHtml(ap.bssid || "—")}</td>
           <td>${escapeHtml(ap.channel != null ? ap.channel : "—")}</td>
@@ -1264,14 +1255,41 @@
     const beaconBars = $("beaconBars");
     let previousBeaconTimeline = "";
 
-    function renderBeaconTimeline(timeline) {
+    function renderBeaconAnalysis(detections, session) {
+      const hasReport = !!detections && Object.hasOwn(detections, "beacon_timeline");
+      const source = detections?.capture_source;
+      const findings = Array.isArray(detections?.findings) ? detections.findings : [];
+      const patternCount = findings.filter((finding) => finding?.type === "Beacon Flood").length;
+
+      $("beaconPatternStatus").textContent = !hasReport ? "분석 결과 없음"
+        : patternCount ? `패턴 관측 · ${patternCount}개 그룹` : "패턴 미관측";
+      let captureLabel = "분석 결과 없음";
+      if (hasReport) {
+        const filename = typeof source?.filename === "string" && source.filename ? source.filename : "파일명 미확인";
+        const sessionId = source?.session_id;
+        let sessionLabel = "세션 출처 미확인";
+        if (sessionId && sessionId === session?.id) sessionLabel = "현재 표시 중인 세션";
+        else if (sessionId) sessionLabel = `${session?.id ? "다른 세션" : "저장된 세션"} ${sessionId}`;
+        captureLabel = `저장된 센서 PCAP · ${filename} · ${sessionLabel}`;
+      }
+      $("beaconCaptureSource").textContent = captureLabel;
+      renderBeaconTimeline(detections?.beacon_timeline, hasReport);
+    }
+
+    function renderBeaconTimeline(timeline, hasReport) {
       if (!beaconTimeline) return;
-      const bins = Array.isArray(timeline?.bins) ? timeline.bins : [];
+      const hasTimeline = Array.isArray(timeline?.bins);
+      const bins = hasTimeline ? timeline.bins : [];
+      const empty = $("beaconEmpty");
+      if (!bins.length) {
+        empty.textContent = !hasReport ? "저장된 PCAP 분석 결과가 없습니다."
+          : hasTimeline ? "분석한 캡처에 집계된 Beacon이 없습니다." : "저장된 분석 결과에 Beacon 타임라인이 없습니다.";
+      }
       const signature = JSON.stringify(timeline ?? null);
       if (signature === previousBeaconTimeline) return;
       previousBeaconTimeline = signature;
       beaconTimeline.hidden = !bins.length;
-      $("beaconEmpty").hidden = !!bins.length;
+      empty.hidden = !!bins.length;
       if (!bins.length) return;
 
       const peak = Math.max(...bins.map(({ count }) => count), 1);
@@ -1407,7 +1425,7 @@
       renderEvents(data ? data.events : []);
       renderDetections(data ? data.detections : null);
       renderAssociationTimeline(data?.detections?.association_timeline);
-      renderBeaconTimeline(data?.detections?.beacon_timeline);
+      if (state.scenarioId === "beacon-flood") renderBeaconAnalysis(data?.detections, practiceSession);
       live.updated.textContent = data ? new Date().toLocaleTimeString() : "—";
     }
 
