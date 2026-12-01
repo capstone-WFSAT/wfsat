@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="무선 네트워크 공격의 흐름과 탐지 근거를 단계별로 살펴보는 WFSAT 교육용 시뮬레이션 대시보드">
   <title>WFSAT | 무선 공격 시각화 실험실</title>
-  <link rel="stylesheet" href="styles.css?v=19">
+  <link rel="stylesheet" href="styles.css?v=20">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">본문으로 바로가기</a>
@@ -186,7 +186,7 @@
       <section id="signaturePanel" class="panel signature-panel" aria-labelledby="signatureHeading" hidden>
         <div class="panel-heading compact">
           <div>
-            <p class="section-kicker">02.5 · AP COMPARISON</p>
+            <p id="signatureKicker" class="section-kicker">02.5 · AP COMPARISON</p>
             <h3 id="signatureHeading">정상 AP와 사칭 AP 비교</h3>
           </div>
           <span id="signatureBadge" class="phase-badge"></span>
@@ -311,30 +311,41 @@
         <p>정상 예시에서는 두 BSSID가 각자의 Wi‑Fi 이름에 응답합니다. 의심 예시에서는 같은 BSSID가 서로 다른 세 이름에 응답합니다. 실제 재연결 여부는 기기 화면과 연결 프레임에서 별도로 확인하세요.</p>
       </article>
 
-      <article id="arpLearningPanel" class="panel association-panel" aria-labelledby="arpLearningHeading" hidden>
-        <h3 id="arpLearningHeading">ARP 스푸핑 · 게이트웨이 IP–MAC 매핑 비교</h3>
-        <p>데이터 출처 · 학습용 예시. 시간순으로 나열한 ARP Reply에서 같은 게이트웨이 IP에 어떤 MAC 주소가 보고됐는지 확인하세요.</p>
-        <div class="table-scroll" tabindex="0" aria-label="시간순 ARP Reply와 게이트웨이 IP–MAC 매핑">
+      <article id="arpLearningPanel" class="panel association-panel arp-learning-panel" aria-labelledby="arpLearningHeading" hidden>
+        <h3 id="arpLearningHeading">ARP 스푸핑 · 단계별 ARP 프레임과 매핑 변화</h3>
+        <p>데이터 출처 · 학습용 예시. 단계를 진행하면서 정상 ARP 기준, 양방향 위조 ARP Reply, 복구 프레임이 어떻게 쌓이는지 확인하세요.</p>
+        <div class="table-scroll" tabindex="0" aria-label="단계별 ARP 프레임과 IP–MAC 매핑 변화">
           <table class="live-detect-table">
             <thead>
               <tr>
+                <th scope="col">단계</th>
                 <th scope="col">경과 시간</th>
-                <th scope="col">ARP Reply 번호</th>
-                <th scope="col">보고된 게이트웨이 IP</th>
+                <th scope="col">프레임</th>
+                <th scope="col">대상 · 주장 내용</th>
                 <th scope="col">보고된 MAC</th>
-                <th scope="col">기준과 비교</th>
+                <th scope="col">판정</th>
               </tr>
             </thead>
-            <tbody>
-              <tr><th scope="row">0.318초</th><td>21</td><td><code>192.168.10.1</code></td><td><code>AA:BB:CC:00:00:01</code></td><td>정상 기준</td></tr>
-              <tr><th scope="row">3.904초</th><td>49</td><td><code>192.168.10.1</code></td><td><code>AA:BB:CC:00:00:01</code></td><td>기준 MAC 유지</td></tr>
-              <tr><th scope="row">8.621초</th><td>103</td><td><code>192.168.10.1</code></td><td><code>DE:AD:BE:EF:77:01</code></td><td>다른 MAC 등장</td></tr>
-              <tr><th scope="row">9.156초</th><td>117</td><td><code>192.168.10.1</code></td><td><code>AA:BB:CC:00:00:01</code></td><td>기준 MAC도 관측됨</td></tr>
-              <tr><th scope="row">10.473초</th><td>131</td><td><code>192.168.10.1</code></td><td><code>DE:AD:BE:EF:77:01</code></td><td>다른 MAC이 다시 등장</td></tr>
-            </tbody>
+            <tbody id="arpLearningRows"></tbody>
           </table>
         </div>
-        <p>정상 구간에서는 같은 IP에 기준 MAC만 보고됩니다. 의심 구간에서는 두 MAC이 같은 IP에 번갈아 보고됩니다. 게이트웨이 교체나 장애 조치로도 MAC이 바뀔 수 있으므로, 변경 이력과 기기가 실제로 사용한 MAC을 함께 확인하세요.</p>
+        <div class="arp-summary-grid" aria-label="ARP 스푸핑 핵심 요약">
+          <article class="arp-summary-card">
+            <small>WHY IT WORKS</small>
+            <strong>왜 공격이 통할까?</strong>
+            <p>ARP는 이전에 요청(Request)을 보냈는지 확인하지 않는 비인증 프로토콜이라, 위조 Reply만 보내도 기존 캐시가 덮어씌워집니다.</p>
+          </article>
+          <article class="arp-summary-card">
+            <small>HOW TO SPOT IT</small>
+            <strong>어떻게 알아챌까?</strong>
+            <p>같은 IP에 서로 다른 MAC이 번갈아 보고되거나 요청 없는 Reply가 반복됩니다. MITM 중계 시 평소보다 TTL이 1 줄어듭니다(63 → 62).</p>
+          </article>
+          <article class="arp-summary-card">
+            <small>HOW TO DEFEND</small>
+            <strong>어떻게 막을까?</strong>
+            <p>단말은 중요 게이트웨이를 <strong>정적 ARP</strong>로 고정하고, 네트워크 스위치는 <strong>DAI</strong>로 위조 Reply를 차단합니다. <strong>HTTPS/TLS</strong>는 중간자 엿보기를 막습니다.</p>
+          </article>
+        </div>
       </article>
 
       <article id="wpsLearningPanel" class="panel association-panel" aria-labelledby="wpsLearningHeading" hidden>
@@ -656,8 +667,8 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="scenarios.js?v=4" defer></script>
+  <script src="scenarios.js?v=5" defer></script>
   <script src="evil-practice.js?v=6" defer></script>
-  <script src="app.js?v=17" defer></script>
+  <script src="app.js?v=18" defer></script>
 </body>
 </html>

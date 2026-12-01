@@ -74,6 +74,8 @@
     identityList: $("identityList"),
     glossaryList: $("glossaryList"),
     signaturePanel: $("signaturePanel"),
+    signatureKicker: $("signatureKicker"),
+    signatureHeading: $("signatureHeading"),
     signatureBadge: $("signatureBadge"),
     signatureCaption: $("signatureCaption"),
     signatureBody: $("signatureBody"),
@@ -264,9 +266,10 @@
 
   function renderMetrics(scenario, phase) {
     const beaconLearning = scenario.beaconLearning;
-    elements.metricApsLabel.textContent = beaconLearning ? "관측된 BSSID" : "관측된 AP";
-    elements.metricAlertsLabel.textContent = beaconLearning ? "의심 그룹" : "위협 이벤트";
-    elements.metricRateLabel.textContent = beaconLearning ? "초당 Beacon 수" : "패킷 처리량";
+    const arpLearning = scenario.arpLearning;
+    elements.metricApsLabel.textContent = beaconLearning ? "관측된 BSSID" : arpLearning ? "관측된 LAN 호스트" : "관측된 AP";
+    elements.metricAlertsLabel.textContent = beaconLearning ? "의심 그룹" : arpLearning ? "ARP 매핑 충돌" : "위협 이벤트";
+    elements.metricRateLabel.textContent = beaconLearning ? "초당 Beacon 수" : arpLearning ? "ARP 프레임 수" : "패킷 처리량";
     elements.metricRateUnit.textContent = beaconLearning ? " 개/초" : " pkt/s";
     elements.metricAps.textContent = phase.aps;
     elements.metricApsDelta.textContent = phase.apsDelta;
@@ -509,7 +512,7 @@
     const rect = canvas.getBoundingClientRect();
     const beaconLearning = scenario.beaconLearning;
     const { baselineSeries, observedSeries } = createTrafficSeries(scenario, state.phaseIndex);
-    elements.chartHeading.textContent = beaconLearning ? "초별 Beacon 수 변화" : "패킷 변화";
+    elements.chartHeading.textContent = beaconLearning ? "초별 Beacon 수 변화" : scenario.arpLearning ? "ARP 프레임 변화" : "패킷 변화";
     elements.chartSummary.textContent = beaconLearning
       ? `${scenario.title} 학습용 예시. 정상 구간 평균 약 ${baselineSeries[0]}개/초, ${phase.rateDelta} ${phase.rate}개/초입니다.`
       : `${scenario.title} ${phase.label}: 정상 기준선 ${scenario.phases[0].rate} 패킷/초, 현재 ${phase.rate} 패킷/초입니다.`;
@@ -730,12 +733,67 @@
       : data.connectedTo === "real" ? "현재 기기가 정상 AP에 연결됨" : "현재 기기의 연결이 끊김"}`);
   }
 
+  function renderArpCache(signature, data) {
+    const devices = signature.devices || {};
+    const clientDevice = devices.client || { label: "피해 클라이언트", ip: "192.168.10.24" };
+    const gatewayDevice = devices.gateway || { label: "공유기(게이트웨이)", ip: "192.168.10.1" };
+    const routeStatus = data.routeStatus || "normal";
+
+    function renderEntryCard(ownerLabel, ownerIp, entry) {
+      const entryState = entry.state || "normal";
+      const poisoned = entryState === "poisoned";
+      const macHtml = poisoned
+        ? `<span class="arp-mac-change"><del>${escapeHtml(entry.expectedMac)}</del><span class="arp-mac-arrow" aria-hidden="true">→</span><strong class="arp-mac-poisoned">${escapeHtml(entry.mac)}</strong></span>`
+        : `<span class="ap-field-value">${escapeHtml(entry.mac)}</span>`;
+
+      return `
+        <article class="ap-card arp-cache-card state-${escapeHtml(entryState)}">
+          <header class="ap-card-head">
+            <strong>${escapeHtml(ownerLabel)} ARP 테이블</strong>
+            <span class="arp-state-chip state-${escapeHtml(entryState)}">${escapeHtml(entry.badge || "")}</span>
+          </header>
+          <p class="arp-owner-sub">본인 주소 <code>${escapeHtml(ownerIp)}</code></p>
+          <div class="ap-field">
+            <span class="ap-field-label">대상 IP</span>
+            <span class="ap-field-value">${escapeHtml(entry.ip)} <small class="arp-target-role">(${escapeHtml(entry.targetLabel)})</small></span>
+          </div>
+          <div class="ap-field ${poisoned ? "differ" : ""}">
+            <span class="ap-field-label">기억 MAC</span>
+            ${macHtml}
+          </div>
+        </article>
+      `;
+    }
+
+    const clientCard = renderEntryCard(clientDevice.label, clientDevice.ip, data.clientEntry);
+    const gatewayCard = renderEntryCard(gatewayDevice.label, gatewayDevice.ip, data.gatewayEntry);
+
+    setSignatureBody(signature.title, `
+      <div class="arp-route-bar status-${escapeHtml(routeStatus)}">
+        <div class="arp-route-main">
+          <span class="arp-route-badge status-${escapeHtml(routeStatus)}">${escapeHtml(data.routeBadge || "")}</span>
+          <strong class="arp-route-path">${escapeHtml(data.routeLabel || "")}</strong>
+        </div>
+        <div class="arp-route-meta">
+          <span class="arp-meta-pill">${escapeHtml(data.ttl || "")}</span>
+          <span class="arp-meta-pill">${escapeHtml(data.forwardState || "")}</span>
+        </div>
+      </div>
+      <div class="ap-compare arp-cache-grid">
+        ${clientCard}
+        <div class="ap-rel arp-cache-rel"><span class="arp-rel-symbol status-${escapeHtml(routeStatus)}" aria-hidden="true">${escapeHtml(data.relationSymbol || "⇄")}</span></div>
+        ${gatewayCard}
+      </div>
+    `, `${data.routeLabel}. 단말 ARP 테이블 ${data.clientEntry.ip}는 ${data.clientEntry.mac}(${data.clientEntry.badge}), 게이트웨이 ARP 테이블 ${data.gatewayEntry.ip}는 ${data.gatewayEntry.mac}(${data.gatewayEntry.badge}). ${data.ttl}.`);
+  }
+
   function renderSignature(scenario) {
     const signature = scenario.signature;
     const panel = elements.signaturePanel;
     const renderers = {
       "deauth-burst": renderDeauthBurst,
-      "ap-compare": renderApCompare
+      "ap-compare": renderApCompare,
+      "arp-cache": renderArpCache
     };
     const data = signature && Array.isArray(signature.phases) ? signature.phases[state.phaseIndex] : null;
     const renderer = signature ? renderers[signature.type] : null;
@@ -746,6 +804,8 @@
     }
 
     panel.hidden = false;
+    if (elements.signatureKicker) elements.signatureKicker.textContent = signature.kicker || "02.5 · AP COMPARISON";
+    if (elements.signatureHeading) elements.signatureHeading.textContent = signature.heading || "정상 AP와 사칭 AP 비교";
     elements.signatureBadge.textContent = `${state.phaseIndex + 1}단계`;
     elements.signatureCaption.textContent = signature.caption || "";
     elements.signatureNote.textContent = data.note || "";
@@ -867,6 +927,7 @@
     renderCheckpoint(scenario);
     renderAssociationExample(scenario);
     renderBeaconLearningExample(scenario);
+    renderArpLearningExample(scenario);
     for (const panel of document.querySelectorAll("[data-live-scenarios]")) {
       panel.hidden = !panel.dataset.liveScenarios.split(" ").includes(scenario.id);
     }
@@ -888,6 +949,32 @@
     $("beaconLearningRows").innerHTML = rows.map(({ label, count, newBssids, matchingBssids, bssids }) => `
       <tr><th scope="row">${escapeHtml(label)}</th><td>${count}</td><td>${newBssids}</td><td>${matchingBssids} / ${bssids}</td></tr>
     `).join("");
+  }
+
+  function renderArpLearningExample(scenario) {
+    const panel = $("arpLearningPanel");
+    const tbody = $("arpLearningRows");
+    if (!panel || !tbody) return;
+    const example = scenario.arpLearning;
+    panel.hidden = !example;
+    if (panel.hidden) return;
+
+    const frames = (example.frames || []).filter(({ phase }) => phase <= state.phaseIndex);
+    tbody.innerHTML = frames.map((item) => {
+      const tone = item.tone || "normal";
+      const rowClass = tone === "attack" ? ' class="detect-tone-attack"' : "";
+      const stepLabel = `${item.phase + 1}단계 · ${scenario.phases[item.phase].label}`;
+      return `
+        <tr${rowClass}>
+          <td>${escapeHtml(stepLabel)}</td>
+          <th scope="row">${escapeHtml(item.time)}</th>
+          <td>${escapeHtml(item.kind)}</td>
+          <td>${escapeHtml(item.target)}</td>
+          <td class="mono">${escapeHtml(item.mac)}</td>
+          <td><span class="detect-verdict detect-tone-${escapeHtml(tone)}">${escapeHtml(item.verdict)}</span></td>
+        </tr>
+      `;
+    }).join("");
   }
 
   function renderAssociationExample(scenario) {

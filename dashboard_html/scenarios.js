@@ -259,43 +259,202 @@
       shortName: "ARP 스푸핑",
       title: "ARP 스푸핑 공격",
       english: "ARP Spoofing",
-      layer: "LAN · ARP",
-      summary: "공격자가 게이트웨이의 IP 주소를 자신의 MAC 주소와 연결하도록 속여 클라이언트 트래픽이 공격자를 경유하게 만드는 과정을 확인합니다.",
+      layer: "LAN · ARP (L2/L3)",
+      summary: "ARP에 인증이 없다는 점을 악용해 피해자·게이트웨이 양쪽의 ARP 테이블을 공격자 MAC으로 덮어쓰고, 통신을 끊지 않은 채 중간에서 트래픽을 가로채는(MITM) 과정을 확인합니다.",
+      arpLearning: {
+        hosts: 3,
+        frames: [
+          { phase: 0, time: "0.318초", frameNo: 21, kind: "정상 ARP Reply", target: "피해 단말 ← 192.168.10.1", mac: "AA:BB:CC:00:00:01", verdict: "정상 기준 (게이트웨이)", tone: "normal" },
+          { phase: 0, time: "0.342초", frameNo: 24, kind: "정상 ARP Reply", target: "게이트웨이 ← 192.168.10.24", mac: "11:22:33:00:00:24", verdict: "정상 기준 (단말)", tone: "normal" },
+          { phase: 1, time: "3.904초", frameNo: 49, kind: "ARP Request (스캔)", target: "공격자 → 192.168.10.1 / .24", mac: "DE:AD:BE:EF:77:01", verdict: "LAN IP·MAC 수집", tone: "warning" },
+          { phase: 2, time: "8.621초", frameNo: 103, kind: "위조 ARP Reply", target: "피해 단말 ← \"192.168.10.1은 나\"", mac: "DE:AD:BE:EF:77:01", verdict: "게이트웨이 MAC 충돌", tone: "attack" },
+          { phase: 2, time: "8.639초", frameNo: 105, kind: "위조 ARP Reply", target: "게이트웨이 ← \"192.168.10.24는 나\"", mac: "DE:AD:BE:EF:77:01", verdict: "단말 MAC 충돌", tone: "attack" },
+          { phase: 3, time: "10.640초", frameNo: 131, kind: "위조 ARP 재주입", target: "단말·게이트웨이 ← 2초 주기 갱신", mac: "DE:AD:BE:EF:77:01", verdict: "양방향 MITM 유지 (TTL -1)", tone: "attack" },
+          { phase: 4, time: "14.210초", frameNo: 168, kind: "정상 ARP 복구", target: "피해 단말 ← 192.168.10.1 복원", mac: "AA:BB:CC:00:00:01", verdict: "게이트웨이 MAC 복원", tone: "normal" },
+          { phase: 4, time: "14.235초", frameNo: 170, kind: "정상 ARP 복구", target: "게이트웨이 ← 192.168.10.24 복원", mac: "11:22:33:00:00:24", verdict: "정적 ARP · DAI 보호", tone: "normal" }
+        ]
+      },
       learning: {
         estimatedMinutes: 4,
-        objectives: ["IP 주소와 MAC 주소의 역할 구분하기", "게이트웨이 MAC 변경을 이상 징후로 찾기", "ARP 검증 방어의 목적 이해하기"],
+        objectives: [
+          "ARP에 인증이 없어 양쪽 ARP 테이블이 덮어씌워지는 원리 이해하기",
+          "인터넷이 끊기지 않는데도 중간자(MITM)가 성립하는 이유(ip_forward·TTL) 파악하기",
+          "동일 IP–다중 MAC 충돌 탐지와 정적 ARP·DAI 방어 연결하기"
+        ],
         checkpoint: {
-          prompt: "ARP 스푸핑을 가장 직접적으로 보여 주는 변화는 무엇인가요?",
+          prompt: "ARP 스푸핑을 가장 직접적으로 보여 주는 네트워크 변화는 무엇인가요?",
           options: [
-            { id: "a", label: "게이트웨이 IP에 연결된 MAC 주소가 갑자기 공격자 주소로 바뀝니다." },
-            { id: "b", label: "AP가 정상 Beacon을 전송합니다." },
-            { id: "c", label: "클라이언트 IP 주소가 그대로 유지됩니다." }
+            { id: "a", label: "게이트웨이 IP는 그대로인데 대응하는 MAC 주소가 공격자 장치의 MAC으로 바뀝니다." },
+            { id: "b", label: "단말이 처음 통신할 때 브로드캐스트로 ARP Request를 한 번 전송합니다." },
+            { id: "c", label: "단말의 IP 주소와 서브넷 마스크가 기존과 동일하게 유지됩니다." }
           ],
           correctOptionId: "a",
-          explanation: "게이트웨이 IP는 그대로인데 대응하는 MAC 주소가 미등록 장치로 바뀌면 트래픽 경로를 공격자에게 돌리는 ARP 스푸핑의 핵심 징후입니다.",
+          explanation: "ARP는 요청 여부를 확인하지 않기 때문에 위조 ARP Reply만으로도 게이트웨이 IP에 연결된 MAC 주소가 공격자 MAC으로 바뀝니다. 이 매핑 변경이 양방향 트래픽을 공격자로 우회시키는 핵심 징후입니다.",
           reviewPhaseIndex: 2
         }
       },
-      technical: "동일 IP에 대해 MAC 매핑이 변경되는지, 요청하지 않은 ARP Reply와 Gratuitous ARP가 급증하는지, gateway MAC의 OUI가 바뀌는지를 분석합니다.",
-      baseAps: 1,
+      technical: "ARP(RFC 826)는 요청(Request)을 보낸 적이 없어도 응답(Reply)을 수락하는 무상태·비인증 프로토콜입니다. 공격자가 단말과 게이트웨이 양쪽에 위조 ARP Reply를 반복 주입하고 ip_forward=1을 켜두면, 양방향 트래픽이 공격자를 경유하면서도 통신이 유지됩니다(패킷 TTL 1 감소). 센서는 동일 IP의 MAC 변경, Unsolicited ARP 급증, OUI 불일치를 탐지합니다.",
+      baseAps: 3,
       nodes: [
         { id: "client", role: "client", icon: "💻", label: "피해 클라이언트", detail: "192.168.10.24" },
-        { id: "real-ap", role: "real-ap", icon: "🌐", label: "게이트웨이", detail: "192.168.10.1" },
+        { id: "real-ap", role: "real-ap", icon: "🌐", label: "공유기(게이트웨이)", detail: "192.168.10.1" },
         { id: "attacker", role: "attacker", icon: "🔀", label: "중간자 공격자", detail: "192.168.10.77" },
-        { id: "sensor", role: "sensor", icon: "🔎", label: "WFSAT 센서", detail: "ARP 테이블 감시" }
+        { id: "sensor", role: "sensor", icon: "🔎", label: "LAN ARP 감시", detail: "IP–MAC 매핑 감시" }
       ],
-      defense: { name: "정적 ARP·DAI", description: "중요 게이트웨이 매핑을 고정하거나 스위치의 Dynamic ARP Inspection으로 허가되지 않은 ARP Reply를 차단합니다.", before: "트래픽 공격자 경유", after: "게이트웨이 직접 통신" },
+      defense: {
+        name: "정적 ARP · DAI · HTTPS",
+        description: "단말은 중요 게이트웨이 매핑을 정적 ARP로 고정하고, 스위치는 Dynamic ARP Inspection(DAI)으로 위조 ARP Reply를 차단합니다. 종단간 HTTPS/TLS는 중계되더라도 내용 노출을 막습니다.",
+        before: "양쪽 ARP 오염 · 공격자 경유",
+        after: "위조 ARP 차단 · 직접 통신"
+      },
       glossary: [
-        { term: "ARP", description: "같은 네트워크에서 IP 주소에 해당하는 MAC 주소를 찾는 프로토콜입니다." },
-        { term: "Gratuitous ARP", description: "요청 없이 자신의 IP–MAC 정보를 알리는 ARP 메시지입니다." },
-        { term: "중간자 공격", description: "두 장치 사이에 끼어 통신을 엿보거나 바꾸는 공격입니다." }
+        { term: "ARP", description: "같은 LAN에서 IP 주소에 해당하는 물리 주소(MAC)를 물어보고 응답받는 프로토콜입니다. 별도의 인증 절차가 없습니다." },
+        { term: "ARP 캐시(테이블)", description: "각 기기가 최근 확인한 IP–MAC 대응표를 임시 저장해 두는 표입니다. 새 ARP Reply가 오면 기존 값을 덮어씁니다." },
+        { term: "Unsolicited / Gratuitous ARP", description: "누구도 묻지 않았는데 일방적으로 ‘이 IP는 내 MAC’이라고 알리는 ARP 응답입니다. 스푸핑에 자주 악용됩니다." },
+        { term: "IP 포워딩 (ip_forward)", description: "자신에게 온 패킷을 버리지 않고 원래 목적지로 전달(중계)하는 기능입니다. 공격자가 MITM 중 인터넷 끊김을 숨기려고 켭니다." },
+        { term: "중간자 공격 (MITM)", description: "통신하는 두 장치 사이에 몰래 끼어들어 오가는 패킷을 엿보거나 변조하는 공격입니다." },
+        { term: "정적 ARP · DAI", description: "단말에 게이트웨이 MAC을 수동 고정(정적 ARP)하거나, 스위치가 DHCP 기록과 다른 ARP Reply를 차단(DAI)하는 방어입니다." }
       ],
+      signature: {
+        type: "arp-cache",
+        kicker: "02.5 · ARP CACHE & ROUTE",
+        heading: "단말·게이트웨이 ARP 테이블과 패킷 경로 비교",
+        title: "양쪽 ARP 캐시가 어떻게 덮어씌워질까요?",
+        caption: "같은 공유기(LAN)에 연결된 단말과 게이트웨이는 서로의 MAC 주소를 ARP 테이블에 저장합니다. 단계를 넘기며 양쪽 테이블과 실제 패킷 경로(TTL)가 어떻게 바뀌는지 확인하세요.",
+        devices: {
+          client: { label: "피해 클라이언트", ip: "192.168.10.24", mac: "11:22:33:00:00:24" },
+          gateway: { label: "공유기(게이트웨이)", ip: "192.168.10.1", mac: "AA:BB:CC:00:00:01" },
+          attacker: { label: "중간자 공격자", ip: "192.168.10.77", mac: "DE:AD:BE:EF:77:01" }
+        },
+        phases: [
+          {
+            routeLabel: "피해 단말 ──▶ 공유기(게이트웨이) ──▶ 외부 서버",
+            routeStatus: "normal",
+            routeBadge: "직접 통신",
+            ttl: "TTL 63 (정상 1홉)",
+            forwardState: "공격자 비활성",
+            clientEntry: { ip: "192.168.10.1", targetLabel: "게이트웨이", mac: "AA:BB:CC:00:00:01", expectedMac: "AA:BB:CC:00:00:01", state: "normal", badge: "정상" },
+            gatewayEntry: { ip: "192.168.10.24", targetLabel: "피해 단말", mac: "11:22:33:00:00:24", expectedMac: "11:22:33:00:00:24", state: "normal", badge: "정상" },
+            relationSymbol: "⇄",
+            note: "단말은 공유기의 진짜 MAC(:00:01)을, 공유기는 단말의 진짜 MAC(:00:24)을 기억하고 있어 서로 직접 통신합니다."
+          },
+          {
+            routeLabel: "피해 단말 ──▶ 공유기(게이트웨이) ──▶ 외부 서버",
+            routeStatus: "warning",
+            routeBadge: "공격자 LAN 스캔",
+            ttl: "TTL 63 (직접 통신 유지)",
+            forwardState: "ARP Who-has 수집 중",
+            clientEntry: { ip: "192.168.10.1", targetLabel: "게이트웨이", mac: "AA:BB:CC:00:00:01", expectedMac: "AA:BB:CC:00:00:01", state: "normal", badge: "정상 유지" },
+            gatewayEntry: { ip: "192.168.10.24", targetLabel: "피해 단말", mac: "11:22:33:00:00:24", expectedMac: "11:22:33:00:00:24", state: "normal", badge: "정상 유지" },
+            relationSymbol: "?",
+            note: "공격자가 같은 LAN에서 ARP Request를 보내 피해 단말(.24)과 게이트웨이(.1)의 실제 IP–MAC 쌍을 먼저 파악합니다."
+          },
+          {
+            routeLabel: "공격자 ──▶ 단말 & 공유기 (양방향 위조 ARP Reply 주입)",
+            routeStatus: "attack",
+            routeBadge: "양쪽 ARP 오염",
+            ttl: "매핑 덮어쓰기 진행",
+            forwardState: "Unsolicited Reply 주입",
+            clientEntry: { ip: "192.168.10.1", targetLabel: "게이트웨이", mac: "DE:AD:BE:EF:77:01", expectedMac: "AA:BB:CC:00:00:01", state: "poisoned", badge: "공격자 MAC으로 변조" },
+            gatewayEntry: { ip: "192.168.10.24", targetLabel: "피해 단말", mac: "DE:AD:BE:EF:77:01", expectedMac: "11:22:33:00:00:24", state: "poisoned", badge: "공격자 MAC으로 변조" },
+            relationSymbol: "⚠",
+            note: "요청 없이 보낸 위조 ARP Reply를 양쪽이 그대로 믿어, 단말은 게이트웨이를, 공유기는 단말을 모두 공격자 MAC(DE:AD:BE:EF:77:01)으로 덮어씁니다."
+          },
+          {
+            routeLabel: "피해 단말 ──▶ 공격자(엿보기·중계) ──▶ 공유기 ──▶ 외부 서버",
+            routeStatus: "attack",
+            routeBadge: "MITM 중계 중",
+            ttl: "TTL 62 (-1 홉 증가)",
+            forwardState: "ip_forward=1 활성",
+            clientEntry: { ip: "192.168.10.1", targetLabel: "게이트웨이", mac: "DE:AD:BE:EF:77:01", expectedMac: "AA:BB:CC:00:00:01", state: "poisoned", badge: "오염 유지 (2초 재주입)" },
+            gatewayEntry: { ip: "192.168.10.24", targetLabel: "피해 단말", mac: "DE:AD:BE:EF:77:01", expectedMac: "11:22:33:00:00:24", state: "poisoned", badge: "오염 유지 (2초 재주입)" },
+            relationSymbol: "🔀",
+            note: "공격자가 ip_forward를 켜 양방향 패킷을 대신 전달하므로 피해자는 인터넷 끊김을 느끼지 못하지만, 모든 왕복 트래픽이 공격자를 거칩니다(TTL 63 → 62)."
+          },
+          {
+            routeLabel: "피해 단말 ──▶ 공유기(게이트웨이) ──▶ 외부 서버",
+            routeStatus: "defense",
+            routeBadge: "직접 경로 복구",
+            ttl: "TTL 63 (정상 복원)",
+            forwardState: "위조 ARP 차단",
+            clientEntry: { ip: "192.168.10.1", targetLabel: "게이트웨이", mac: "AA:BB:CC:00:00:01", expectedMac: "AA:BB:CC:00:00:01", state: "protected", badge: "정적 ARP 고정" },
+            gatewayEntry: { ip: "192.168.10.24", targetLabel: "피해 단말", mac: "11:22:33:00:00:24", expectedMac: "11:22:33:00:00:24", state: "protected", badge: "DAI 검증 보호" },
+            relationSymbol: "✓",
+            note: "정상 ARP 재전송으로 원래 MAC 매핑을 복원하고, 정적 ARP와 스위치 DAI를 적용해 허가되지 않은 ARP Reply를 차단합니다."
+          }
+        ]
+      },
       phases: [
-        { label: "정상 상태", kicker: "DIRECT ROUTE", title: "클라이언트가 게이트웨이와 직접 통신합니다", description: "ARP 테이블에는 게이트웨이 IP와 실제 라우터 MAC이 연결되어 있습니다.", plain: "노트북의 인터넷 트래픽이 공격자를 거치지 않고 공유기로 바로 이동합니다.", severity: "neutral", rate: 32, alerts: 0, evidence: ["게이트웨이 MAC이 기준값과 일치", "ARP Reply 빈도 안정", "트래픽 경로 변경 없음"], states: { client: "normal", "real-ap": "normal", attacker: "idle", sensor: "normal" }, links: [link("client", "real-ap", "normal", "직접 통신"), link("client", "sensor", "normal", "ARP 기준선")], packet: packet("client", "real-ap", "DATA", "normal"), event: event("ARP Entry", "normal", "192.168.10.1", "Gateway → AA:BB:CC:00:00:01", "정상"), packetFields: { "IP": "192.168.10.1", "MAC": "AA:BB:CC:00:00:01", "Route": "Direct" } },
-        { label: "공격 준비", kicker: "NETWORK DISCOVERY", title: "공격자가 피해자와 게이트웨이를 찾습니다", description: "ARP 요청과 응답을 관찰해 네트워크의 주요 IP·MAC 관계를 수집합니다.", plain: "공격자가 누구의 주소를 속여야 하는지 주변 장치 목록을 확인합니다.", severity: "low", rate: 49, alerts: 0, evidence: ["짧은 범위 ARP Scan", "새 장치가 다수 IP를 질의", "아직 MAC 매핑 변경 없음"], states: { client: "normal", "real-ap": "normal", attacker: "warning", sensor: "normal" }, links: [link("client", "real-ap", "normal", "직접 통신"), link("attacker", "sensor", "warning", "ARP Scan"), link("attacker", "real-ap", "warning", "Who has?")], packet: packet("attacker", "real-ap", "ARP?", "warning"), event: event("ARP Scan", "warning", "192.168.10.77", "24개 IP 연속 질의", "관찰"), packetFields: { "Operation": "Request", "Scanned IP": "24", "Interval": "12ms" } },
-        { label: "공격 진행", kicker: "POISONED REPLY", title: "위조 ARP Reply가 게이트웨이 주소를 덮어씁니다", description: "공격자는 ‘게이트웨이 IP는 내 MAC 주소’라는 거짓 정보를 반복 전송합니다.", plain: "공격자가 노트북의 주소록에서 공유기 주소를 자기 주소로 바꿉니다.", severity: "high", rate: 176, alerts: 16, evidence: ["동일 IP의 MAC 매핑 변경", "요청하지 않은 ARP Reply 반복", "Gateway OUI가 알려진 제조사와 불일치"], states: { client: "warning", "real-ap": "normal", attacker: "danger", sensor: "warning" }, links: [link("attacker", "client", "attack", "위조 ARP Reply"), link("client", "real-ap", "warning", "매핑 변경 중"), link("attacker", "sensor", "attack", "Unsolicited Reply")], packet: packet("attacker", "client", "ARP REPLY", "attack"), event: event("ARP Mapping Change", "attack", "192.168.10.77", "Gateway MAC → DE:AD:BE:EF:77:01", "위험"), packetFields: { "Claimed IP": "192.168.10.1", "Claimed MAC": "DE:AD:BE:EF:77:01", "Unsolicited": "Yes" } },
-        { label: "영향 발생", kicker: "MAN-IN-THE-MIDDLE", title: "모든 트래픽이 공격자를 거쳐 전달됩니다", description: "클라이언트는 공격자 MAC으로 프레임을 보내고 공격자는 이를 게이트웨이에 중계합니다.", plain: "인터넷은 계속 되는 것처럼 보이지만 모든 데이터가 공격자 컴퓨터를 먼저 지나갑니다.", severity: "critical", rate: 348, alerts: 29, evidence: ["기본 게이트웨이 MAC 변경 유지", "트래픽의 next hop이 공격자 MAC", "ARP Reply가 2초마다 재주입"], states: { client: "danger", "real-ap": "warning", attacker: "danger", sensor: "danger" }, links: [link("client", "attacker", "attack", "트래픽 탈취"), link("attacker", "real-ap", "attack", "중계"), link("sensor", "attacker", "warning", "MITM 추적")], packet: packet("client", "attacker", "DATA", "attack"), event: event("MITM Route", "attack", "피해 클라이언트", "Next hop → 공격자 MAC", "심각"), packetFields: { "Next Hop": "DE:AD:BE:EF:77:01", "Forwarding": "Enabled", "Refresh": "2s" } },
-        { label: "탐지·대응", kicker: "MAPPING RESTORED", title: "신뢰 매핑을 복원하고 위조 Reply를 차단합니다", description: "센서는 변경 전후 MAC과 Reply 흐름을 근거로 공격을 판정하고 정상 게이트웨이 정보를 복구합니다.", plain: "주소록을 원래대로 되돌리고 공격자의 거짓 주소 안내를 더 이상 받지 않습니다.", severity: "resolved", rate: 39, alerts: 1, evidence: ["게이트웨이 IP의 MAC 변경 감지", "정상 OUI·기준 MAC으로 복원", "Unsolicited ARP 차단"], states: { client: "defense", "real-ap": "defense", attacker: "danger", sensor: "defense" }, links: [link("client", "real-ap", "defense", "직접 경로 복구"), link("sensor", "attacker", "defense", "ARP 차단")], packet: packet("client", "real-ap", "STATIC", "defense"), event: event("ARP Restored", "defense", "WFSAT", "신뢰 Gateway MAC 복원", "대응 완료"), packetFields: { "Detection": "ARP Spoofing", "Restored MAC": "AA:BB:CC:00:00:01", "Policy": "Static ARP" } }
+        {
+          label: "정상 상태", kicker: "DIRECT ROUTE",
+          title: "단말이 공유기(게이트웨이)와 직접 통신합니다",
+          description: "단말과 공유기의 ARP 테이블에 서로의 실제 MAC 주소가 정확히 기록되어 있습니다.",
+          plain: "내 노트북의 인터넷 데이터가 공격자를 거치지 않고 공유기로 바로 전달되는 정상 상태입니다.",
+          focus: "공격 전 단말과 공유기가 기억하는 원래 MAC 주소와 TTL(63)을 먼저 확인하세요.",
+          severity: "neutral", rate: 4, alerts: 0,
+          evidence: ["단말 ARP 테이블: 192.168.10.1 → AA:BB:CC:00:00:01 (정상)", "공유기 ARP 테이블: 192.168.10.24 → 11:22:33:00:00:24 (정상)", "요청 없는 ARP Reply 없음 · 직접 통신(TTL 63)"],
+          states: { client: "normal", "real-ap": "normal", attacker: "idle", sensor: "normal" },
+          links: [link("client", "real-ap", "normal", "직접 통신"), link("client", "sensor", "normal", "ARP 기준선")],
+          packet: packet("client", "real-ap", "DATA", "normal"),
+          event: event("ARP Baseline", "normal", "192.168.10.1", "Gateway ↔ AA:BB:CC:00:00:01 일치", "정상"),
+          packetFields: { "Gateway IP": "192.168.10.1", "Gateway MAC": "AA:BB:CC:00:00:01", "Client MAC": "11:22:33:00:00:24", "Route": "Direct (TTL 63)" }
+        },
+        {
+          label: "공격 준비", kicker: "ARP DISCOVERY",
+          title: "공격자가 같은 LAN의 피해자와 공유기를 찾습니다",
+          description: "공격자는 같은 공유기 네트워크 안에서 ARP Request를 보내 피해 단말과 게이트웨이의 IP·MAC을 수집합니다.",
+          plain: "같은 와이파이/LAN에 들어온 공격자가 누구의 주소록을 속일지 주변 기기 목록을 살피는 단계입니다.",
+          focus: "공격자가 ARP Request(Who has?)로 대상 IP와 MAC을 파악하는 움직임을 확인하세요.",
+          severity: "low", rate: 18, alerts: 0,
+          evidence: ["새 호스트(192.168.10.77)가 LAN 대역 ARP Request 연속 전송", "피해 단말(.24)과 공유기(.1)의 실제 MAC 주소 확보", "아직 양쪽 ARP 테이블은 정상 유지"],
+          states: { client: "normal", "real-ap": "normal", attacker: "warning", sensor: "normal" },
+          links: [link("client", "real-ap", "normal", "직접 통신"), link("attacker", "real-ap", "warning", "Who has .1?"), link("attacker", "client", "warning", "Who has .24?")],
+          packet: packet("attacker", "real-ap", "ARP REQ", "warning"),
+          event: event("ARP Scan", "warning", "192.168.10.77", "LAN 호스트 IP–MAC 연속 질의", "관찰"),
+          packetFields: { "Operation": "ARP Request (1)", "Sender": "192.168.10.77 (DE:AD:BE:EF:77:01)", "Targets": "192.168.10.1, 192.168.10.24" }
+        },
+        {
+          label: "양방향 위조", kicker: "POISONED REPLY",
+          title: "위조 ARP Reply가 단말과 공유기 양쪽을 덮어씁니다",
+          description: "ARP에 인증이 없다는 점을 이용해 단말에게는 ‘공유기=나’, 공유기에게는 ‘단말=나’라는 위조 ARP Reply를 보냅니다.",
+          plain: "공격자가 단말과 공유기 양쪽의 주소록을 모두 자기 주소로 몰래 고쳐 적어 놓습니다.",
+          focus: "단말뿐 아니라 공유기 ARP 테이블까지 동시에 공격자 MAC으로 바뀌는 양방향 오염을 보세요.",
+          severity: "high", rate: 42, alerts: 2,
+          evidence: ["단말 ARP 오염: 192.168.10.1 → DE:AD:BE:EF:77:01", "공유기 ARP 오염: 192.168.10.24 → DE:AD:BE:EF:77:01", "요청(Request) 없는 Unsolicited ARP Reply 반복 주입"],
+          states: { client: "warning", "real-ap": "warning", attacker: "danger", sensor: "warning" },
+          links: [link("attacker", "client", "attack", "공유기=내 MAC"), link("attacker", "real-ap", "attack", "단말=내 MAC"), link("attacker", "sensor", "attack", "MAC 충돌 감지")],
+          packet: packet("attacker", "client", "ARP REPLY", "attack"),
+          event: event("ARP Poisoning", "attack", "192.168.10.77", "단말·공유기 매핑 → DE:AD:BE:EF:77:01", "위험"),
+          packetFields: { "Operation": "ARP Reply (2)", "To Victim": "192.168.10.1 is at DE:AD:BE:EF:77:01", "To Gateway": "192.168.10.24 is at DE:AD:BE:EF:77:01", "Unsolicited": "Yes" }
+        },
+        {
+          label: "중간자 가로채기", kicker: "MAN-IN-THE-MIDDLE",
+          title: "양방향 트래픽이 공격자를 거쳐 중계됩니다",
+          description: "공격자는 ip_forward를 켜 패킷을 원래 목적지로 넘겨 주므로 인터넷이 끊기지 않지만, 왕복 패킷을 모두 엿볼 수 있습니다.",
+          plain: "사용자는 인터넷이 평소처럼 잘 된다고 느끼지만, 주고받는 모든 데이터가 공격자 컴퓨터를 먼저 지나갑니다.",
+          focus: "통신이 유지된 채 경로만 공격자로 꺾이고, 홉이 1개 늘어 TTL이 63에서 62로 줄어드는 점을 보세요.",
+          severity: "critical", rate: 28, alerts: 2,
+          evidence: ["단말 ↔ 공격자 ↔ 공유기 양방향 중계(ip_forward=1)", "중간 홉 추가로 패킷 TTL 감소 (63 → 62)", "캐시 만료를 막기 위해 2초마다 위조 ARP Reply 재주입"],
+          states: { client: "danger", "real-ap": "warning", attacker: "danger", sensor: "danger" },
+          links: [link("client", "attacker", "attack", "요청 가로채기"), link("attacker", "real-ap", "attack", "중계(ip_forward)"), link("sensor", "attacker", "warning", "MITM 경유 추적")],
+          packet: packet("client", "attacker", "DATA", "attack"),
+          event: event("MITM Active", "attack", "피해 클라이언트", "모든 왕복 트래픽 → 공격자 경유 (TTL 62)", "심각"),
+          packetFields: { "Next Hop": "DE:AD:BE:EF:77:01", "ip_forward": "1 (Enabled)", "Observed TTL": "62 (Baseline 63)", "Re-poison": "Every 2s" }
+        },
+        {
+          label: "탐지·대응", kicker: "MAPPING RESTORED",
+          title: "MAC 충돌을 탐지하고 정상 경로와 방어를 적용합니다",
+          description: "동일 IP에 두 MAC이 번갈아 보고되는 패턴을 감지해 정상 ARP로 복원하고, 정적 ARP·DAI로 위조 응답을 차단합니다.",
+          plain: "주소록을 원래 공유기 주소로 되돌리고, 앞으로 거짓 주소 안내는 아예 받지 않도록 잠급니다.",
+          focus: "탐지 단서(IP–MAC 변경)가 어떤 방어(정적 ARP·DAI·HTTPS)로 이어지는지 연결해 보세요.",
+          severity: "resolved", rate: 5, alerts: 0,
+          evidence: ["동일 IP의 MAC 변경 및 OUI 불일치로 공격 판정", "정상 ARP 재전송으로 양쪽 캐시 원복 (TTL 63 복귀)", "정적 ARP(단말) · DAI(스위치) 적용으로 위조 Reply 차단"],
+          states: { client: "defense", "real-ap": "defense", attacker: "danger", sensor: "defense" },
+          links: [link("client", "real-ap", "defense", "직접 경로 복구"), link("sensor", "attacker", "defense", "위조 ARP 차단")],
+          packet: packet("client", "real-ap", "STATIC ARP", "defense"),
+          event: event("ARP Restored", "defense", "LAN 감시", "신뢰 MAC 복원 · 정적 ARP/DAI 적용", "대응 완료"),
+          packetFields: { "Detection": "IP–MAC Conflict", "Gateway MAC": "AA:BB:CC:00:00:01 (Restored)", "Defense": "Static ARP + DAI + TLS" }
+        }
       ]
     },
     {
@@ -358,6 +517,17 @@
         phase.alertsDelta = phase.alerts ? "의심 그룹 관측" : "의심 그룹 관측 전";
         phase.rateDelta = `${phase.beaconBin}–${phase.beaconBin + 1}초 관측`;
         phase.sensorDelta = "고정 채널 · 학습용 예시";
+        return;
+      }
+      if (scenario.arpLearning) {
+        phase.aps = scenario.arpLearning.hosts;
+        phase.sensor = phase.severity === "resolved" ? "방어 적용" : phase.severity === "critical" ? "MITM 경고" : phase.severity === "high" ? "충돌 감지" : "감시 중";
+        phase.apsDelta = "단말 · 공유기 · 공격자 (동일 LAN)";
+        phase.alertsDelta = phase.alerts === 0
+          ? (phase.severity === "resolved" ? "정상 매핑 복원 완료" : "매핑 충돌 없음")
+          : `단말·공유기 ${phase.alerts}건 오염`;
+        phase.rateDelta = index === 0 ? "정상 ARP 기준선" : index === 1 ? "LAN 스캔 증가" : index === 4 ? "복구 후 안정화" : "위조 ARP Reply 주입";
+        phase.sensorDelta = phase.severity === "resolved" ? "정적 ARP · DAI 적용" : "LAN ARP 감시 · 학습 예시";
         return;
       }
       phase.aps = typeof phase.aps === "number" ? phase.aps : scenario.baseAps;
