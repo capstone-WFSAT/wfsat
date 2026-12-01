@@ -572,9 +572,9 @@
           <div class="evil-ap-controls">
             <button class="exec-chip" data-packet-filter="all" type="button">자동 축약</button>
             <button class="exec-chip" data-packet-filter="raw" type="button">최근 원본 전체</button>
-            <button class="exec-chip" data-packet-filter="victim" type="button">피해자 프레임</button>
-            <button class="exec-chip" data-packet-filter="baseline" type="button">정상 기준 근거</button>
-            <button class="exec-chip" data-packet-filter="disconnect" type="button">연결 해제</button>
+            <button class="exec-chip" data-packet-filter="victim" data-live-scenarios="evil-twin" type="button">피해자 프레임</button>
+            <button class="exec-chip" data-packet-filter="baseline" data-live-scenarios="evil-twin" type="button">정상 기준 근거</button>
+            <button class="exec-chip" data-packet-filter="disconnect" data-live-scenarios="evil-twin" type="button">연결 해제</button>
           </div>
           <p id="evilPacketCount" class="exec-note"></p>
           <div class="table-scroll packet-table" tabindex="0" aria-label="캡처된 프레임 목록">
@@ -584,7 +584,7 @@
             <summary id="evilPacketDetailTitle">프레임을 선택하세요.</summary>
             <div class="table-scroll" tabindex="0"><table class="live-detect-table"><thead><tr><th>원본 필드</th><th>값</th></tr></thead><tbody id="evilPacketDetail"></tbody></table></div>
           </details>
-          <details><summary>AP 측 DHCP / IP 패킷 상세</summary>
+          <details data-live-scenarios="evil-twin"><summary>AP 측 DHCP / IP 패킷 상세</summary>
             <div class="table-scroll" tabindex="0"><table class="live-detect-table"><thead><tr><th>출처</th><th>ACK의 IP</th><th>Router 옵션</th><th>근거 프레임</th><th>UTC</th></tr></thead><tbody id="evilNetworkDetails"></tbody></table></div>
             <p>이 값은 AP 측 캡처에서 읽습니다. 무선 Data 프레임만으로 DHCP 완료나 인터넷 전체 성공을 판정하지 않습니다.</p>
           </details>
@@ -634,8 +634,13 @@
             </div>
           </article>
           <article class="panel beacon-panel" aria-labelledby="beaconHeading" data-live-scenarios="beacon-flood" hidden>
-            <h3 id="beaconHeading">Beacon Flood 패킷 분석</h3>
-            <p class="exec-note">초당 Beacon 수는 센서 PCAP에서 집계한 값입니다. 0초는 이 캡처의 첫 Beacon 시각이며, 그때부터 최대 120초를 표시합니다. 공격 시작 시각은 별도 근거로 확인합니다.</p>
+            <div class="panel-heading compact">
+              <div>
+                <h3 id="beaconHeading">Beacon Flood 패킷 분석</h3>
+              </div>
+              <button id="beaconAnalyzeBtn" class="exec-chip" type="button" disabled>세션 PCAP 분석</button>
+            </div>
+            <p class="exec-note">초당 Beacon 수와 신규 BSSID 유입은 센서 PCAP에서 집계한 값입니다. 0초는 이 캡처의 첫 Beacon 시각이며, 그때부터 최대 120초를 표시합니다. 세션 종료 시 자동 분석되며, 실행 중에도 위 버튼이나 <code>detect</code> 명령으로 스냅샷을 분석할 수 있습니다.</p>
             <p id="beaconEmpty" class="live-empty">저장된 PCAP 분석 결과가 없습니다.</p>
             <div id="beaconTimeline" hidden>
               <p>막대의 높이는 1초 동안 캡처된 Beacon 수입니다. 구간을 선택하면 프레임을 확인할 수 있습니다.</p>
@@ -652,9 +657,11 @@
             <dl class="live-status-grid beacon-summary" aria-label="Beacon Flood 관측 결과 요약">
               <div><dt>캡처 출처</dt><dd id="beaconCaptureSource">분석 결과 없음</dd></div>
               <div><dt>S4 패턴 관측</dt><dd id="beaconPatternStatus">분석 결과 없음</dd></div>
+              <div><dt>최대 PPS / 신규 BSSID</dt><dd id="beaconPeakMetrics">분석 결과 없음</dd></div>
+              <div><dt>IE 지문 일치율</dt><dd id="beaconIeRatio">분석 결과 없음</dd></div>
               <div><dt>정상 이용 영향</dt><dd>미측정</dd></div>
             </dl>
-            <p class="exec-note">S4는 비슷한 이름의 SSID가 여러 BSSID에 나타난 패턴입니다. 높은 Beacon 수와 S4는 의심 근거입니다. DoS 피해를 판단하려면 정상 이용 저하와 그 원인을 확인해야 합니다.</p>
+            <p class="exec-note">S4는 번호형 SSID 다수 출현 또는 단시간 신규 BSSID 급증·동일 IE 반복 패턴입니다. 높은 Beacon 수와 S4는 의심 근거이며, DoS 피해를 판단하려면 정상 이용 저하와 그 원인을 확인해야 합니다.</p>
           </article>
         </section>
 

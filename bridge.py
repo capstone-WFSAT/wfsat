@@ -128,7 +128,7 @@ ALLOWED_COMMANDS = [
     {"label": "패킷 캡처", "alias": "capture", "prefix": "bash beacon_flood/et_capture.sh", "group": "탐지",
      "allow_args": True, "root": True, "background": True, "desc": "관리 프레임 몇 초 캡처 → pcap 저장 (CAP_SECS/CAP_CHANNEL env)"},
     {"label": "Evil Twin/Beacon 탐지", "alias": "detect", "prefix": "python3 detector/et_detector.py", "group": "탐지",
-     "allow_args": True, "root": True, "desc": "pcap 분석으로 Evil Twin·Beacon Flood 탐지 (인자로 pcap 경로)"},
+     "allow_args": True, "root": True, "desc": "pcap 분석으로 Evil Twin·Beacon Flood 탐지 (Beacon Flood에서는 인자 없이 최신 세션 자동 분석)"},
     {"label": "공격 중지", "alias": "stop", "prefix": "bash et_stop.sh", "group": "조회",
      "allow_args": True, "root": True, "desc": "실행 중인 공격 중지 (stop all = 피해 AP까지)"},
     {"label": "무선 인터페이스", "alias": "iface", "prefix": "iw dev", "group": "조회",
@@ -196,10 +196,11 @@ def _match_allowed(cmd):
     return None
 
 
-def _run_foreground(argv, cmd):
+def _run_foreground(argv, cmd, *, ok_codes=(0,)):
+    env = dict(os.environ, WFSAT_LOG_DIR=LOG_DIR)
     try:
         proc = subprocess.run(
-            argv, cwd=PROJECT_ROOT, timeout=EXEC_TIMEOUT,
+            argv, cwd=PROJECT_ROOT, env=env, timeout=EXEC_TIMEOUT,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
@@ -214,7 +215,7 @@ def _run_foreground(argv, cmd):
                 "stdout": _clip_output(out), "stderr": _clip_output(err),
                 "error": "%d초 안에 끝나지 않아 중단했습니다. (오래 도는 명령은 "
                          "백그라운드 항목을 쓰세요)" % EXEC_TIMEOUT}
-    return {"ok": proc.returncode == 0, "command": cmd,
+    return {"ok": proc.returncode in ok_codes, "command": cmd,
             "returncode": proc.returncode,
             "stdout": _clip_output(proc.stdout.decode("utf-8", "replace")),
             "stderr": _clip_output(proc.stderr.decode("utf-8", "replace"))}
@@ -337,6 +338,28 @@ def exec_job_log(job_id, offset):
             "offset": new_offset, "running": bool(running), "returncode": returncode}
 
 
+def _latest_beacon_capture():
+    """가장 최근 Beacon Flood 세션의 radio.pcapng 또는 capture_*.pcap 경로를 반환."""
+    if _PRACTICE is not None and _PRACTICE.scenario == "beacon-flood" and _PRACTICE.path is not None:
+        return os.path.join(str(_PRACTICE.path), "private", "radio.pcapng")
+    practice_dir = os.path.join(LOG_DIR, "practice")
+    candidates = sorted(
+        glob.glob(os.path.join(practice_dir, "session_*", "session.json")),
+        key=os.path.getmtime,
+        reverse=True,
+    )
+    for meta_path in candidates:
+        meta = _read_json_file(meta_path)
+        if isinstance(meta, dict) and meta.get("scenario") == "beacon-flood":
+            files = meta.get("files") or []
+            if "radio.pcapng" in files or meta.get("status") in ("running", "finished"):
+                return os.path.join(os.path.dirname(meta_path), "private", "radio.pcapng")
+    captures = sorted(glob.glob(os.path.join(LOG_DIR, "capture_*.pcap")), key=os.path.getmtime, reverse=True)
+    if captures:
+        return captures[0]
+    return None
+
+
 def run_command(cmd, *, scenario=None):
     """화이트리스트 검증 후 명령을 실행하고 결과 dict 를 반환한다."""
     cmd = (cmd or "").strip()
@@ -394,6 +417,16 @@ def run_command(cmd, *, scenario=None):
             return practice_command("stop", scenario)
         if entry.get("root") and tokens[0] == "bash":
             return {"ok": False, "error": "실행 중인 세션의 배정/캡처를 변경할 수 없습니다. session stop 으로 전체 종료하세요."}
+    is_detector = tokens[:2] == ["python3", "detector/et_detector.py"]
+    if is_detector:
+        if scenario == "beacon-flood" and (len(tokens) == 2 or tokens[2:] == ["--latest"]):
+            pcap_path = _latest_beacon_capture()
+            if not pcap_path:
+                return {"ok": False, "command": cmd,
+                        "error": "분석할 Beacon Flood 캡처 파일이 없습니다. 먼저 세션을 시작하거나 capture를 실행하세요."}
+            tokens = ["python3", "detector/et_detector.py", pcap_path, "--scenario", "beacon-flood"]
+        if "--log-dir" not in tokens:
+            tokens.extend(["--log-dir", LOG_DIR])
     # root 가 필요한 명령이면 브리지가 root 가 아닌 한 sudo 를 자동으로 붙인다.
     if entry.get("root") and SUDO_CMD and not _is_root():
         argv = shlex.split(SUDO_CMD) + tokens
@@ -411,7 +444,7 @@ def run_command(cmd, *, scenario=None):
             return _run_background(argv, eff_cmd, normal_ap=True)
     if entry.get("background"):
         return _run_background(argv, eff_cmd)
-    return _run_foreground(argv, eff_cmd)
+    return _run_foreground(argv, eff_cmd, ok_codes=(0, 1) if is_detector else (0,))
 
 
 def exec_commands_info():
@@ -631,6 +664,39 @@ def arp_practice_live_data(session, cli_summary=None):
     return summary, events, detections
 
 
+def beacon_practice_live_data(session):
+    """Project live Beacon Flood session status & events while keeping offline detect.json."""
+    evidence = session.get("evidence") or {}
+    attack_status = session.get("attack_status", "idle")
+    roles = session.get("roles") or []
+    tx_iface = next((role.get("name") for role in roles if role.get("role") == "transmitter"), None)
+    radio_iface = next((role.get("name") for role in roles if role.get("role") == "radio"), None)
+    iface_label = f"{tx_iface} / {radio_iface}" if tx_iface and radio_iface else (tx_iface or radio_iface)
+    aps = evidence.get("aps") or []
+    channel = next((ap.get("channel") for ap in aps if ap.get("channel") is not None), None)
+    summary = {
+        "scenario": "beacon-flood",
+        "status": session.get("status") if session.get("status") in ("failed", "finished", "stopping") else attack_status,
+        "essid": f"관측 AP {len(aps)}개" if aps else "Beacon Flood 송출",
+        "bssid": "(beacon flood · 다수)",
+        "channel": channel,
+        "interface": iface_label,
+        "dos_method": "Beacon Flood" if attack_status == "running" else ("중지됨" if attack_status == "stopped" else "미시작"),
+        "elapsed_seconds": max(0, int((session.get("updated", 0) - session.get("started", 0)) / 1000)),
+        "connected_clients": None,
+        "credentials_captured": None,
+    }
+    events = [
+        {
+            "type": "packet_observation",
+            "timestamp": datetime.fromtimestamp(ev["time"] / 1000, timezone.utc).isoformat() if ev.get("time") else "",
+            "data": {"text": ev.get("text", ""), "ref": ev.get("ref") or ""},
+        }
+        for ev in evidence.get("events", [])
+    ]
+    return summary, events
+
+
 def build_state(scenario=None):
     """선택한 시나리오의 실습 상태. 출처가 없는 자료는 레거시 요청에서만 읽는다."""
     show_host = not REPORT_ONLY and (scenario is None or scenario in LAB_SCENARIOS)
@@ -665,6 +731,16 @@ def build_state(scenario=None):
             summary, events, detections = arp_practice_live_data(arp_session, cli_summary=read_summary("arp-spoofing"))
             return {"scenario": scenario, "status": arp_session.get("status"), "summary": summary,
                     "events": events, "practice": arp_session, "detections": detections}
+    if show_host and scenario == "beacon-flood" and practice:
+        summary, events = beacon_practice_live_data(practice)
+        return {
+            "scenario": scenario,
+            "status": practice.get("status"),
+            "summary": summary,
+            "events": events,
+            "practice": practice,
+            "detections": read_detections(scenario=scenario, include_association=not REPORT_ONLY),
+        }
     summary = read_summary(scenario) if show_host else None
     return {
         "scenario": scenario,

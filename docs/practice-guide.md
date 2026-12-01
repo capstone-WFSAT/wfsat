@@ -30,7 +30,8 @@ sudo --preserve-env=DISPLAY,XAUTHORITY python3 bridge.py
 | 시나리오 | 배정 자원 | 캡처 출처 |
 | --- | --- | --- |
 | **Evil Twin** | 유휴 무선 장치 3개 (`normal_ap`, `fake_ap`, `radio`) + 별도 인터넷 업링크 | `radio.pcapng`, `normal.pcapng`, `fake.pcapng` |
-| **Beacon Flood / KARMA / WPS** | 유휴 무선 장치 2개 (`transmitter`, `radio`) | `radio.pcapng` |
+| **Beacon Flood / WPS** | 유휴 무선 장치 2개 (`transmitter`, `radio`) — 외부 인터넷 업링크 불필요 | `radio.pcapng` (Beacon Flood는 종료 시 자동 오프라인 분석) |
+| **KARMA** | 유휴 무선 장치 2개 (`transmitter`, `radio`) + 별도 인터넷 업링크 | `radio.pcapng` |
 | **ARP 스푸핑** | 격리 4-네임스페이스 (`wfsat-client`, `wfsat-attacker`, `wfsat-gateway`, `wfsat-server`) — 무선 장치·외부 업링크 불필요 | `client.pcapng`, `gateway.pcapng`, `attacker.pcapng` + 실시간 `ip neigh` |
 
 ---

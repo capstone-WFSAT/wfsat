@@ -48,6 +48,9 @@
   function render(doc, session, enabled, busy = false) {
     const $ = (id) => doc.getElementById(id), v = view(session), { e, normal, baseline, client } = v;
     if (signature !== session?.id) { selected = null; selectedFrame = null; frameFilter = "all"; signature = session?.id; }
+    if (session?.scenario && session.scenario !== "evil-twin" && ["victim", "baseline", "disconnect"].includes(frameFilter)) {
+      frameFilter = "all";
+    }
     const put = (id, value) => { if ($(id)) $(id).textContent = value; };
     const html = (id, markup) => { if ($(id) && $(id).innerHTML !== markup) $(id).innerHTML = markup; };
     const active = !!session?.active, stopping = session?.status === "stopping";
@@ -61,7 +64,9 @@
     html("practiceRoles", (session?.roles || []).map((d) => `<tr><td>${d.slot}</td><td>${escape(d.role)}</td><td>${escape(d.name)}</td><td>${escape(d.phy)}</td><td>${escape(d.path)}</td></tr>`).join(""));
     put("practiceCaptureStatus", Object.entries(session?.capture || {}).map(([source, capture]) => `${source}: ${capture.status} · ${capture.count}개`).join(" / ") || "캡처 시작 전");
     put("practiceErrors", [...(session?.errors || []), ...(session?.warnings || [])].join("\n"));
-    put("practiceFiles", session ? `원본 보존: ${session.id}/private/ · ${(session.files || []).join(", ")} · frames.jsonl (전체 필드 기록)` : "원본 PCAP과 분석 근거는 세션별로 보존됩니다.");
+    const fileList = (session?.files || []).join(", ");
+    const beaconHint = session?.scenario === "beacon-flood" && (session.files || []).includes("radio.pcapng") ? " · 콘솔에서 detect 로 즉시 분석 가능" : "";
+    put("practiceFiles", session ? `원본 보존: ${session.id}/private/ · ${fileList || "준비 중"} · frames.jsonl (전체 필드 기록)${beaconHint}` : "원본 PCAP과 분석 근거는 세션별로 보존됩니다.");
     if ($("practiceStart")) $("practiceStart").textContent = session?.scenario === "evil-twin" || !session ? "세션 시작 명령 입력하기" : "세션 시작 · 장치 배정 및 실행";
     let guide = {title: "정상 AP와 패킷 캡처 시작", command: "session start", description: "유휴 무선 장치 3개(없으면 mac80211_hwsim 가상 랩 자동 생성)를 배정하고 정상 AP와 연속 패킷 캡처를 시작합니다.", observe: "Beacon의 SSID·BSSID·채널·RSN을 확인하세요. 가상 랩에서는 가상 피해자 단말이 자동 접속하며, 실기에서는 AP 정보 창의 SSID와 암호로 연결합니다.", condition: "명령을 실행하면 장치 준비가 시작됩니다."};
     if (active) {

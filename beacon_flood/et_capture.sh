@@ -34,6 +34,14 @@ fi
 
 CAP_SECS="${CAP_SECS:-15}"
 CAP_CHANNEL="${CAP_CHANNEL:-${channel:-6}}"
+if [[ ! "${CAP_SECS}" =~ ^[1-9][0-9]*$ ]]; then
+	echo "[!] CAP_SECS 는 1 이상의 정수여야 합니다: '${CAP_SECS}'" >&2
+	exit 1
+fi
+if [[ ! "${CAP_CHANNEL}" =~ ^[0-9]+$ ]] || [ "${CAP_CHANNEL}" -lt 1 ] || [ "${CAP_CHANNEL}" -gt 14 ]; then
+	echo "[!] CAP_CHANNEL 은 1~14 범위의 정수여야 합니다: '${CAP_CHANNEL}'" >&2
+	exit 1
+fi
 _log_dir="${WFSAT_LOG_DIR:-${log_dir:-/tmp/et_logs}}"
 mkdir -p "${_log_dir}" 2>/dev/null
 _pcap="${CAP_OUT:-${_log_dir}/capture_$(date +%Y%m%d_%H%M%S).pcap}"
@@ -83,7 +91,7 @@ _restore() {
 	ip link set "${interface}" down > /dev/null 2>&1
 	iw "${interface}" set type managed > /dev/null 2>&1
 	ip link set "${interface}" up > /dev/null 2>&1
-	command -v nmcli > /dev/null 2>&1 && nmcli dev set "${interface}" managed yes > /dev/null 2>&1
+	[ -n "${WFSAT_SESSION_ID:-}" ] || { command -v nmcli > /dev/null 2>&1 && nmcli dev set "${interface}" managed yes > /dev/null 2>&1; }
 }
 trap _restore EXIT INT TERM
 

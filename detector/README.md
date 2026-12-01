@@ -9,7 +9,7 @@
 | **S1** | ESSID 내 Zero-Width 문자(U+200B 등) 포함 | 0.45 | Evil Twin |
 | **S2** | 정상 BSSID와 16진수 1 nibble만 다른 쌍둥이 MAC | 0.20 | Evil Twin |
 | **S3** | 동일 ESSID의 암호화 하향 (`WPA/WPA2 → OPEN`) | 0.15 | Evil Twin |
-| **S4** | 같은 접두사 + 숫자형 SSID가 서로 다른 BSSID 8개 이상에 등장 | — | Beacon Flood |
+| **S4** | 같은 접두사 + 숫자형 SSID가 서로 다른 BSSID 8개 이상에 등장, 또는 1초 내 신규 BSSID 10개+ 급증과 높은 PPS(30+)/동일 IE 지문(70%+) 집중 | — | Beacon Flood |
 
 - **판정 기준**: `S1` 참이거나 `score ≥ 0.6` → **공격중** / `score ≥ 0.3` → **의심** / 그 외 → **정상**
 - 단일 신호는 의심 단서이며, 실제 공격 여부는 프레임 순서·정상 로밍 가능성 등 다른 근거와 함께 확인합니다.
@@ -30,15 +30,15 @@ python3 detector/et_detector.py capture.pcap --scenario beacon-flood
 python3 detector/et_detector.py capture.pcap --scenario evil-twin --json /tmp/result.json --quiet
 ```
 
-- 종료 코드: 탐지 항목이 있으면 `1`, 없으면 `0`.
+- 종료 코드: 탐지 항목이 있으면 `1`, 없으면 `0`, 입력/실행 오류는 `2`.
 
 ## 출력 JSON 구조
 
 | 필드 | 설명 |
 | --- | --- |
-| `ap_table` | 관측된 AP 목록 (`ssid`, `bssid`, `channel`, `rssi`, `enc`, `status`, `score`, `signals`) |
+| `ap_table` | 관측된 AP 목록 (`ssid`, `bssid`, `channel`, `rssi`, `enc`, `status`, `pkt_rate`, `beacon_count`, `score`, `signals`) |
 | `findings` | Evil Twin · Beacon Flood 의심 항목 및 근거 목록 |
-| `beacon_timeline` | 첫 Beacon 시각(`start_ms`) 기준 1초 구간(`bins`, 최대 120초)별 Beacon 수와 처음 24개 프레임, 범위 초과 수(`outside_window`) |
+| `beacon_timeline` | 첫 Beacon 시각(`start_ms`) 기준 1초 구간(`bins`, 최대 120초)별 Beacon 수(`count`)·신규 BSSID 수(`new_bssids`)·처음 24개 프레임, 범위 초과 수(`outside_window`), 요약 지표(`metrics`: `peak_pps`, `avg_pps`, `peak_new_bssids`, `ie_dominant_ratio`) |
 | `association_timeline` | 최대 500개의 802.11 연결·재연결 요청/응답 프레임(시각, 기기 MAC, AP BSSID, 상태 코드) |
 | `capture_source` | Beacon Flood 분석 시 원본 파일명과 세션 ID 기록 |
 
@@ -47,6 +47,14 @@ python3 detector/et_detector.py capture.pcap --scenario evil-twin --json /tmp/re
 실제 무선 어댑터 없이 탐지 로직을 테스트할 때 `make_sample_pcap.py`를 사용합니다.
 
 ```bash
+# Evil Twin 샘플
 python3 detector/make_sample_pcap.py /tmp/sample.pcap
 python3 detector/et_detector.py /tmp/sample.pcap --scenario evil-twin
+
+# Beacon Flood 샘플 (번호형 SSID 급증 / 비숫자 랜덤 SSID 급증)
+python3 detector/make_sample_pcap.py /tmp/bf_sample.pcap --scenario beacon-flood
+python3 detector/et_detector.py /tmp/bf_sample.pcap --scenario beacon-flood
+
+python3 detector/make_sample_pcap.py /tmp/bf_random.pcap --scenario beacon-flood-random
+python3 detector/et_detector.py /tmp/bf_random.pcap --scenario beacon-flood
 ```

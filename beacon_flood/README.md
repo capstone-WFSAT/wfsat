@@ -27,15 +27,17 @@
 
 ## 실행 방법
 
-### 1. 대시보드 실습 탭 콘솔
+### 1. 대시보드 실습 탭 콘솔 (권장 — 세션 동시 캡처)
 ```text
-beacon                                              # 1) 가짜 SSID 대량 송출
-capture                                             # 2) 관리 프레임 캡처 → pcap
-detect capture.pcap --scenario beacon-flood         # 3) PCAP 분석 (S4 패턴 · 타임라인 생성)
-stop                                                # 4) 공격 중지
+beacon                                              # 1) 송출 + 센서 radio.pcapng 동시 캡처 세션 시작
+detect                                              # 2) 최신 세션 PCAP 자동 분석 (S4 패턴 · PPS · IE 일치율)
+stop                                                # 3) 공격 송출만 중지 (캡처 유지 · 복구 관측)
+session stop                                        # 4) 세션 종료 · 최종 자동 분석 · 어댑터 복원
 ```
+> - 세션이 실행 중일 때는 어댑터 충돌을 막기 위해 별도의 `capture` 실행이 차단되며, 대신 세션이 연속 수집 중인 `radio.pcapng`를 `detect` 또는 **세션 PCAP 분석** 버튼으로 즉시 분석할 수 있습니다.
+> - 세션을 종료(`session stop`)하면 수집된 `radio.pcapng`에 대해 자동으로 `et_detector.py --scenario beacon-flood`가 실행되어 결과가 갱신됩니다.
 
-### 2. CLI 직접 실행
+### 2. CLI 단독 실행
 ```bash
 # 기본 실행 (Free_WiFi_1..30, 1000 pps, CH 6)
 sudo bash beacon_flood/et_beacon_flood.sh
@@ -44,9 +46,13 @@ sudo bash beacon_flood/et_beacon_flood.sh
 sudo BF_BASE="Cafe_" BF_COUNT=50 BF_PPS=1000 BF_CHANNEL=6 \
      bash beacon_flood/et_beacon_flood.sh
 
-# 캡처 및 오프라인 탐지 분석
+# 별도 캡처 및 오프라인 탐지 분석
 sudo bash beacon_flood/et_capture.sh
 python3 detector/et_detector.py /tmp/et_logs/capture_*.pcap --scenario beacon-flood
+
+# 무선 어댑터 없이 합성 PCAP으로 탐지기·타임라인 검증
+python3 detector/make_sample_pcap.py /tmp/bf_sample.pcap --scenario beacon-flood
+python3 detector/et_detector.py /tmp/bf_sample.pcap --scenario beacon-flood
 ```
 
 ### 주요 환경변수

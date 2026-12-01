@@ -26,11 +26,12 @@
 # ============================================================
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -80,8 +81,14 @@ SCORE_MEDIUM = 0.3
 # Beacon flood: 같은 base 이름 + 숫자 접미사(예: Free_WiFi_1, Free_WiFi_2 …)의
 # SSID 가 서로 다른 BSSID 로 이 개수 이상 관측되면 flood 로 판정한다.
 BEACON_FLOOD_MIN = 8
+# 비숫자/랜덤 SSID 플러드 보완 임계값 (1초 구간 기준)
+BEACON_NEW_BSSID_PER_SEC_MIN = 10
+BEACON_BURST_PPS_MIN = 30
+BEACON_IE_SIMILARITY_MIN = 0.70
 # 뒤쪽 숫자(및 그 앞의 공백/_/- 구분자)를 떼어 base 이름을 얻는 정규식.
 _SSID_TRAILING_NUM = re.compile(r"^(.*?)[\s_\-]*\d+$")
+# IE 지문 계산 시 제외할 가변 정보 요소 ID (SSID=0, DS=3, TIM=5, QBSS=11)
+_IE_FP_SKIP_IDS = {0, 3, 5, 11}
 
 # RSN AKM suite 식별자
 AKM_SAE = b"\x00\x0f\xac\x08"  # WPA3-SAE
@@ -108,6 +115,7 @@ class AccessPoint:
     beacon_count: int = 0
     first_seen_ms: int | None = None
     last_seen_ms: int | None = None
+    ie_fingerprint: str = ""       # 가변 IE 제외 구조 지문 (Beacon Flood 유사도 분석용)
     # 탐지 신호 (True/False)
     s1_zero_width: bool = False
     s2_twin_bssid: bool = False
@@ -162,6 +170,49 @@ def rsn_has_sae(rsn: bytes) -> bool:
     except (IndexError, ValueError):
         pass
     return False
+
+
+def parse_beacon_elements(pkt) -> tuple[bytes, int | None, str, str]:
+    """802.11 정보 요소를 1회 순회해 (ssid_raw, channel, enc, ie_fingerprint)를 추출한다."""
+    ssid_raw = b""
+    got_ssid = False
+    channel = None
+    has_rsn = False
+    has_wpa = False
+    akm_sae = False
+    fp_parts = []
+
+    for eid, value in iter_elements(pkt):
+        if eid == 0 and not got_ssid:
+            ssid_raw = value
+            got_ssid = True
+        elif eid == 3 and channel is None and len(value) >= 1:
+            channel = value[0]
+        elif eid == 48:  # RSN (WPA2/WPA3)
+            has_rsn = True
+            if rsn_has_sae(value):
+                akm_sae = True
+        elif eid == 221 and value[:4] == b"\x00\x50\xf2\x01":
+            has_wpa = True
+        if eid not in _IE_FP_SKIP_IDS:
+            fp_parts.append((eid, value))
+
+    layer = pkt.getlayer(Dot11Beacon) or pkt.getlayer(Dot11ProbeResp)
+    cap = int(layer.cap) if layer is not None else 0
+    if has_rsn:
+        enc = "WPA3" if akm_sae else "WPA2"
+    elif has_wpa:
+        enc = "WPA"
+    else:
+        enc = "WEP" if bool(cap & 0x10) else "OPEN"
+
+    hasher = hashlib.sha1()
+    hasher.update((cap & 0x00FF).to_bytes(2, "little"))
+    for eid, value in fp_parts:
+        hasher.update(bytes((eid, len(value) & 0xFF)))
+        hasher.update(value)
+    ie_fp = hasher.hexdigest()[:12]
+    return ssid_raw, channel, enc, ie_fp
 
 
 def detect_encryption(pkt) -> str:
@@ -254,9 +305,11 @@ ASSOCIATION_LAYERS = {
 
 
 def parse_pcap(path: str, beacon_timeline: dict | None = None,
-               association_timeline: dict | None = None) -> dict:
+               association_timeline: dict | None = None,
+               bin_new_bssids: dict | None = None) -> dict:
     """pcap 을 스트리밍으로 읽어 BSSID 별 AccessPoint 를 구성."""
     aps: dict[str, AccessPoint] = {}
+    seen_beacon_bssids: set[str] = set()
 
     with PcapReader(path) as reader:
         for pkt in reader:
@@ -283,21 +336,29 @@ def parse_pcap(path: str, beacon_timeline: dict | None = None,
             ap.first_seen_ms = min(ap.first_seen_ms, timestamp_ms) if ap.first_seen_ms is not None else timestamp_ms
             ap.last_seen_ms = max(ap.last_seen_ms, timestamp_ms) if ap.last_seen_ms is not None else timestamp_ms
 
-            ssid_raw = extract_ssid(pkt)
+            ssid_raw, channel, enc, ie_fp = parse_beacon_elements(pkt)
             if ssid_raw and not ap.ssid_raw:
                 ap.ssid_raw = ssid_raw
                 ap.ssid = ssid_raw.decode("utf-8", errors="replace")
                 ap.ssid_norm = normalize_ssid(ap.ssid)
 
-            is_beacon = beacon_timeline is not None and pkt.haslayer(Dot11Beacon)
-            channel = extract_channel(pkt) if ap.channel is None or is_beacon else ap.channel
-            if ap.channel is None:
+            if ap.channel is None and channel is not None:
                 ap.channel = channel
+            if not ap.ie_fingerprint and ie_fp:
+                ap.ie_fingerprint = ie_fp
 
+            is_beacon = beacon_timeline is not None and pkt.haslayer(Dot11Beacon)
             if is_beacon:
-                record_beacon(beacon_timeline, pkt, bssid, ssid_raw, channel)
+                is_new_beacon_bssid = bssid not in seen_beacon_bssids
+                if is_new_beacon_bssid:
+                    seen_beacon_bssids.add(bssid)
+                record_beacon(
+                    beacon_timeline, pkt, bssid, ssid_raw,
+                    channel if channel is not None else ap.channel,
+                    is_new_bssid=is_new_beacon_bssid,
+                    bin_new_bssids=bin_new_bssids,
+                )
 
-            enc = detect_encryption(pkt)
             # 암호화가 확정(비 UNKNOWN)이면 갱신. OPEN 오탐을 줄이려 한 번이라도
             # 암호화 요소가 잡히면 그 값을 우선한다.
             if ap.enc == "UNKNOWN" or (ap.enc == "OPEN" and enc != "OPEN"):
@@ -310,7 +371,8 @@ def parse_pcap(path: str, beacon_timeline: dict | None = None,
     return aps
 
 
-def record_beacon(timeline, pkt, bssid, ssid_raw, channel):
+def record_beacon(timeline, pkt, bssid, ssid_raw, channel, *,
+                  is_new_bssid: bool = False, bin_new_bssids: dict | None = None):
     timestamp_ms = int(pkt.time * 1000)
     start_ms = timeline.setdefault("start_ms", timestamp_ms)
     second = (timestamp_ms - start_ms) // 1000
@@ -320,9 +382,13 @@ def record_beacon(timeline, pkt, bssid, ssid_raw, channel):
 
     bins = timeline["bins"]
     while len(bins) <= second:
-        bins.append({"count": 0, "frames": []})
+        bins.append({"count": 0, "new_bssids": 0, "frames": []})
     bucket = bins[second]
     bucket["count"] += 1
+    if is_new_bssid:
+        bucket["new_bssids"] += 1
+        if bin_new_bssids is not None:
+            bin_new_bssids.setdefault(second, set()).add(bssid)
     if len(bucket["frames"]) < BEACON_FRAMES_PER_SECOND:
         bucket["frames"].append({
             "timestamp_ms": timestamp_ms,
@@ -331,6 +397,27 @@ def record_beacon(timeline, pkt, bssid, ssid_raw, channel):
             "bssid": bssid,
             "channel": channel,
         })
+
+
+def compute_beacon_metrics(aps: dict, beacon_timeline: dict | None) -> dict:
+    """Beacon 타임라인과 AP 인벤토리에서 핵심 지표(PPS, 신규 BSSID, IE 일치율)를 집계."""
+    bins = (beacon_timeline or {}).get("bins") or []
+    counts = [b.get("count", 0) for b in bins]
+    new_counts = [b.get("new_bssids", 0) for b in bins]
+    total_in_window = sum(counts)
+    total_beacons = total_in_window + int((beacon_timeline or {}).get("outside_window", 0))
+    fp_counts = Counter(ap.ie_fingerprint for ap in aps.values() if ap.ie_fingerprint)
+    dominant_count = fp_counts.most_common(1)[0][1] if fp_counts else 0
+    dominant_ratio = round(dominant_count / len(aps), 3) if aps else 0.0
+    return {
+        "total_beacons": total_beacons,
+        "unique_bssids": len(aps),
+        "peak_pps": max(counts, default=0),
+        "avg_pps": round(total_in_window / len(bins), 1) if bins else 0.0,
+        "peak_new_bssids": max(new_counts, default=0),
+        "ie_dominant_count": dominant_count,
+        "ie_dominant_ratio": dominant_ratio,
+    }
 
 
 def record_association(timeline, pkt, dot11):
@@ -433,6 +520,12 @@ def to_dashboard_rows(aps: dict) -> list:
     """dashboard/app.py 의 AP_ROWS 스키마와 호환되는 행 목록."""
     rows = []
     for ap in sorted(aps.values(), key=lambda a: (-a.score, a.ssid_norm)):
+        duration_s = (
+            (ap.last_seen_ms - ap.first_seen_ms) / 1000.0
+            if ap.first_seen_ms is not None and ap.last_seen_ms is not None
+            else 0.0
+        )
+        pkt_rate = round(ap.beacon_count / duration_s, 2) if duration_s >= 1.0 else ap.beacon_count
         rows.append({
             # dashboard/app.py 가 쓰는 필드
             "ssid": ap.ssid_norm or ap.ssid or "<hidden>",
@@ -441,7 +534,8 @@ def to_dashboard_rows(aps: dict) -> list:
             "rssi": ap.rssi,
             "enc": ap.enc,
             "status": ap.status,
-            "pkt_rate": ap.beacon_count,   # P0 에서는 beacon 수를 대용(proxy)으로 사용
+            "pkt_rate": pkt_rate,
+            "beacon_count": ap.beacon_count,
             "first_seen_ms": ap.first_seen_ms,
             "last_seen_ms": ap.last_seen_ms,
             # 분석 부가 정보 (대시보드는 무시 가능)
@@ -496,9 +590,11 @@ def ssid_base(name: str):
     return base or None
 
 
-def detect_beacon_flood(aps: dict) -> list:
-    """고정 base 이름 + 숫자 SSID 가 여러 BSSID 로 대량 관측되면 beacon flood 로 판정.
-    해당 AP 들의 상태/점수를 갱신하고, base 그룹당 하나의 집계 finding 을 돌려준다."""
+def detect_beacon_flood(aps: dict, beacon_timeline: dict | None = None,
+                        bin_new_bssids: dict | None = None) -> list:
+    """Beacon Flood 패턴을 탐지한다.
+    1) 고정 base 이름 + 숫자 SSID 가 여러 BSSID 로 대량 관측 (기존 S4)
+    2) 비숫자/랜덤 SSID라도 1초 내 신규 BSSID 급증 + PPS 급증/동일 IE 지문 집중 관측"""
     groups: dict[str, list] = defaultdict(list)
     for ap in aps.values():
         base = ssid_base(ap.ssid_norm)
@@ -506,11 +602,13 @@ def detect_beacon_flood(aps: dict) -> list:
             groups[base].append(ap)
 
     findings = []
+    matched_bssids: set[str] = set()
     for base, members in groups.items():
         bssids = {m.bssid for m in members}
         if len(bssids) < BEACON_FLOOD_MIN:
             continue
         count = len(bssids)
+        matched_bssids.update(bssids)
         for m in members:
             m.s4_beacon_flood = True
             m.status = STATUS_ATTACK
@@ -521,6 +619,7 @@ def detect_beacon_flood(aps: dict) -> list:
         samples = sorted(m.ssid_norm for m in members)[:5]
         findings.append({
             "type": "Beacon Flood",
+            "pattern": "numeric-ssid-group",
             "severity": "HIGH",
             "ssid": f"{base}* ({count}개)",
             "suspect_bssid": sorted(b.upper() for b in bssids)[0],
@@ -538,6 +637,81 @@ def detect_beacon_flood(aps: dict) -> list:
                 f"예시 SSID: {', '.join(samples)}",
             ],
         })
+
+    # 2) 비숫자/랜덤 SSID 급증 패턴 (신규 BSSID 집중 + PPS 급증 / IE 지문 일치)
+    if beacon_timeline and bin_new_bssids:
+        bins = beacon_timeline.get("bins") or []
+        burst_bssids: set[str] = set()
+        burst_seconds: list[int] = []
+        peak_burst_pps = 0
+        peak_burst_new = 0
+        peak_ie_ratio = 0.0
+        for sec, bssid_set in sorted(bin_new_bssids.items()):
+            if sec >= len(bins):
+                continue
+            unmatched = [aps[b] for b in bssid_set if b in aps and b not in matched_bssids]
+            if len(unmatched) < BEACON_NEW_BSSID_PER_SEC_MIN:
+                continue
+            pps = bins[sec].get("count", 0)
+            fp_counts = Counter(ap.ie_fingerprint for ap in unmatched if ap.ie_fingerprint)
+            dom_fp, dom_cnt = fp_counts.most_common(1)[0] if fp_counts else ("", 0)
+            ie_ratio = (dom_cnt / len(unmatched)) if unmatched else 0.0
+            # 0초(캡처 시작 직후)는 기존 정상 AP들이 처음 관측되므로 높은 PPS와 IE 일치를 모두 요구해 오탐 방지
+            if sec == 0:
+                triggered = pps >= BEACON_BURST_PPS_MIN and ie_ratio >= BEACON_IE_SIMILARITY_MIN
+            else:
+                triggered = pps >= BEACON_BURST_PPS_MIN or ie_ratio >= BEACON_IE_SIMILARITY_MIN
+            if triggered:
+                burst_seconds.append(sec)
+                peak_burst_pps = max(peak_burst_pps, pps)
+                peak_burst_new = max(peak_burst_new, len(unmatched))
+                peak_ie_ratio = max(peak_ie_ratio, ie_ratio)
+                # IE 일치가 높으면 동일 지문 그룹만 정밀 선별(정상 AP 혼입 방지)
+                if ie_ratio >= BEACON_IE_SIMILARITY_MIN and dom_fp:
+                    burst_bssids.update(ap.bssid for ap in unmatched if ap.ie_fingerprint == dom_fp)
+                else:
+                    burst_bssids.update(ap.bssid for ap in unmatched)
+
+        if len(burst_bssids) >= BEACON_FLOOD_MIN:
+            members = [aps[b] for b in burst_bssids if b in aps]
+            count = len(members)
+            for m in members:
+                m.s4_beacon_flood = True
+                m.status = STATUS_ATTACK
+                if m.score < 0.7:
+                    m.score = 0.7
+                m.reasons.append(
+                    f"S4-burst: 신규 BSSID 급증 구간({burst_seconds[0]}–{burst_seconds[-1] + 1}초, "
+                    f"최대 {peak_burst_new} BSSID/초, IE 일치 {round(peak_ie_ratio * 100)}%)"
+                )
+            channels = sorted({m.channel for m in members if m.channel is not None})
+            samples = sorted({m.ssid_norm or m.ssid or "<hidden>" for m in members})[:5]
+            findings.append({
+                "type": "Beacon Flood",
+                "pattern": "burst-new-bssid",
+                "severity": "HIGH",
+                "ssid": f"(비숫자·랜덤 SSID {count}개)",
+                "suspect_bssid": sorted(b.upper() for b in burst_bssids)[0],
+                "legit_bssid": [],
+                "channel": channels[0] if channels else None,
+                "enc": "-",
+                "score": round(min(1.0, count / 20.0 + 0.5), 3),
+                "count": count,
+                "base": "",
+                "channels": channels,
+                "samples": samples,
+                "burst_seconds": burst_seconds,
+                "peak_pps": peak_burst_pps,
+                "peak_new_bssids": peak_burst_new,
+                "ie_similarity": round(peak_ie_ratio, 3),
+                "reasons": [
+                    f"{burst_seconds[0]}–{burst_seconds[-1] + 1}초 구간에서 신규 BSSID 급증 "
+                    f"(최대 {peak_burst_new}개/초, 최대 {peak_burst_pps} PPS, IE 일치 {round(peak_ie_ratio * 100)}%) — "
+                    f"비숫자·랜덤 SSID Beacon Flood 의심",
+                    f"예시 SSID: {', '.join(samples)}",
+                ],
+            })
+
     findings.sort(key=lambda f: -f["count"])
     return findings
 
@@ -595,28 +769,32 @@ def main() -> int:
                         help="save AP, detection and frame timeline results as JSON")
     parser.add_argument("--scenario", choices=("evil-twin", "beacon-flood", "karma", "arp-spoofing", "wps"),
                         help="identify the exercise that produced the capture in the JSON report")
+    parser.add_argument("--log-dir", metavar="DIR",
+                        help="override WFSAT_LOG_DIR for default JSON path and session source lookup")
     parser.add_argument("--quiet", action="store_true",
                         help="suppress stdout report (save JSON only)")
     args = parser.parse_args()
 
-    log_dir = Path(os.environ.get("WFSAT_LOG_DIR", "/tmp/et_logs"))
+    log_dir = Path(args.log_dir or os.environ.get("WFSAT_LOG_DIR", "/tmp/et_logs"))
     if args.scenario and not args.json:
         args.json = log_dir / "scenarios" / args.scenario / "detect.json"
 
     capture_path = Path(args.pcap)
     if not capture_path.is_file():
         sys.stderr.write(f"[!] file not found: {args.pcap}\n")
-        return 1
+        return 2
 
-    beacon_timeline = {"bins": [], "outside_window": 0} if args.json else None
+    beacon_timeline = {"bins": [], "outside_window": 0}
+    bin_new_bssids: dict[int, set[str]] = {}
     association_timeline = {"frames": [], "omitted": 0} if args.json else None
-    aps = parse_pcap(args.pcap, beacon_timeline, association_timeline)
+    aps = parse_pcap(args.pcap, beacon_timeline, association_timeline, bin_new_bssids)
+    beacon_timeline["metrics"] = compute_beacon_metrics(aps, beacon_timeline)
     if association_timeline is not None:
         association_timeline["frames"].sort(key=lambda frame: frame["timestamp_ms"])
     apply_signals(aps)
     score_aps(aps)
     # beacon flood 는 score_aps 뒤에 판정(멤버 상태/점수를 덮어써야 하므로).
-    bf_findings = detect_beacon_flood(aps)
+    bf_findings = detect_beacon_flood(aps, beacon_timeline, bin_new_bssids)
 
     rows = to_dashboard_rows(aps)
     findings = build_findings(aps) + bf_findings
@@ -636,10 +814,14 @@ def main() -> int:
             report["capture_source"] = beacon_capture_source(capture_path, log_dir)
         with out_path.open("w", encoding="utf-8") as fh:
             json.dump(report, fh, ensure_ascii=False, indent=2)
+        try:
+            out_path.chmod(0o644)
+        except OSError:
+            pass
         if not args.quiet:
             print(f"[+] JSON saved: {out_path}")
 
-    # 탐지가 있으면 종료코드 1(스크립트 연동/CI 용), 없으면 0
+    # 탐지가 있으면 종료코드 1(스크립트 연동/CI 용), 없으면 0, 오류는 2
     return 1 if findings else 0
 
 

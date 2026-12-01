@@ -208,7 +208,7 @@ class Session:
                 passphrase=os.environ.get("LAB_PASS", "labpass123"),
             )
             self.evil_lab.create()
-        elif self.uplink not in uplinks:
+        elif self.scenario in ("evil-twin", "karma") and self.uplink not in uplinks:
             raise RuntimeError("기본 라우트가 있는 별도 인터넷 업링크가 필요합니다.")
         self.saved_forward = Path("/proc/sys/net/ipv4/ip_forward").read_text().strip()
         only_names = (
@@ -425,6 +425,29 @@ class Session:
         except OSError as exc:
             self.errors.append(f"상태 저장 실패: {exc}")
 
+    def _auto_analyze_beacon(self):
+        pcap = self.output / "private" / "radio.pcapng"
+        if self.scenario != "beacon-flood" or not pcap.is_file():
+            return
+        try:
+            if pcap.stat().st_size == 0:
+                return
+        except OSError:
+            return
+        log_root = self.output.parents[1] if len(self.output.parents) >= 2 else self.output.parent
+        env = dict(os.environ, WFSAT_LOG_DIR=str(log_root))
+        try:
+            res = subprocess.run(
+                [sys.executable, str(ROOT / "detector" / "et_detector.py"), str(pcap),
+                 "--scenario", "beacon-flood", "--log-dir", str(log_root), "--quiet"],
+                cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+            )
+            if res.returncode not in (0, 1):
+                detail = (res.stderr or res.stdout or "").strip()[-300:]
+                self.warnings.append(f"Beacon Flood 자동 분석 실패 ({res.returncode}): {detail}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.warnings.append(f"Beacon Flood 자동 분석 실패: {exc}")
+
     def shutdown(self):
         self.status = "stopping"
         self.safe_publish()
@@ -443,6 +466,7 @@ class Session:
                         self.handle(kind, value, journal)
         except OSError as exc:
             self.errors.append(f"마지막 패킷 기록 실패: {exc}")
+        self._auto_analyze_beacon()
         before_cleanup = len(self.errors)
         if self.evil_lab is not None:
             self.evil_lab.stop_victim()

@@ -1265,10 +1265,12 @@
     let previousBeaconTimeline = "";
 
     function renderBeaconAnalysis(detections, session) {
-      const hasReport = !!detections && Object.hasOwn(detections, "beacon_timeline");
+      const hasReport = !!detections && Object.hasOwn(detections, "beacon_timeline") && detections.beacon_timeline != null;
       const source = detections?.capture_source;
       const findings = Array.isArray(detections?.findings) ? detections.findings : [];
-      const patternCount = findings.filter((finding) => finding?.type === "Beacon Flood").length;
+      const beaconFindings = findings.filter((finding) => finding?.type === "Beacon Flood");
+      const patternCount = beaconFindings.length;
+      const metrics = detections?.beacon_timeline?.metrics;
 
       $("beaconPatternStatus").textContent = !hasReport ? "분석 결과 없음"
         : patternCount ? `패턴 관측 · ${patternCount}개 그룹` : "패턴 미관측";
@@ -1282,6 +1284,16 @@
         captureLabel = `저장된 센서 PCAP · ${filename} · ${sessionLabel}`;
       }
       $("beaconCaptureSource").textContent = captureLabel;
+      if ($("beaconPeakMetrics")) {
+        $("beaconPeakMetrics").textContent = metrics
+          ? `최대 ${metrics.peak_pps ?? 0} 개/초 (평균 ${metrics.avg_pps ?? 0}) · 신규 BSSID 최대 ${metrics.peak_new_bssids ?? 0}개/초`
+          : "분석 결과 없음";
+      }
+      if ($("beaconIeRatio")) {
+        $("beaconIeRatio").textContent = metrics && metrics.unique_bssids > 0
+          ? `${Math.round((metrics.ie_dominant_ratio ?? 0) * 100)}% (${metrics.ie_dominant_count ?? 0} / ${metrics.unique_bssids} BSSID)`
+          : "분석 결과 없음";
+      }
       renderBeaconTimeline(detections?.beacon_timeline, hasReport);
     }
 
@@ -1305,20 +1317,22 @@
       const outside = $("beaconOutside");
       outside.hidden = !timeline.outside_window;
       outside.textContent = `표시 범위 밖 Beacon ${timeline.outside_window}개`;
-      beaconBars.innerHTML = bins.map(({ count }, index) => {
-        const label = `${index}–${index + 1}초 · Beacon ${count}개`;
+      beaconBars.innerHTML = bins.map(({ count, new_bssids }, index) => {
+        const newPart = typeof new_bssids === "number" ? ` · 신규 BSSID ${new_bssids}개` : "";
+        const label = `${index}–${index + 1}초 · Beacon ${count}개${newPart}`;
         return `<button type="button" aria-pressed="false" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">
           <span style="height: ${count / peak * 100}%"></span></button>`;
       }).join("");
 
       function selectBin(index) {
-        const { count, frames } = bins[index];
+        const { count, new_bssids, frames } = bins[index];
         const start = new Date(timeline.start_ms + index * 1000).toISOString();
         for (const [i, button] of Array.from(beaconBars.children).entries()) {
           button.setAttribute("aria-pressed", String(i === index));
         }
+        const newPart = typeof new_bssids === "number" ? ` · 신규 BSSID ${new_bssids}개` : "";
         const shown = count > frames.length ? ` · 처음 ${frames.length}개 표시` : "";
-        $("beaconRange").textContent = `${index}–${index + 1}초 (${start}) · Beacon ${count}개${shown}`;
+        $("beaconRange").textContent = `${index}–${index + 1}초 (${start}) · Beacon ${count}개${newPart}${shown}`;
         $("beaconFrames").innerHTML = frames.map((frame) => `<tr>
           <td>${escapeHtml(new Date(frame.timestamp_ms).toISOString())}</td>
           <td>${escapeHtml(frame.ssid || "숨김")}</td>
@@ -1486,7 +1500,8 @@
     const STEP_KEYS = [
       "bash evil_twin/lab_victim_ap.sh", "bash evil_twin/et_scan.sh",
       "bash evil_twin/et_sniffing_attack.sh", "python3 detector/et_detector.py",
-      "bash beacon_flood/et_beacon_flood.sh", "bash beacon_flood/et_capture.sh"
+      "bash beacon_flood/et_beacon_flood.sh", "bash beacon_flood/et_capture.sh",
+      "session start", "session stop-attack", "session stop"
     ];
     const ranStepsByScenario = new Map();
 
@@ -1613,8 +1628,16 @@
       const evilSession = state.scenarioId === "arp-spoofing" ? null : practiceSession;
       evilPractice.render(document, evilSession, practiceEnabled, practiceBusy);
       arpPractice?.render(document, practiceSession, practiceEnabled, practiceBusy);
+      const beaconAnalyzeBtn = $("beaconAnalyzeBtn");
+      if (beaconAnalyzeBtn) {
+        beaconAnalyzeBtn.disabled = practiceBusy || !practiceEnabled || !!commandInfo?.report_only;
+      }
     }
     document.addEventListener("wfsat:practicestate", updateNormalApControls);
+    $("beaconAnalyzeBtn")?.addEventListener("click", () => {
+      if ($("beaconAnalyzeBtn").disabled) return;
+      runCommand("detect");
+    });
     for (const [id, action] of [
       ["evilApReset", "stop"],
       ["arpStartBtn", "start"], ["arpAttackBtn", "attack"], ["arpStopAttackBtn", "stop-attack"], ["arpStopBtn", "stop"],
@@ -1719,40 +1742,42 @@
     // ── 트랙 2: Beacon Flood ──────────────────────────────
     const STEPS_BEACON = [
       {
-        key: "beacon", stage: "attack", name: "Flood 실행",
-        title: "① Beacon Flood 실행",
-        desc: "고정 이름+숫자(예: Free_WiFi_1 … Free_WiFi_30)의 가짜 SSID를 대량 송출합니다. 옵션은 env로: BF_BASE, BF_COUNT, BF_PPS, BF_CHANNEL.",
-        actions: [{ cmd: "beacon", desc: "가짜 SSID 대량 송출 시작" }],
-        status: () => "아직 시작 전입니다. beacon 으로 가짜 SSID 송출을 시작하세요.",
-        done: (s) => s.ranBeacon || s.dosBeacon || s.ranCapture || s.beaconFindings > 0
+        key: "beacon", stage: "attack", name: "송출·캡처",
+        title: "① Beacon Flood 세션 시작 (송출 + 동시 캡처)",
+        desc: "유휴 무선 어댑터 2개(transmitter·radio)를 배정해 가짜 SSID(예: Free_WiFi_1..30)를 송출하면서 radio.pcapng로 동시 캡처합니다. 단독 CLI 환경에서는 et_beacon_flood.sh + et_capture.sh를 별도 실행할 수 있습니다.",
+        actions: [{ cmd: "beacon", desc: "Beacon Flood 세션 시작 (송출 + 센서 캡처)" }],
+        status: () => "아직 시작 전입니다. beacon 또는 '세션 시작' 버튼으로 송출과 캡처를 시작하세요.",
+        done: (s) => s.beaconSessionStarted || s.ranBeacon || s.dosBeacon || s.ranCapture || s.hasBeaconTimeline || s.beaconFindings > 0
       },
       {
-        key: "capture", stage: "detect", name: "캡처",
-        title: "② 비콘 캡처",
-        desc: "탐지를 위해 관리 프레임(beacon)을 몇 초간 캡처해 pcap으로 저장합니다. flood 중인 어댑터와 겹치지 않게 다른 어댑터를 쓰는 게 좋습니다(어댑터가 2개뿐이면 잠깐 stop 후 캡처).",
-        actions: [{ cmd: "capture", desc: "관리 프레임 캡처 → pcap" }],
-        status: (s) => s.dosBeacon ? "Beacon Flood 진행 중. 이제 비콘을 캡처하세요." : "송출한 비콘을 캡처하세요.",
-        done: (s) => s.ranCapture || s.beaconFindings > 0
-      },
-      {
-        key: "detect", stage: "detect", name: "탐지",
-        title: "③ Beacon Flood 탐지",
-        desc: "캡처한 pcap을 분석합니다. 같은 base 이름의 숫자형 SSID가 서로 다른 BSSID로 다수(기본 8개+) 잡히면 Beacon Flood로 탐지됩니다(신호 S4).",
+        key: "detect", stage: "detect", name: "PCAP 분석",
+        title: "② 수집된 PCAP 탐지 분석",
+        desc: "실행 중이거나 저장된 세션의 radio.pcapng를 분석해 초당 Beacon 수(PPS), 신규 BSSID 유입, IE 일치율, S4 패턴을 확인합니다. 세션 종료 시에도 자동 분석됩니다.",
         actions: [
-          { cmd: "detect", desc: "해당 실습의 PCAP 분석 (예: detect capture.pcap --scenario beacon-flood)" }
+          { cmd: "detect", desc: "최신 Beacon Flood 세션 PCAP 자동 분석 (또는 detect <pcap> --scenario beacon-flood)" }
         ],
         status: (s) => s.beaconFindings > 0
           ? ("Beacon Flood " + s.beaconFindings + "건 탐지됨.")
-          : "캡처한 pcap으로 탐지를 실행하세요.",
-        done: (s) => s.beaconFindings > 0
+          : s.hasBeaconTimeline
+            ? "PCAP 타임라인 분석 완료. 구간별 PPS와 신규 BSSID 유입을 확인하세요."
+            : "수 초간 송출을 관찰한 뒤 detect 명령(또는 '세션 PCAP 분석' 버튼)으로 분석하세요.",
+        done: (s) => s.ranDetect || s.hasBeaconTimeline || s.beaconFindings > 0
       },
       {
-        key: "defense", stage: "defense", name: "정리",
-        title: "④ 방어 / 정리",
-        desc: "Beacon Flood는 DoS라 자격증명 탈취는 없습니다. 공격을 중지하고 주변 AP 목록·채널이 정상으로 돌아오는지 확인하세요. 실무 완화책: beacon rate-limit, OUI 필터, WIDS/WIPS.",
-        actions: [{ cmd: "stop", desc: "Beacon Flood 중지" }],
-        status: () => "탐지까지 마쳤습니다. stop 으로 정리하세요.",
-        done: () => false
+        key: "stop_attack", stage: "defense", name: "송출 중지",
+        title: "③ 공격만 중지하고 복구 관측",
+        desc: "Beacon Flood 송출만 중지하고 센서 캡처를 유지해 주변 채널과 초당 Beacon 수가 정상 수준으로 돌아오는지 확인합니다.",
+        actions: [{ cmd: "stop", desc: "Beacon Flood 송출만 중지 (캡처 유지)" }],
+        status: (s) => s.beaconAttackStopped ? "송출이 중지됐습니다. 전체 종료로 장치를 복원하세요." : "stop 으로 송출을 중지하고 복구 구간을 확인하세요.",
+        done: (s) => s.beaconAttackStopped
+      },
+      {
+        key: "defense", stage: "defense", name: "종료·복원",
+        title: "④ 세션 전체 종료 및 장치 복원",
+        desc: "모든 프로세스를 종료하고 배정 어댑터를 원래 상태로 복원합니다. 종료 직전 최종 radio.pcapng 자동 분석이 수행됩니다. 실무 완화책: beacon rate-limit, 비인가 OUI/IE 모니터링, WIDS/WIPS.",
+        actions: [{ cmd: "session stop", desc: "전체 종료 · 최종 자동 분석 · 장치 복원" }],
+        status: () => "전체 종료 후 최종 분석 타임라인과 보존된 PCAP을 확인하세요.",
+        done: (s) => s.beaconSessionFinished
       }
     ];
 
@@ -1823,6 +1848,13 @@
         e.type === "attack_start" || e.type === "client_connected" || e.type === "credential_captured"));
       const dosMethod = (summary && summary.dos_method) || "";
       const beaconFindings = findings.filter((f) => f && /beacon/i.test(f.type || "")).length;
+      const beaconTimelineBins = Array.isArray(det.beacon_timeline?.bins) ? det.beacon_timeline.bins : [];
+      const session = d && d.practice && d.practice.scenario === scenario ? d.practice : null;
+      const beaconSessionStarted = scenario === "beacon-flood" && (!!session || ranSteps.has("session start"));
+      const beaconSessionFinished = scenario === "beacon-flood" && (session?.status === "finished" || ranSteps.has("session stop"));
+      const beaconAttackStopped = scenario === "beacon-flood" && (
+        beaconSessionFinished || session?.attack_status === "stopped" || ranSteps.has("session stop-attack")
+      );
       return {
         liveKnown: !!d,
         attackRunning: !!(summary && summary.status === "running"),
@@ -1831,6 +1863,10 @@
         hasFindings: findings.length > 0,
         findingCount: findings.length,
         beaconFindings: beaconFindings,
+        hasBeaconTimeline: beaconTimelineBins.length > 0,
+        beaconSessionStarted: beaconSessionStarted,
+        beaconAttackStopped: beaconAttackStopped,
+        beaconSessionFinished: beaconSessionFinished,
         evilFindings: findings.length - beaconFindings,
         dosBeacon: /beacon/i.test(dosMethod),
         creds: (summary && Number(summary.credentials_captured) > 0)
@@ -1935,7 +1971,7 @@
       trackLine.className = "exec-help-track";
       trackLine.textContent = "▷ " + TRACKS[track].label + " 흐름";
       wrap.appendChild(trackLine);
-      wrap.appendChild(makeStepper(steps, idx, state));
+      wrap.appendChild(makeStepper(steps, idx, progress));
 
       // 현재 단계만 표시
       const now = document.createElement("div");
