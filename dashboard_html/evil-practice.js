@@ -52,11 +52,9 @@
     const html = (id, markup) => { if ($(id) && $(id).innerHTML !== markup) $(id).innerHTML = markup; };
     const active = !!session?.active, stopping = session?.status === "stopping";
     const runningAttack = ["starting", "running"].includes(session?.attack_status);
-    for (const id of ["evilApStart", "practiceStart"]) if ($(id)) $(id).disabled = busy || !enabled || active;
+    if ($("practiceStart")) $("practiceStart").disabled = busy || !enabled || active;
     for (const id of ["evilApReset", "practiceStop"]) if ($(id)) $(id).disabled = busy || !enabled || !active || stopping;
     put("evilApReset", stopping ? "초기화 중…" : "초기화");
-    if ($("evilAttackStart")) $("evilAttackStart").disabled = busy || !enabled || !active || !baseline || !!e.attack_at || runningAttack || stopping || session.capture?.radio?.status !== "receiving";
-    if ($("evilAttackStop")) $("evilAttackStop").disabled = busy || !enabled || !active || !runningAttack || stopping;
     put("practiceSessionStatus", session ? `${session.id} · ${session.status}${!active ? " · 최종 관측" : ""}` : "실습 세션 대기");
     html("practiceRoles", (session?.roles || []).map((d) => `<tr><td>${d.slot}</td><td>${escape(d.role)}</td><td>${escape(d.name)}</td><td>${escape(d.phy)}</td><td>${escape(d.path)}</td></tr>`).join(""));
     put("practiceCaptureStatus", Object.entries(session?.capture || {}).map(([source, capture]) => `${source}: ${capture.status} · ${capture.count}개`).join(" / ") || "캡처 시작 전");

@@ -80,11 +80,9 @@
     signatureCaption: $("signatureCaption"),
     signatureBody: $("signatureBody"),
     signatureNote: $("signatureNote"),
-    checkpointSection: $("checkpointSection"),
     checkpointBadge: $("checkpointBadge"),
     checkpointGate: $("checkpointGate"),
     checkpointForm: $("checkpointForm"),
-    checkpointFieldset: $("checkpointFieldset"),
     checkpointQuestion: $("checkpointQuestion"),
     checkpointOptions: $("checkpointOptions"),
     checkpointSubmit: $("checkpointSubmit"),
@@ -112,13 +110,6 @@
     defense: "보호됨",
     idle: "대기",
     offline: "연결 끊김"
-  };
-
-  const connectionLabels = {
-    associated: "연결됨",
-    dropping: "끊기는 중",
-    disconnected: "끊김",
-    protected: "PMF 보호"
   };
 
   const verdictLabels = {
@@ -153,14 +144,10 @@
   const state = {
     scenarioId: scenarios[0].id,
     phaseIndex: 0,
-    speed: 1,
-    playing: false,
-    timer: null,
     toastTimer: null,
     resizeTimer: null,
     checkpointSelection: null,
-    checkpointResult: null,
-    checkpointAttempts: 0
+    checkpointResult: null
   };
 
   function getScenario() {
@@ -339,30 +326,19 @@
 
     elements.phaseTimeline.querySelectorAll("[data-phase]").forEach((button) => {
       button.addEventListener("click", () => {
-        stopPlayback();
         setPhase(Number(button.dataset.phase));
       });
     });
   }
 
-  // 학습 화면의 토폴로지 무대(기본 컨텍스트). 실습 화면은 자체 무대를 넘겨 재사용한다.
-  const LEARN_TOPO = {
-    nodeLayer: elements.nodeLayer,
-    linkLayer: elements.linkLayer,
-    packetLayer: elements.packetLayer,
-    networkStage: elements.networkStage,
-    idPrefix: "topology-"
-  };
-
-  function renderTopology(scenario, phase, ctx = LEARN_TOPO) {
-    // 무대 요소가 없는 화면(예: 토폴로지를 두지 않는 라이브 뷰)에서는 조용히 건너뛴다.
-    if (!ctx || !ctx.nodeLayer) return;
-    ctx.nodeLayer.innerHTML = scenario.nodes.map((node) => {
+  function renderTopology(scenario, phase) {
+    if (!elements.nodeLayer) return;
+    elements.nodeLayer.innerHTML = scenario.nodes.map((node) => {
       const nodeState = phase.states[node.id] || "idle";
       return `
         <button
           type="button"
-          id="${ctx.idPrefix}${escapeHtml(node.id)}"
+          id="topology-${escapeHtml(node.id)}"
           class="topology-node ${escapeHtml(node.role)}"
           data-status="${escapeHtml(nodeState)}"
           title="${escapeHtml(node.label)} · ${escapeHtml(node.detail)} · ${stateLabels[nodeState]}"
@@ -376,17 +352,17 @@
       `;
     }).join("");
 
-    ctx.nodeLayer.querySelectorAll(".topology-node").forEach((node) => {
+    elements.nodeLayer.querySelectorAll(".topology-node").forEach((node) => {
       node.addEventListener("click", () => showToast(node.getAttribute("aria-label")));
     });
 
-    requestAnimationFrame(() => drawTopologyConnections(phase, ctx));
+    requestAnimationFrame(() => drawTopologyConnections(phase));
   }
 
-  function getNodeCenter(nodeId, ctx = LEARN_TOPO) {
-    const node = $(`${ctx.idPrefix}${nodeId}`);
+  function getNodeCenter(nodeId) {
+    const node = $(`topology-${nodeId}`);
     if (!node) return null;
-    const stageRect = ctx.networkStage.getBoundingClientRect();
+    const stageRect = elements.networkStage.getBoundingClientRect();
     const nodeRect = node.getBoundingClientRect();
     return {
       x: nodeRect.left - stageRect.left + nodeRect.width / 2,
@@ -394,13 +370,13 @@
     };
   }
 
-  function drawTopologyConnections(phase, ctx = LEARN_TOPO) {
-    ctx.linkLayer.innerHTML = "";
-    ctx.packetLayer.innerHTML = "";
+  function drawTopologyConnections(phase) {
+    elements.linkLayer.innerHTML = "";
+    elements.packetLayer.innerHTML = "";
 
     phase.links.forEach((connection) => {
-      const start = getNodeCenter(connection.from, ctx);
-      const end = getNodeCenter(connection.to, ctx);
+      const start = getNodeCenter(connection.from);
+      const end = getNodeCenter(connection.to);
       if (!start || !end) return;
       const deltaX = end.x - start.x;
       const deltaY = end.y - start.y;
@@ -413,23 +389,23 @@
       lineElement.style.top = `${start.y}px`;
       lineElement.style.width = `${distance}px`;
       lineElement.style.transform = `rotate(${angle}deg)`;
-      ctx.linkLayer.appendChild(lineElement);
+      elements.linkLayer.appendChild(lineElement);
 
       const labelElement = document.createElement("span");
       labelElement.className = "link-label";
       labelElement.textContent = connection.label;
       labelElement.style.left = `${start.x + deltaX * 0.5}px`;
       labelElement.style.top = `${start.y + deltaY * 0.5}px`;
-      ctx.linkLayer.appendChild(labelElement);
+      elements.linkLayer.appendChild(labelElement);
     });
 
-    animatePacket(phase.packet, ctx);
+    animatePacket(phase.packet);
   }
 
-  function animatePacket(packetData, ctx = LEARN_TOPO) {
+  function animatePacket(packetData) {
     if (!packetData) return;
-    const start = getNodeCenter(packetData.from, ctx);
-    const end = getNodeCenter(packetData.to, ctx);
+    const start = getNodeCenter(packetData.from);
+    const end = getNodeCenter(packetData.to);
     if (!start || !end) return;
 
     const token = document.createElement("span");
@@ -437,7 +413,7 @@
     token.textContent = packetData.label;
     token.style.left = "0";
     token.style.top = "0";
-    ctx.packetLayer.appendChild(token);
+    elements.packetLayer.appendChild(token);
 
     const startTransform = `translate(${start.x - 11}px, ${start.y - 11}px)`;
     const endTransform = `translate(${end.x - 11}px, ${end.y - 11}px)`;
@@ -456,8 +432,8 @@
         { transform: endTransform, opacity: 0 }
       ],
       {
-        duration: 1800 / state.speed,
-        iterations: state.playing ? Infinity : 2,
+        duration: 1800,
+        iterations: 2,
         easing: "ease-in-out"
       }
     );
@@ -654,32 +630,6 @@
     elements.signatureBody.setAttribute("aria-label", summary);
   }
 
-  function renderDeauthBurst(signature, data) {
-    const level = Math.max(0, Math.min(Number(data.level) || 0, 4));
-    const rejected = Boolean(data.pmf);
-    const connection = connectionLabels[data.connection] ? data.connection : "associated";
-    const connectionLabel = connectionLabels[connection];
-    const framesLabel = data.framesLabel || "";
-    const reasonChip = data.reason ? `<span class="burst-reason">Reason ${escapeHtml(data.reason)}</span>` : "";
-
-    setSignatureBody(signature.title, `
-      <div class="deauth-burst${rejected ? " rejected" : ""}">
-        <div class="burst-row">
-          <span class="burst-actor">공격자 ▶</span>
-          <span class="burst-meter${rejected ? " burst-rejected" : ""}"><span class="burst-fill lv${level}"></span></span>
-          <span class="burst-frames">${escapeHtml(framesLabel)}</span>
-          ${reasonChip}
-        </div>
-        <div class="burst-row">
-          <span class="burst-actor">클라이언트 연결</span>
-          <span class="conn-lamp ${escapeHtml(connection)}"><i aria-hidden="true"></i>${escapeHtml(connectionLabel)}</span>
-        </div>
-      </div>
-    `, rejected
-      ? `위조 Deauth 프레임이 PMF에 의해 거부됨, 클라이언트 연결 ${connectionLabel}`
-      : `위조 Deauth ${framesLabel}${data.reason ? `, Reason ${data.reason}` : ""}, 클라이언트 연결 ${connectionLabel}`);
-  }
-
   function renderApCompare(signature, data) {
     const fields = Array.isArray(signature.fields) ? signature.fields : [];
     const fakePresent = Boolean(data.fakePresent);
@@ -791,7 +741,6 @@
     const signature = scenario.signature;
     const panel = elements.signaturePanel;
     const renderers = {
-      "deauth-burst": renderDeauthBurst,
       "ap-compare": renderApCompare,
       "arp-cache": renderArpCache
     };
@@ -896,13 +845,12 @@
     safeHistoryWrite([entry, ...history].slice(0, 6));
   }
 
-  // 단계 이동 버튼 상태와 상단바의 현재 단계 표시 갱신(재생/속도 버튼은 제거됨)
+  // 단계 이동 버튼 상태와 상단바의 현재 단계 표시 갱신
   function updatePlaybackUi() {
     const scenario = getScenario();
     elements.previousButton.disabled = state.phaseIndex === 0;
     elements.nextButton.disabled = state.phaseIndex === scenario.phases.length - 1;
     elements.stepBarLabel.textContent = `${state.phaseIndex + 1}단계 · ${scenario.phases[state.phaseIndex].label}`;
-    elements.topbarStatus.classList.toggle("running", state.playing);
     if (state.phaseIndex === scenario.phases.length - 1) elements.topStatus.textContent = "학습 단계 완료";
     else elements.topStatus.textContent = `${state.phaseIndex + 1}단계 · ${scenario.phases[state.phaseIndex].label}`;
   }
@@ -1005,7 +953,6 @@
     state.phaseIndex = Math.max(0, Math.min(index, scenario.phases.length - 1));
     render(options);
     if (state.phaseIndex === scenario.phases.length - 1 && previousIndex !== state.phaseIndex) {
-      if (state.playing) stopPlayback(false);
       showToast(`${scenario.title}의 5단계를 완료했습니다. 이제 이해도를 확인해 보세요.`);
     }
   }
@@ -1013,22 +960,13 @@
   function selectScenario(scenarioId) {
     if (!scenarios.some((scenario) => scenario.id === scenarioId)) return;
     const changed = state.scenarioId !== scenarioId;
-    stopPlayback(false);
     state.scenarioId = scenarioId;
     state.phaseIndex = 0;
     state.checkpointSelection = null;
     state.checkpointResult = null;
-    state.checkpointAttempts = 0;
     render({ recordCompletion: false });
     if (changed) document.dispatchEvent(new Event("wfsat:scenariochange"));
     showToast(`${getScenario().title} 시나리오를 불러왔습니다.`);
-  }
-
-  function stopPlayback(update = true) {
-    clearInterval(state.timer);
-    state.timer = null;
-    state.playing = false;
-    if (update) updatePlaybackUi();
   }
 
   function showToast(message) {
@@ -1039,15 +977,12 @@
   }
 
   elements.previousButton.addEventListener("click", () => {
-    stopPlayback();
     setPhase(state.phaseIndex - 1, { recordCompletion: false });
   });
   elements.nextButton.addEventListener("click", () => {
-    stopPlayback();
     setPhase(state.phaseIndex + 1);
   });
   elements.resetButton.addEventListener("click", () => {
-    stopPlayback();
     setPhase(0, { recordCompletion: false });
     showToast("처음 단계로 되돌렸습니다.");
   });
@@ -1063,7 +998,6 @@
     const scenario = getScenario();
     const checkpoint = getLearningConfig(scenario).checkpoint;
     if (state.phaseIndex !== scenario.phases.length - 1 || !isCheckpointValid(checkpoint) || state.checkpointSelection === null) return;
-    state.checkpointAttempts += 1;
     state.checkpointResult = state.checkpointSelection === checkpoint.correctOptionId;
     saveCheckpointResult(scenario, state.checkpointResult);
     renderScenarioNavigation();
@@ -1094,13 +1028,10 @@
     const typingField = target.closest && target.closest("input, select, textarea, [contenteditable='true']");
     if (typingField) return;
     if (event.key === "ArrowRight") {
-      stopPlayback();
       setPhase(state.phaseIndex + 1);
     } else if (event.key === "ArrowLeft") {
-      stopPlayback();
       setPhase(state.phaseIndex - 1, { recordCompletion: false });
     } else if (event.key.toLowerCase() === "r") {
-      stopPlayback();
       setPhase(0, { recordCompletion: false });
     }
   });
@@ -1150,22 +1081,7 @@
       detectWrap: $("liveDetectWrap"),
       detectBody: $("liveDetectBody"),
       detectMeta: $("liveDetectMeta"),
-      updated: $("liveUpdated"),
-      flowBadge: $("liveFlowBadge"),
-      flowFocus: $("liveFlowFocus"),
-      flowIndex: $("liveFlowIndex"),
-      flowKicker: $("liveFlowKicker"),
-      flowTitle: $("liveFlowTitle"),
-      flowDesc: $("liveFlowDesc")
-    };
-
-    // 실습 토폴로지 무대(학습과 동일한 렌더 함수를 자체 무대로 재사용)
-    const LIVE_TOPO = {
-      nodeLayer: $("liveNodeLayer"),
-      linkLayer: $("liveLinkLayer"),
-      packetLayer: $("livePacketLayer"),
-      networkStage: $("liveNetworkStage"),
-      idPrefix: "livetopology-"
+      updated: $("liveUpdated")
     };
 
     // 필수 요소가 없으면(구버전 HTML 등) 조용히 비활성화
@@ -1418,91 +1334,6 @@
       selectBin(0);
     }
 
-    // 기본은 정상(클라이언트+진짜 AP)이며, Evil Twin 이 탐지되거나 공격이
-    // 진행 중이면 학습 3단계처럼 공격자 노드와 공격 링크가 나타난다.
-    function buildFlow(data) {
-      const summary = data && data.summary ? data.summary : null;
-      const detections = data && data.detections ? data.detections : { findings: [] };
-      const events = Array.isArray(data && data.events) ? data.events : [];
-      const findings = Array.isArray(detections.findings) ? detections.findings : [];
-
-      const running = !!(summary && summary.status === "running");
-      const hasFinding = findings.length > 0;
-      const underAttack = hasFinding || running;
-      const credsCaptured = (summary && Number(summary.credentials_captured) > 0)
-        || events.some((e) => e && e.type === "credential_captured");
-
-      const f0 = findings[0] || {};
-      const essid = (summary && summary.essid) || f0.ssid || "대상 AP";
-      const channel = (summary && summary.channel != null && summary.channel !== "")
-        ? summary.channel : (f0.channel != null ? f0.channel : "?");
-      const iface = (summary && summary.interface) || "wlan";
-      const suspectBssid = f0.suspect_bssid || (summary && summary.bssid) || "위조 AP";
-      const clientEvt = events.slice().reverse().find((e) => e && e.type === "client_connected");
-      const clientMac = (clientEvt && clientEvt.data && clientEvt.data.mac) || "클라이언트";
-
-      const client = { id: "client", role: "client", icon: "💻", label: "정상 클라이언트", detail: clientMac };
-      const realAp = { id: "real-ap", role: "real-ap", icon: "📡", label: "진짜 AP", detail: `${essid} · CH ${channel}` };
-      const attacker = { id: "attacker", role: "attacker", icon: "⚠️", label: "Evil Twin", detail: suspectBssid };
-      const sensor = { id: "sensor", role: "sensor", icon: "🔎", label: "WFSAT 센서", detail: iface };
-
-      if (!underAttack) {
-        return {
-          nodes: [client, realAp],
-          phase: {
-            states: { client: "normal", "real-ap": "normal" },
-            links: [{ from: "real-ap", to: "client", type: "normal", label: "정상 연결" }],
-            packet: { from: "real-ap", to: "client", label: "DATA", tone: "normal" }
-          },
-          badge: "정상 상태", index: "01", kicker: "NORMAL STATE",
-          title: "정상 통신 중입니다",
-          desc: "아직 Evil Twin 공격이 탐지되지 않았습니다. 공격이 시작되면 이 화면이 자동으로 바뀝니다.",
-          focus: "정상 클라이언트와 진짜 AP만 통신하는 평상시 모습입니다."
-        };
-      }
-
-      return {
-        nodes: [client, realAp, attacker, sensor],
-        phase: {
-          states: {
-            client: credsCaptured ? "offline" : "warning",
-            "real-ap": "normal",
-            attacker: "danger",
-            sensor: "defense"
-          },
-          links: [
-            { from: "real-ap", to: "client", type: "inactive", label: "연결 약화" },
-            { from: "attacker", to: "client", type: "attack", label: credsCaptured ? "자격증명 탈취" : "위조 AP 유인" },
-            { from: "sensor", to: "attacker", type: "warning", label: "공격 탐지" }
-          ],
-          packet: { from: "attacker", to: "client", label: credsCaptured ? "CRED" : "EVIL TWIN", tone: "attack" }
-        },
-        badge: credsCaptured ? "자격증명 탈취됨" : "공격 탐지됨",
-        index: credsCaptured ? "04" : "03",
-        kicker: "EVIL TWIN DETECTED",
-        title: credsCaptured ? "가짜 AP가 자격증명을 가로챕니다" : "Evil Twin이 클라이언트를 유인합니다",
-        desc: `진짜 AP(${essid})를 사칭한 위조 AP(${suspectBssid})가 탐지되었습니다. 클라이언트가 가짜 AP에 연결되면 트래픽이 공격자를 거쳐 흐릅니다.`,
-        focus: credsCaptured
-          ? "가짜 AP를 거친 트래픽에서 자격증명이 수집되고 있습니다."
-          : "공격자가 진짜 AP인 척 클라이언트를 자기 쪽으로 끌어들이는 중입니다."
-      };
-    }
-
-    let lastFlowPhase = null;
-
-    function renderFlow(data) {
-      const flow = buildFlow(data);
-      // 라이브 뷰에는 flow 서술 블록이 없을 수 있으므로 요소가 있을 때만 채운다.
-      if (live.flowBadge) live.flowBadge.textContent = flow.badge;
-      if (live.flowFocus) live.flowFocus.textContent = flow.focus;
-      if (live.flowIndex) live.flowIndex.textContent = flow.index;
-      if (live.flowKicker) live.flowKicker.textContent = flow.kicker;
-      if (live.flowTitle) live.flowTitle.textContent = flow.title;
-      if (live.flowDesc) live.flowDesc.textContent = flow.desc;
-      lastFlowPhase = flow.phase;
-      renderTopology({ nodes: flow.nodes }, flow.phase, LIVE_TOPO);
-    }
-
     function renderLive(data) {
       window.__wfsatLive = data; // Console help shares the selected scenario's data.
       practiceSession = data?.practice || null;
@@ -1511,9 +1342,6 @@
       $("liveElapsedLabel").textContent = sessionCards ? "세션 경과 시간" : "경과 시간";
       renderEvilPractice();
       document.dispatchEvent(new Event("wfsat:practicestate"));
-      if (state.scenarioId === "evil-twin") {
-        // Packet evidence is rendered above; process summaries do not move client links.
-      }
       renderStatus(data && data.summary ? data.summary : null, practiceSession);
       renderEvents(data ? data.events : []);
       renderDetections(data ? data.detections : null);
@@ -1572,7 +1400,6 @@
 
     function setMode(mode) {
       const liveOn = mode === "live";
-      if (liveOn) stopPlayback(false); // 시나리오 자동재생이 돌고 있으면 멈춤
       live.learnView.hidden = liveOn;
       live.liveView.hidden = !liveOn;
       live.learnButton.classList.toggle("active", !liveOn);
@@ -1597,14 +1424,6 @@
       if (live.liveView.hidden) return; // 실습 모드가 아닐 때는 무시
       if (document.hidden) stopLivePolling();
       else startLivePolling();
-    });
-
-    // 창 크기가 바뀌면 실습 토폴로지의 연결선을 다시 그린다
-    let liveResizeTimer = null;
-    window.addEventListener("resize", () => {
-      if (live.liveView.hidden || !lastFlowPhase) return;
-      clearTimeout(liveResizeTimer);
-      liveResizeTimer = window.setTimeout(() => drawTopologyConnections(lastFlowPhase, LIVE_TOPO), 140);
     });
   })();
 
@@ -1656,13 +1475,10 @@
     const form = $("execForm");
     const input = $("execInput");
     const sendBtn = $("execSend");
-    const normalApButton = $("evilApStart");
-    const normalApReset = $("evilApReset");
     const normalApActionStatus = $("evilApActionStatus");
     if (!form || !input || !logEl) return; // 콘솔 마크업이 없으면 아무것도 안 함
 
     let running = false;
-    let resettingNormalAp = false;
     let commandInfo = null; // /api/exec/commands 응답 보관 (help 목록에 사용)
     const HELP_WORDS = new Set(["help", "?", "h", "도움말", "도움", "명령", "명령어"]);
 
@@ -1800,7 +1616,7 @@
     }
     document.addEventListener("wfsat:practicestate", updateNormalApControls);
     for (const [id, action] of [
-      ["evilApStart", "start"], ["evilApReset", "stop"], ["evilAttackStart", "attack"], ["evilAttackStop", "stop-attack"],
+      ["evilApReset", "stop"],
       ["arpStartBtn", "start"], ["arpAttackBtn", "attack"], ["arpStopAttackBtn", "stop-attack"], ["arpStopBtn", "stop"],
       ["practiceStart", "start"], ["practiceStop", "stop"]
     ]) {
@@ -1817,10 +1633,6 @@
       input.focus();
       input.setSelectionRange(command.length, command.length);
     }
-    document.addEventListener("click", (event) => {
-      const button = event.target.closest?.("[data-command-value]");
-      if (button && !button.disabled) fillCommand(button.dataset.commandValue);
-    });
 
     async function runCommand(cmd) {
       if (running) return;
@@ -1890,13 +1702,6 @@
       }
       b.addEventListener("click", () => state.scenarioId === "evil-twin" ? fillCommand(token) : runOrFill(token));
       return b;
-    }
-
-    function fmtElapsed(sec) {
-      const n = Number(sec);
-      if (!isFinite(n) || n <= 0) return "";
-      const m = Math.floor(n / 60), s = Math.floor(n % 60);
-      return m > 0 ? m + "분 " + s + "초" : s + "초";
     }
 
     // ── 순차 진행 단계 정의 ──────────────────────────────
@@ -2031,7 +1836,6 @@
         creds: (summary && Number(summary.credentials_captured) > 0)
           || events.some((e) => e && e.type === "credential_captured"),
         essid: (summary && summary.essid) || (findings[0] && findings[0].ssid) || "",
-        elapsedText: summary ? fmtElapsed(summary.elapsed_seconds) : "",
         ranAp: ranSteps.has("bash evil_twin/lab_victim_ap.sh"),
         ranAttack: ranSteps.has("bash evil_twin/et_sniffing_attack.sh"),
         ranDetect: ranSteps.has("python3 detector/et_detector.py"),
