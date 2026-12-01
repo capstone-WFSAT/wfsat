@@ -78,48 +78,65 @@ MITM 중계 시 불필요한 ICMP Redirect를 막도록 `send_redirects=0`으로
 네임스페이스 이름은 기본적으로 `wfsat-*`로 고정되어 매번 복사할 필요가 없으며,
 별도 이름이 필요하면 `--prefix <이름>`으로 바꿀 수 있다.
 
-1. `ip`와 `sysctl`이 설치된 Kali VM에서 프로젝트 루트로 이동해 실행한다.
+### 빠른 실행 (2줄, 대시보드 자동 연동)
 
+`ip`, `sysctl`, `tshark`가 설치된 Kali VM 프로젝트 루트에서 실행한다.
+
+```bash
+# 터미널 1: 가상망 + 2초 자동 ping + tshark 캡처 (대시보드 실습 탭 실시간 연동)
+sudo python3 -m practice.arp_network
+
+# 터미널 2: 양방향 ARP 스푸핑 + ip_forward 일괄 실행 (종료: Ctrl+C)
+sudo python3 -m practice.arp_network --attack
+```
+
+### 세분화 단계별 실습 (8단계 — DoS → MITM → 복구 체험)
+
+ARP 스푸핑의 각 단계를 직접 분리해 체험할 때 사용한다. 모든 단계는 대시보드
+**ARP 스푸핑 → 실습** 탭에도 실시간으로 반영된다.
+
+1. **가상망 시작 (수동 트래픽 모드)** — 터미널 1:
    ```bash
-   sudo python3 -m practice.arp_network
+   sudo python3 -m practice.arp_network --no-ping
    ```
-
-   `격리 실습망 준비 완료`가 나오면 이 터미널을 열어 둔다.
-
-2. 두 번째 터미널에서 정상 통신과 공격 전 ARP 캐시를 확인한다.
-
+2. **정상 통신 확인 (`TTL 63`)** — 터미널 2:
    ```bash
-   sudo ip netns exec wfsat-client ping -c 3 198.51.100.2
+   sudo python3 -m practice.arp_network --ping 3
+   ```
+3. **공격 전 MAC·ARP 테이블 확인** — 터미널 2:
+   ```bash
    sudo python3 -m practice.arp_network --status
    ```
-
-   테스트 서버가 `ping`에 응답하면 게이트웨이를 통한 왕복 통신이 확인된다.
-   `--status` 출력에서 단말(`client0`)의 `192.0.2.1` 항목이 게이트웨이(`br-lan`)
-   MAC 주소와 일치하는지 확인한다.
-
-3. 세 번째 터미널에서 공격자 네임스페이스 안으로 들어가 `et_arp_spoof.sh`를
-   실행한다.
-
+4. **공격자 LAN ARP 탐색 (대상 MAC 수집)** — 터미널 2:
    ```bash
-   sudo python3 -m practice.arp_network --attack
+   sudo python3 -m practice.arp_network --scan
    ```
-
-   공격이 동작하는 동안 단말과 게이트웨이의 ARP 캐시가 `atk0` MAC으로 바뀌고,
-   `client → server` 통신이 공격자를 거쳐 중계되는 것을 확인할 수 있다.
-
+5. **`ip_forward=0` 상태로 ARP 위조만 주입 (통신 단절/DoS 체험)** — 터미널 3:
    ```bash
-   # 단말·공격자·게이트웨이 MAC과 ARP 캐시 오염 한눈에 확인
+   sudo python3 -m practice.arp_network --poison both
+   ```
+   *(터미널 2에서 `sudo python3 -m practice.arp_network --ping 3`을 실행하면 패킷이 공격자에서 버려져 100% 손실된다. `--poison client`로 단방향 스푸핑만 비교할 수도 있다.)*
+6. **공격자 `ip_forward=1` 활성화 (MITM 중계 전환, `TTL 63 → 62`)** — 터미널 2:
+   ```bash
+   sudo python3 -m practice.arp_network --forward on
+   sudo python3 -m practice.arp_network --ping 3
    sudo python3 -m practice.arp_network --status
-   # 공격자에서 중계되는 ICMP 패킷 확인 (단말에서 ping 실행 시)
-   sudo ip netns exec wfsat-attacker tcpdump -ni atk0 icmp
-   # 특정 역할 네임스페이스 셸에 바로 들어가고 싶을 때 (client|attacker|gateway|server)
-   sudo python3 -m practice.arp_network --shell client
    ```
-
-4. 세 번째 터미널에서 **Ctrl+C**로 `et_arp_spoof.sh`를 종료하면 정상 ARP가
-   재전송되어 ARP 캐시가 복구된다. 마지막으로 첫 번째 터미널에서 **Ctrl+C**를
-   눌러 네임스페이스와 가상 링크를 정리한다. 비정상 종료로 잔여 네임스페이스가
-   남았을 때는 `sudo python3 -m practice.arp_network --cleanup`으로 정리한다.
+   *(통신이 다시 살아나면서 `ttl=62`로 1 감소하고, 양쪽 ARP 테이블이 `atk0` MAC으로 오염된 것을 확인한다.)*
+7. **공격자(`atk0`)에서 가로채는 패킷 직접 감청** — 터미널 2:
+   ```bash
+   sudo python3 -m practice.arp_network --ping 5 &
+   sudo python3 -m practice.arp_network --sniff 10
+   ```
+8. **공격 중단 → 정상 ARP·`TTL 63` 복구 확인 및 가상망 종료**:
+   - 터미널 3(`--poison`)에서 **Ctrl+C** → 정상 ARP 재전송으로 캐시 복구
+   - 터미널 2에서 복구 확인:
+     ```bash
+     sudo python3 -m practice.arp_network --forward off
+     sudo python3 -m practice.arp_network --status
+     sudo python3 -m practice.arp_network --ping 3
+     ```
+   - 터미널 1에서 **Ctrl+C** → 4개 네임스페이스 정리 (`--cleanup`으로 잔여 정리 가능)
 
 ## 게이트웨이 IP–MAC 매핑 비교
 
