@@ -3507,6 +3507,11 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
   margin: 12px 0 14px;
 }
 
+.arp-grid-empty {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
 .arp-cache-card.state-idle {
   border-style: dashed;
   border-color: var(--border);

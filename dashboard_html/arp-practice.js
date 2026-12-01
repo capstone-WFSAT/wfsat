@@ -28,18 +28,21 @@
     }
 
     const findings = [];
+    const gwIp = devices.gateway?.ip || "게이트웨이";
+    const clIp = devices.client?.ip || "단말";
+    const atkIface = devices.attacker?.iface || "공격자 인터페이스";
     if (e.client_poisoned) {
       findings.push({
         ref: e.last_spoofed_ref || "",
-        text: `단말 ARP 테이블 오염 · 192.0.2.1 → ${e.client_gw_mac} (원래 ${devices.gateway?.mac || "—"})`,
-        interpretation: "단말이 게이트웨이(192.0.2.1)의 MAC을 다른 주소로 기억하고 있어 외부 트래픽이 그 장치로 향합니다."
+        text: `단말 ARP 테이블 오염 · ${gwIp} → ${e.client_gw_mac} (원래 ${devices.gateway?.mac || "—"})`,
+        interpretation: `단말이 게이트웨이(${gwIp})의 MAC을 다른 주소로 기억하고 있어 외부 트래픽이 그 장치로 향합니다.`
       });
     }
     if (e.gateway_poisoned) {
       findings.push({
         ref: e.last_spoofed_ref || "",
-        text: `게이트웨이 ARP 테이블 오염 · 192.0.2.2 → ${e.gateway_client_mac} (원래 ${devices.client?.mac || "—"})`,
-        interpretation: "게이트웨이가 단말(192.0.2.2)의 MAC을 다른 주소로 기억하고 있어 응답 트래픽도 공격자를 거칩니다."
+        text: `게이트웨이 ARP 테이블 오염 · ${clIp} → ${e.gateway_client_mac} (원래 ${devices.client?.mac || "—"})`,
+        interpretation: `게이트웨이가 단말(${clIp})의 MAC을 다른 주소로 기억하고 있어 응답 트래픽도 공격자를 거칩니다.`
       });
     }
     if (e.ttl_dropped) {
@@ -52,8 +55,8 @@
     if (e.attacker_icmp_count > 0) {
       findings.push({
         ref: e.last_attacker_icmp_ref || "",
-        text: `공격자(atk0)에서 단말↔서버 ICMP ${e.attacker_icmp_count}개 가로채기 관측`,
-        interpretation: "정상 브리지 스위칭에서는 atk0에 잡히지 않던 단말↔서버 왕복 패킷이 공격자 인터페이스를 통과하고 있습니다."
+        text: `공격자(${atkIface})에서 단말↔서버 ICMP ${e.attacker_icmp_count}개 가로채기 관측`,
+        interpretation: `정상 브리지 스위칭에서는 ${atkIface}에 잡히지 않던 단말↔서버 왕복 패킷이 공격자 인터페이스를 통과하고 있습니다.`
       });
     }
     if (e.spoofed_arp_count > 0 && !findings.length) {
@@ -156,26 +159,29 @@
       ? arpSession.errors.at(-1)
       : (!active && arpSession ? "실습망이 정리되었습니다. 마지막 관측 상태와 원본 PCAP 경로를 확인할 수 있습니다." : stageGuides[v.stage]));
 
-    // 3. Live 4-host cards + real ip neigh ARP tables
+    // 3. Live 4-host cards + real ip neigh ARP tables (only populated from actual session devices)
+    const hasDevices = !!(arpSession && Object.keys(devices).length);
     const hostList = [
-      { key: "client", title: "가상 단말", fallbackIp: "192.0.2.2", fallbackIface: "client0" },
-      { key: "attacker", title: "가상 공격자", fallbackIp: "192.0.2.3", fallbackIface: "atk0" },
-      { key: "gateway", title: "게이트웨이(브리지)", fallbackIp: "192.0.2.1", fallbackIface: "br-lan" },
-      { key: "server", title: "테스트 서버", fallbackIp: "198.51.100.2", fallbackIface: "server0" }
+      { key: "client", title: "가상 단말" },
+      { key: "attacker", title: "가상 공격자" },
+      { key: "gateway", title: "게이트웨이(브리지)" },
+      { key: "server", title: "테스트 서버" }
     ];
-    html("arpLiveHosts", hostList.map(({ key, title, fallbackIp, fallbackIface }) => {
-      const info = devices[key] || {};
-      const stateClass = key === "attacker" && runningAttack ? "is-attack"
-        : (key === "client" && e.client_poisoned) || (key === "gateway" && e.gateway_poisoned) ? "is-poisoned"
-        : info.mac ? "is-ready" : "";
-      return `
-        <article class="arp-live-host ${stateClass}">
-          <header><strong>${escape(title)}</strong><code>${escape(info.ns || `wfsat-${key}`)}</code></header>
-          <p class="mono">${escape(info.iface || fallbackIface)} · ${escape(info.ip || fallbackIp)}</p>
-          <small class="mono">MAC ${escape(info.mac || "대기 중")}</small>
-        </article>
-      `;
-    }).join(""));
+    html("arpLiveHosts", hasDevices
+      ? hostList.map(({ key, title }) => {
+          const info = devices[key] || {};
+          const stateClass = key === "attacker" && runningAttack ? "is-attack"
+            : (key === "client" && e.client_poisoned) || (key === "gateway" && e.gateway_poisoned) ? "is-poisoned"
+            : info.mac ? "is-ready" : "";
+          return `
+            <article class="arp-live-host ${stateClass}">
+              <header><strong>${escape(title)}</strong><code>${escape(info.ns || "—")}</code></header>
+              <p class="mono">${escape(info.iface || "—")} · ${escape(info.ip || "—")}</p>
+              <small class="mono">MAC ${escape(info.mac || "미확인")}</small>
+            </article>
+          `;
+        }).join("")
+      : '<p class="live-empty arp-grid-empty">실행 중인 ARP 실습망이 없습니다. 세션을 시작하면 실제 생성된 네임스페이스·IP·MAC이 표시됩니다.</p>');
 
     function renderNeighCard(title, ownerIp, targetIp, expectedMac, currentMac, poisoned) {
       const badge = !currentMac ? "관측 대기" : poisoned ? "오염됨 (공격자 MAC)" : "정상 매핑";
@@ -196,30 +202,37 @@
       `;
     }
 
-    html("arpLiveTables", `
-      ${renderNeighCard("단말 ARP 테이블 (client0)", devices.client?.ip || "192.0.2.2", devices.gateway?.ip || "192.0.2.1", devices.gateway?.mac, e.client_gw_mac, !!e.client_poisoned)}
-      ${renderNeighCard("게이트웨이 ARP 테이블 (br-lan)", devices.gateway?.ip || "192.0.2.1", devices.client?.ip || "192.0.2.2", devices.client?.mac, e.gateway_client_mac, !!e.gateway_poisoned)}
-    `);
+    html("arpLiveTables", hasDevices && devices.client && devices.gateway
+      ? `
+        ${renderNeighCard(`단말 ARP 테이블 (${devices.client.iface})`, devices.client.ip, devices.gateway.ip, devices.gateway.mac, e.client_gw_mac, !!e.client_poisoned)}
+        ${renderNeighCard(`게이트웨이 ARP 테이블 (${devices.gateway.iface})`, devices.gateway.ip, devices.client.ip, devices.client.mac, e.gateway_client_mac, !!e.gateway_poisoned)}
+      `
+      : '<p class="live-empty arp-grid-empty">아직 관측된 ARP 테이블이 없습니다.</p>');
 
     // 4. Baseline vs Current comparison table
+    const gwIpLabel = devices.gateway?.ip ? ` (${devices.gateway.ip})` : "";
+    const clIpLabel = devices.client?.ip ? ` (${devices.client.ip})` : "";
+    const atkIfLabel = devices.attacker?.iface ? ` (${devices.attacker.iface})` : "";
     const compareRows = [
-      ["단말이 기억하는 게이트웨이 MAC (192.0.2.1)", baseline?.client_gw_mac, e.client_gw_mac || "—", !!e.client_poisoned],
-      ["게이트웨이가 기억하는 단말 MAC (192.0.2.2)", baseline?.gateway_client_mac, e.gateway_client_mac || "—", !!e.gateway_poisoned],
-      ["단말 수신 ICMP Echo Reply TTL", baseline ? `TTL ${baseline.client_reply_ttl}` : null, e.latest_client_reply_ttl != null ? `TTL ${e.latest_client_reply_ttl}` : "수신 대기", !!e.ttl_dropped],
-      ["공격자(atk0) 가로채기 ICMP 패킷 수", baseline ? `${baseline.attacker_icmp}개` : null, `${e.attacker_icmp_count || 0}개`, (e.attacker_icmp_count || 0) > (baseline?.attacker_icmp || 0)],
-      ["위조 ARP Reply 관측 수", baseline ? `${baseline.spoofed_arp}건` : null, `${e.spoofed_arp_count || 0}건`, (e.spoofed_arp_count || 0) > (baseline?.spoofed_arp || 0)]
+      [`단말이 기억하는 게이트웨이 MAC${gwIpLabel}`, baseline?.client_gw_mac, arpSession ? (e.client_gw_mac || "관측 대기") : "—", !!e.client_poisoned],
+      [`게이트웨이가 기억하는 단말 MAC${clIpLabel}`, baseline?.gateway_client_mac, arpSession ? (e.gateway_client_mac || "관측 대기") : "—", !!e.gateway_poisoned],
+      ["단말 수신 ICMP Echo Reply TTL", baseline ? `TTL ${baseline.client_reply_ttl}` : null, !arpSession ? "—" : e.latest_client_reply_ttl != null ? `TTL ${e.latest_client_reply_ttl}` : "수신 대기", !!e.ttl_dropped],
+      [`공격자${atkIfLabel} 가로채기 ICMP 패킷 수`, baseline ? `${baseline.attacker_icmp}개` : null, arpSession ? `${e.attacker_icmp_count || 0}개` : "—", (e.attacker_icmp_count || 0) > (baseline?.attacker_icmp || 0)],
+      ["위조 ARP Reply 관측 수", baseline ? `${baseline.spoofed_arp}건` : null, arpSession ? `${e.spoofed_arp_count || 0}건` : "—", (e.spoofed_arp_count || 0) > (baseline?.spoofed_arp || 0)]
     ];
     html("arpCompareBody", compareRows.map(([label, before, after, changed]) => `
       <tr>
         <th>${escape(label)}</th>
-        <td class="mono">${escape(baseline ? (before ?? "—") : "기준 확보 대기")}</td>
+        <td class="mono">${escape(baseline ? (before ?? "—") : (arpSession ? "기준 확보 대기" : "—"))}</td>
         <td class="mono ${changed ? "is-changed" : ""}">${escape(after)}</td>
       </tr>
     `).join(""));
 
     put("arpBaselineInfo", baseline
       ? `정상 기준 자동 확보 ${time(baseline.time)} · 기준 게이트웨이 MAC ${baseline.client_gw_mac} · 기준 TTL ${baseline.client_reply_ttl}`
-      : "2초 주기 ping(client → server)과 정상 ARP 응답이 관측되면 기준을 자동 확보합니다.");
+      : arpSession
+        ? "정상 ARP 응답과 단말→서버 ICMP 응답이 관측되면 기준을 자동 확보합니다."
+        : "실습 세션을 시작하면 실제 패킷으로 정상 기준을 자동 확보합니다.");
 
     // 5. Findings & History
     html("arpFindings", v.findings.length
@@ -245,7 +258,7 @@
     html("arpPacketBody", shown.slice().reverse().slice(0, 150).map((f) => {
       const ep = describeEndpoints(f);
       const isHighlight = f.source === "attacker" && (f.icmp_type === 0 || f.icmp_type === 8);
-      const isSpoof = f.arp_op === 2 && devices.attacker?.mac && f.arp_src_mac === devices.attacker.mac && (f.arp_src_ip === "192.0.2.1" || f.arp_src_ip === "192.0.2.2");
+      const isSpoof = f.arp_op === 2 && devices.attacker?.mac && f.arp_src_mac === devices.attacker.mac && (f.arp_src_ip === devices.gateway?.ip || f.arp_src_ip === devices.client?.ip);
       return `
         <tr class="${isHighlight || isSpoof ? "detect-tone-attack" : ""}">
           <td><button type="button" class="exec-chip" data-arp-packet-ref="${escape(f.id)}">${escape(f.source)} #${f.frame}</button></td>

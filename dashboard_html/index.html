@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="무선 네트워크 공격의 흐름과 탐지 근거를 단계별로 살펴보는 WFSAT 교육용 시뮬레이션 대시보드">
   <title>WFSAT | 무선 공격 시각화 실험실</title>
-  <link rel="stylesheet" href="styles.css?v=21">
+  <link rel="stylesheet" href="styles.css?v=22">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">본문으로 바로가기</a>
@@ -724,12 +724,27 @@
               </div>
               <details class="practice-command-details">
                 <summary>Kali 터미널 직접 실행 연동</summary>
-                <p class="exec-note">대시보드 버튼을 쓰지 않고 Kali 터미널에서 아래 명령을 실행해도 이 화면에 실시간으로 연동됩니다.</p>
-                <pre><code># 1) 격리 가상망 시작 (2초 ping + tshark 자동 연동)
-sudo python3 -m practice.arp_network
-
-# 2) 다른 터미널에서 공격 실행
+                <p class="exec-note"><strong>빠른 실행 (2줄)</strong> — 가상망·자동 ping·tshark를 켜고 바로 공격:</p>
+                <pre><code>sudo python3 -m practice.arp_network
 sudo python3 -m practice.arp_network --attack</code></pre>
+                <p class="exec-note"><strong>세분화 실습 (8단계)</strong> — 스캔·DoS(ip_forward=0)·MITM(ip_forward=1)·감청을 한 단계씩 체험:</p>
+                <pre><code># 1) 가상망만 시작 (수동 ping 모드)
+sudo python3 -m practice.arp_network --no-ping
+# 2) 정상 통신 &amp; TTL 63 확인
+sudo python3 -m practice.arp_network --ping 3
+# 3) 공격 전 ARP 테이블 확인
+sudo python3 -m practice.arp_network --status
+# 4) 공격자 LAN ARP 탐색
+sudo python3 -m practice.arp_network --scan
+# 5) ip_forward=0 상태로 ARP 위조 (통신 단절/DoS 체험)
+sudo python3 -m practice.arp_network --poison both
+# 6) 다른 터미널에서 포워딩 켜기 (MITM 전환 · TTL 62)
+sudo python3 -m practice.arp_network --forward on
+sudo python3 -m practice.arp_network --ping 3
+# 7) 공격자(atk0) 패킷 감청
+sudo python3 -m practice.arp_network --sniff 10
+# 8) --poison 터미널 Ctrl+C 후 복구 확인
+sudo python3 -m practice.arp_network --status</code></pre>
               </details>
             </section>
             <p id="execModeNote" class="exec-note"><strong>허용된 명령만</strong> 실행됩니다.</p>
@@ -755,7 +770,7 @@ sudo python3 -m practice.arp_network --attack</code></pre>
 
   <script src="scenarios.js?v=5" defer></script>
   <script src="evil-practice.js?v=6" defer></script>
-  <script src="arp-practice.js?v=1" defer></script>
+  <script src="arp-practice.js?v=2" defer></script>
   <script src="app.js?v=19" defer></script>
 </body>
 </html>
