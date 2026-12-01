@@ -2051,8 +2051,7 @@ footer button {
   white-space: nowrap;
 }
 
-.ap-field.trap .ap-field-value { color: var(--yellow); }
-.ap-field.trap .ap-field-flag { background: var(--yellow-soft); color: var(--yellow); }
+.ap-field.same .ap-field-flag { background: var(--panel-soft); color: var(--muted); }
 
 .ap-field.differ .ap-field-value,
 .ap-field.downgrade .ap-field-value,

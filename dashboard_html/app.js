@@ -120,14 +120,14 @@
   };
 
   const verdictLabels = {
-    trap: "같아서 위험",
+    same: "같은 이름",
     differ: "다름",
     downgrade: "보안 하향",
     "fake-stronger": "더 강함"
   };
 
   const verdictSymbols = {
-    trap: "=",
+    same: "=",
     differ: "≠",
     downgrade: "↓",
     "fake-stronger": "↑"

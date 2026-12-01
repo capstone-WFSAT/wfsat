@@ -67,9 +67,9 @@
       signature: {
         type: "ap-compare",
         title: "정상 AP vs 가짜 AP",
-        caption: "이름(SSID)은 같아도 주소·보안·신호가 어떻게 다른지 나란히 비교하세요.",
+        caption: "정상 AP 여러 대도 같은 SSID를 사용할 수 있습니다. 사칭이 의심되면 등록된 BSSID, 보안 설정, 기기의 실제 연결 기록을 함께 확인하세요.",
         fields: [
-          { key: "ssid", label: "SSID", real: "Campus_WiFi", fake: "Campus_WiFi", verdict: "trap" },
+          { key: "ssid", label: "SSID", real: "Campus_WiFi", fake: "Campus_WiFi", verdict: "same" },
           { key: "bssid", label: "BSSID", real: "AA:11:22:33:44:01", fake: "AA:11:22:33:44:99", verdict: "differ" },
           { key: "security", label: "보안", real: "WPA2", fake: "OPEN", verdict: "downgrade" },
           { key: "rssi", label: "신호(RSSI)", real: "-58 dBm", fake: "-32 dBm", verdict: "fake-stronger" }
