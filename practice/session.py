@@ -482,10 +482,10 @@ class Session:
                 }
         elif self.scenario == "wps":
             if self.wps_lab is not None:
-                self.evidence.target_bssid = self.wps_lab.roles["target_ap"]["mac"].lower()
-                self.evidence.devices = self.wps_lab.device_info()
                 self.evidence.require_wps_ap = True
                 self.wps_lab.start_target_ap(self.output / "private" / "target_ap", locked=False)
+                self.evidence.target_bssid = self.wps_lab.roles["target_ap"]["mac"].lower()
+                self.evidence.devices = self.wps_lab.device_info()
                 self.commands.append({
                     "name": "virtual-wps-ap",
                     "time": now(),

@@ -227,6 +227,13 @@ class WpsVirtualLab:
         if self._hostapd_proc.poll() is not None:
             tail = log_path.read_text(encoding="utf-8", errors="replace")[-600:]
             raise RuntimeError(f"가상 WPS hostapd 실행 실패: {tail}")
+        # Refresh actual BSSID after hostapd brings up the interface (e.g. if NM randomized MAC earlier).
+        try:
+            actual_mac = Path(f"/sys/class/net/{ap_iface}/address").read_text(encoding="utf-8").strip().lower()
+            if actual_mac:
+                self.roles["target_ap"]["mac"] = actual_mac
+        except OSError:
+            pass
 
     def set_wps_locked(self, locked=True):
         """Toggle WPS AP Setup Lockout defense so Beacons reflect Locked state immediately."""
