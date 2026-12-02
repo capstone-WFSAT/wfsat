@@ -7,6 +7,7 @@ from copy import deepcopy
 import hashlib
 import ipaddress
 import re
+import time
 
 
 FIELDS = (
@@ -182,8 +183,8 @@ def decode(fields, line, source, filename):
             "src": raw.get("wlan.sa", raw.get("eth.src", "")).lower(),
             "dst": raw.get("wlan.da", raw.get("eth.dst", "")).lower(),
             "tx": raw.get("wlan.ta", "").lower(), "rx": raw.get("wlan.ra", "").lower(),
-            "seq": number(raw.get("wlan.seq")), "retry": raw.get("wlan.fc.retry") == "1",
-            "protected": raw.get("wlan.fc.protected") == "1", "eapol": eapol,
+            "seq": number(raw.get("wlan.seq")), "retry": _flag_bool(raw.get("wlan.fc.retry")) is True,
+            "protected": _flag_bool(raw.get("wlan.fc.protected")) is True, "eapol": eapol,
             "status": number(raw.get("wlan.fixed.status_code")),
             "reason": number(raw.get("wlan.fixed.reason_code")),
             "arp_op": arp_op,
@@ -235,20 +236,44 @@ class Evidence:
         }
         self._last_normal_pmf_req = None
         self._last_normal_wpa3 = False
+        self.defense_changed_at = 0
         self.unprotected_deauth_count = 0
         self.protected_deauth_count = 0
+        self.post_defense_unprotected_deauth_count = 0
+        self.post_defense_normal_data_count = 0
         self.last_unprotected_deauth_at = 0
         self.last_unprotected_deauth_ref = None
+        self.last_post_defense_deauth_at = 0
+        self.last_post_defense_deauth_ref = None
         self.deauth_resisted = False
         self.deauth_resisted_ref = None
         self._announced_deauth_resisted = False
+        self._announced_open_roam_resisted = False
         self._seen = deque(maxlen=2000)
         self._seen_set = set()
 
-    def set_defense(self, **kwargs):
+    def set_defense(self, timestamp=None, **kwargs):
+        prev_pmf = bool(self.defense.get("pmf_required"))
+        prev_wpa3 = bool(self.defense.get("wpa3_enabled"))
+        prev_open = bool(self.defense.get("open_roam_blocked"))
         for key in ("pmf_mode", "pmf_required", "wpa3_enabled", "wpa3_mode", "allow_open_roam", "open_roam_blocked"):
             if key in kwargs:
                 self.defense[key] = kwargs[key]
+        new_pmf = bool(self.defense.get("pmf_required"))
+        new_wpa3 = bool(self.defense.get("wpa3_enabled"))
+        new_open = bool(self.defense.get("open_roam_blocked"))
+        if (prev_pmf != new_pmf) or (prev_wpa3 != new_wpa3) or (prev_open != new_open):
+            self.defense_changed_at = int(timestamp) if timestamp else int(time.time() * 1000)
+        if (prev_pmf != new_pmf) or (prev_wpa3 != new_wpa3):
+            self.post_defense_unprotected_deauth_count = 0
+            self.post_defense_normal_data_count = 0
+            self.last_post_defense_deauth_at = 0
+            self.last_post_defense_deauth_ref = None
+            self.deauth_resisted = False
+            self.deauth_resisted_ref = None
+            self._announced_deauth_resisted = False
+        if prev_open != new_open:
+            self._announced_open_roam_resisted = False
 
     def event(self, frame, text):
         if not any(e["ref"] == frame["id"] and e["text"] == text for e in self.events):
@@ -351,6 +376,11 @@ class Evidence:
                     self.unprotected_deauth_count += 1
                     self.last_unprotected_deauth_at = p["time"]
                     self.last_unprotected_deauth_ref = p["id"]
+                    normal_ap = self.aps.get(self.normal) or {}
+                    if self.defense.get("pmf_required") or _flag_bool(normal_ap.get("pmf_required")) is True:
+                        self.post_defense_unprotected_deauth_count += 1
+                        self.last_post_defense_deauth_at = p["time"]
+                        self.last_post_defense_deauth_ref = p["id"]
             self.event(p, f"{p['label']} · DA={p['dst']} · reason={p['reason']} · 보호={p['protected']}")
         tx, rx = p.get("tx") or p["src"], p.get("rx") or p["dst"]
         mac = tx if tx != bssid else rx
@@ -390,16 +420,17 @@ class Evidence:
                 if (
                     bssid == self.normal
                     and mac == self.victim
-                    and self.last_unprotected_deauth_at > 0
-                    and p["time"] > self.last_unprotected_deauth_at
+                    and self.last_post_defense_deauth_at > 0
+                    and p["time"] > self.last_post_defense_deauth_at
                 ):
                     normal_ap = self.aps.get(self.normal) or {}
                     if _flag_bool(normal_ap.get("pmf_required")) is True:
                         moved_elsewhere = any(
-                            other_b != self.normal and (other_l.get("data_at") or 0) > self.last_unprotected_deauth_at
+                            other_b != self.normal and (other_l.get("data_at") or 0) > self.last_post_defense_deauth_at
                             for other_b, other_l in c["aps"].items()
                         )
                         if not moved_elsewhere:
+                            self.post_defense_normal_data_count += 1
                             self.deauth_resisted = True
                             self.deauth_resisted_ref = p["id"]
                             if not self._announced_deauth_resisted:
@@ -484,30 +515,53 @@ class Evidence:
             and (ap.get("ssid") or "").replace("\u200b", "").replace("\u200c", "").replace("\u200d", "").replace("\u2060", "").replace("\ufeff", "") == norm_ssid
             for ap in self.aps.values()
         ) if normal_ap else False
-        moved_to_other = bool(
+        moved_to_other_since_defense = bool(
             client and any(
-                b != self.normal and (l.get("data") or 0) > 0
+                b != self.normal and (l.get("data_at") or 0) > self.defense_changed_at
                 for b, l in (client.get("aps") or {}).items()
             )
         )
+        links = sorted(
+            (client.get("aps") or {}).items(),
+            key=lambda kv: kv[1].get("data_at") or 0,
+            reverse=True,
+        ) if client else []
+        active_data = next(
+            ((b, l) for b, l in links if (l.get("data_at") or 0) > (l.get("disconnect_at") or 0)),
+            None,
+        )
+        victim_current_bssid = active_data[0] if active_data else ""
+        victim_on_normal_ap = bool(victim_current_bssid and victim_current_bssid == self.normal)
+        victim_on_fake_ap = bool(victim_current_bssid and victim_current_bssid != self.normal)
         open_roam_resisted = bool(
             self.defense.get("open_roam_blocked")
             and has_other_ap
-            and self.unprotected_deauth_count > 0
-            and not moved_to_other
+            and (self.unprotected_deauth_count > 0 or self.attack_at)
+            and not moved_to_other_since_defense
         )
+        if open_roam_resisted and not self._announced_open_roam_resisted and self.frames:
+            self._announced_open_roam_resisted = True
+            self.event(self.frames[-1], "Open 로밍 차단 방어 확인 · 가짜 OPEN AP 존재에도 단말 이동 없음")
+        deauth_resisted_active = bool(self.deauth_resisted and (obs_pmf_r is True or self.defense.get("pmf_required")))
         defense_snap = {
             **deepcopy(self.defense),
+            "defense_changed_at": self.defense_changed_at,
             "observed_pmf_capable": obs_pmf_c,
             "observed_pmf_required": obs_pmf_r,
             "observed_wpa3_sae": obs_wpa3,
             "observed_akm_label": obs_akm_label,
             "unprotected_deauth_count": self.unprotected_deauth_count,
             "protected_deauth_count": self.protected_deauth_count,
+            "post_defense_unprotected_deauth_count": self.post_defense_unprotected_deauth_count,
+            "post_defense_normal_data_count": self.post_defense_normal_data_count,
             "last_unprotected_deauth_ref": self.last_unprotected_deauth_ref,
-            "deauth_resisted": self.deauth_resisted,
-            "deauth_resisted_ref": self.deauth_resisted_ref,
+            "last_post_defense_deauth_ref": self.last_post_defense_deauth_ref,
+            "deauth_resisted": deauth_resisted_active,
+            "deauth_resisted_ref": self.deauth_resisted_ref if deauth_resisted_active else None,
             "open_roam_resisted": open_roam_resisted,
+            "victim_current_bssid": victim_current_bssid,
+            "victim_on_normal_ap": victim_on_normal_ap,
+            "victim_on_fake_ap": victim_on_fake_ap,
         }
         return {"normal_bssid": self.normal, "victim": self.victim, "first_seen": self.first_seen,
                 "baseline": deepcopy(self.baseline), "attack_at": self.attack_at,

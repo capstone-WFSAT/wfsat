@@ -44,8 +44,7 @@ DEPS=(
 	"mdk4|mdk4|4.0|mdk4 --help|[0-9]+\.[0-9]+"
 	"ettercap|ettercap-graphical|0.8.3|ettercap -v|[0-9]+\.[0-9]+(\.[0-9]+)?(\.[0-9]+)?"
 	"etterlog|ettercap-graphical||etterlog -v|"
-	# --- 공격 컴포넌트 창 실행 (기본 xterm, 대체 tmux) ---
-	"xterm|xterm|||"
+	# --- 공격 컴포넌트 창 실행 (tmux) ---
 	"tmux|tmux|||"
 	# --- 라우팅/NAT ---
 	"iptables|iptables|||"

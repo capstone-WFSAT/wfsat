@@ -471,6 +471,12 @@
               <span class="evil-defense-pill">Open 로밍: 허용</span>
               <span class="evil-defense-pill">Deauth 차단 검증: 대기</span>
             </div>
+            <div id="evilDefenseChecks" class="evil-defense-checks" aria-label="방어 정상 작동 검증 항목">
+              <article class="evil-check-card state-idle"><small>① AP 보안 광고 (Beacon)</small><strong>대기</strong><span>정상 AP Beacon 관측 대기</span></article>
+              <article class="evil-check-card state-idle"><small>② 비보호 Deauth 차단</small><strong>공격 대기</strong><span>PMF 적용 후 공격 실행 시 자동 검증</span></article>
+              <article class="evil-check-card state-idle"><small>③ Open 로밍 차단</small><strong>허용됨</strong><span>OPEN 프로필 자동 로밍 가능</span></article>
+              <article class="evil-check-card state-idle"><small>④ 피해자 데이터 경로</small><strong>대기</strong><span>피해자 단말 접속 대기</span></article>
+            </div>
           </div>
           <div class="evil-network" aria-label="실제 관측에 따른 네트워크 구성">
             <article class="evil-node real"><strong>정상 AP</strong><p id="evilNetworkReal">생성 대기</p><small>Beacon/Probe Response의 실제 필드</small></article>

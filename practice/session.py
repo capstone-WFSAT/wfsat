@@ -125,13 +125,15 @@ class Session:
             text = ev.get("text") or ""
             if text:
                 ref = f" ({ev['ref']})" if ev.get("ref") else ""
-                self.log(f"{text}{ref}", "EVENT")
+                lvl = "DEFENSE" if any(k in text for k in ("방어", "PMF", "WPA3", "로밍 차단")) else "EVENT"
+                self.log(f"{text}{ref}", lvl)
 
     def _sync_evil_defense_state(self):
         if self.scenario != "evil-twin":
             return
         eff_pmf = 2 if self.evil_wpa3_mode == "1" else self.evil_pmf_mode
         self.evidence.set_defense(
+            timestamp=now(),
             pmf_mode=eff_pmf,
             pmf_required=eff_pmf == 2,
             wpa3_enabled=self.evil_wpa3_mode == "1",
@@ -639,6 +641,12 @@ class Session:
         self._pending_wpa3_fallback = (self.evil_wpa3_mode == "1")
         self._sync_evil_defense_state()
 
+        label = (
+            "WPA3-SAE + PMF(802.11w) Required"
+            if self.evil_wpa3_mode == "1"
+            else ("WPA2-PSK-SHA256 + PMF(802.11w) Required" if self.evil_pmf_mode == 2 else "WPA2-PSK (PMF 해제)")
+        )
+        self.log(f"Evil Twin AP 방어 재구성 적용: {label}", "DEFENSE")
         self.stop_process("capture-normal")
         self.stop_process("normal_ap")
         self.ready.pop("normal_ap", None)
@@ -651,13 +659,10 @@ class Session:
                 pmf_mode=self.evil_pmf_mode,
                 wpa3_mode=self.evil_wpa3_mode,
             )
-            if not ok:
+            if ok:
+                self.log(detail, "DEFENSE")
+            else:
                 self.warnings.append(detail)
-        label = (
-            "WPA3-SAE + PMF(802.11w) Required"
-            if self.evil_wpa3_mode == "1"
-            else ("WPA2-PSK-SHA256 + PMF(802.11w) Required" if self.evil_pmf_mode == 2 else "WPA2-PSK (PMF 해제)")
-        )
         self.commands.append({
             "name": action_name,
             "time": now(),
@@ -689,7 +694,9 @@ class Session:
             "time": now(),
             "command": f"victim-open-roam ({'blocked' if not self.evil_allow_open_roam else 'allowed'})",
         })
-        if not ok:
+        if ok:
+            self.log(f"Evil Twin 단말 Open 로밍 정책 변경: {'차단됨 (WPA 프로필만 유지)' if not self.evil_allow_open_roam else '허용됨 (OPEN 폴백 가능)'} · {detail}", "DEFENSE")
+        else:
             self.warnings.append(detail)
 
     def _run_karma_probe_test(self):
@@ -1013,6 +1020,7 @@ class Session:
             if now() - radio.get("last", 0) > 10000:
                 raise RuntimeError("무선 캡처 수신이 없거나 오래됐습니다. 공격을 시작하지 않습니다.")
             self.evidence.begin_attack(now())
+            self.log(f"Evil Twin 공격 시작: 가짜 OPEN AP 생성 중 (iface={self.roles['fake_ap'].name}, CH={self.channel})", "ATTACK")
             self.ap("fake_ap", fake=True)
             self.attack_status = "starting"
             self.attack_deadline = time.monotonic() + 20
@@ -1033,14 +1041,18 @@ class Session:
                 return
             bssid = bssid.lower()
             self.ready[role] = bssid
-            self.log(f"AP 준비 완료: {role} (BSSID={bssid})", "OK")
             if role == "normal_ap":
+                sec_lbl = "WPA3-SAE+PMF필수" if self.evil_wpa3_mode == "1" else ("WPA2-PSK-SHA256+PMF필수" if self.evil_pmf_mode == 2 else "WPA2-PSK(PMF미사용)")
+                self.log(f"AP 준비 완료: normal_ap (BSSID={bssid}, CH={self.channel}, 보안={sec_lbl})", "OK")
                 self._pending_wpa3_fallback = False
                 self.evidence.normal = bssid
                 self.capture("normal", self.roles[role].name, allow_rotate=True)
             elif role == "fake_ap":
+                self.log(f"AP 준비 완료: fake_ap (BSSID={bssid}, CH={self.channel}, 보안=OPEN) — Beacon 관측 후 Deauth 송출 예정", "ATTACK")
                 self.capture("fake", self.roles[role].name, allow_rotate=True)
                 # Wait for the fake AP's actual Beacon before any deauth transmission.
+            else:
+                self.log(f"AP 준비 완료: {role} (BSSID={bssid})", "OK")
 
     def publish(self):
         roles = list(self.evidence.devices.values()) if self.scenario == "arp-spoofing" else self.pool.describe()
@@ -1152,6 +1164,7 @@ class Session:
                             self.pool.hw.run("iw", "dev", self.roles["radio"].name, "set", "channel", str(self.channel), check=False)
                         except (RuntimeError, OSError):
                             pass
+                        self.log(f"가짜 AP Beacon 관측 완료 → 비보호 Deauth 송출 시작 (대상 정상 AP={self.evidence.normal}, radio={self.roles['radio'].name})", "ATTACK")
                         self.launch("deauth", ["aireplay-ng", "--deauth", "0", "-a", self.evidence.normal,
                                                "-D", "--ignore-negative-one", self.roles["radio"].name])
                         self.attack_status = "running"

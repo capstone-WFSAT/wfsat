@@ -26,8 +26,8 @@ except ImportError:  # Windows unit tests
 ROOT = Path(__file__).resolve().parents[1]
 
 TERMINAL_ORDER_DESKTOP = (
+    "qterminal",
     "xfce4-terminal",
-    "xterm",
     "gnome-terminal",
     "konsole",
     "mate-terminal",
@@ -35,13 +35,15 @@ TERMINAL_ORDER_DESKTOP = (
     "kitty",
     "alacritty",
     "x-terminal-emulator",
-    "qterminal",
 )
 TERMINAL_ORDER_ROOT = (
-    "xterm",
-    "xfce4-terminal",
-    "x-terminal-emulator",
     "qterminal",
+    "xfce4-terminal",
+    "gnome-terminal",
+    "konsole",
+    "mate-terminal",
+    "lxterminal",
+    "x-terminal-emulator",
 )
 
 
@@ -113,7 +115,9 @@ def build_terminal_argv(session_dir, *, scenario="", worker_pid=None,
 
     candidates = []
     if terminal_override:
-        candidates.append(terminal_override.strip())
+        ov = terminal_override.strip()
+        if Path(ov).name != "xterm":
+            candidates.append(ov)
     order = TERMINAL_ORDER_DESKTOP if (not root_now or drop_to_user) else TERMINAL_ORDER_ROOT
     for term in order:
         if term not in candidates:
@@ -121,17 +125,26 @@ def build_terminal_argv(session_dir, *, scenario="", worker_pid=None,
 
     chosen = None
     for term in candidates:
-        if term and which(term):
-            chosen = term
-            break
+        if not term:
+            continue
+        resolved = which(term)
+        if not resolved:
+            continue
+        # xterm은 사용하지 않는다 (x-terminal-emulator 심볼릭 링크가 xterm을 가리키는 경우도 제외).
+        try:
+            real_name = Path(resolved).resolve().name
+        except OSError:
+            real_name = Path(resolved).name
+        if real_name == "xterm" or Path(term).name == "xterm":
+            continue
+        chosen = term
+        break
     if not chosen:
         return None, None
 
     name = Path(chosen).name
     if name == "xfce4-terminal":
         cmd = [chosen, "--disable-server", "--window", "--title", title, "--geometry=112x32+80+60", "-x", *viewer]
-    elif name == "xterm":
-        cmd = [chosen, "-T", title, "-geometry", "112x32+80+60", "-e", *viewer]
     elif name == "gnome-terminal":
         cmd = [chosen, "--window", f"--title={title}", "--", *viewer]
     elif name == "konsole":
@@ -179,7 +192,7 @@ def open_session_terminal(session_dir, *, scenario="", worker_pid=None, cwd=ROOT
         sudo_user=sudo_user,
     )
     if not argv:
-        return None, None, "사용 가능한 터미널 에뮬레이터 없음 (qterminal/xfce4-terminal/xterm 설치 필요)"
+        return None, None, "사용 가능한 터미널 에뮬레이터 없음 (qterminal/xfce4-terminal/gnome-terminal/konsole 설치 필요 · xterm 미사용)"
 
     err_log = Path(session_dir) / "console-window.log"
     try:
@@ -212,15 +225,76 @@ def _read_session_json(path):
 def _colorize(line, use_color):
     if not use_color:
         return line
-    if "[ERROR]" in line:
+    if "[ERROR]" in line or "[ATTACK]" in line:
         return f"\033[91m{line}\033[0m"
     if "[WARN]" in line:
         return f"\033[93m{line}\033[0m"
-    if "[OK]" in line:
+    if "[OK]" in line or "[DEFENSE]" in line:
         return f"\033[92m{line}\033[0m"
     if "[CMD]" in line or "[STATUS]" in line:
         return f"\033[96m{line}\033[0m"
     return line
+
+
+def _format_evil_defense_line(data):
+    if data.get("scenario") != "evil-twin":
+        return None
+    ev = data.get("evidence") or {}
+    d = ev.get("defense") or {}
+    pmf_cfg = bool(d.get("pmf_required"))
+    obs_pmf = d.get("observed_pmf_required")
+    wpa3_cfg = bool(d.get("wpa3_enabled"))
+    obs_wpa3 = bool(d.get("observed_wpa3_sae"))
+    akm = d.get("observed_akm_label") or "—"
+    open_blk = bool(d.get("open_roam_blocked"))
+    deauth_res = bool(d.get("deauth_resisted"))
+    roam_res = bool(d.get("open_roam_resisted"))
+    post_deauth = int(d.get("post_defense_unprotected_deauth_count") or 0)
+    total_deauth = int(d.get("unprotected_deauth_count") or 0)
+    post_data = int(d.get("post_defense_normal_data_count") or 0)
+    cur_bssid = d.get("victim_current_bssid") or ""
+    on_normal = bool(d.get("victim_on_normal_ap"))
+    on_fake = bool(d.get("victim_on_fake_ap"))
+
+    if obs_pmf is True:
+        pmf_txt = "MFPR=1(패킷확인)"
+    elif pmf_cfg:
+        pmf_txt = "적용중(Beacon대기)"
+    else:
+        pmf_txt = "미적용(MFPR=0)"
+
+    if obs_wpa3 or wpa3_cfg:
+        pmf_txt = f"WPA3-SAE+{pmf_txt}"
+
+    roam_txt = "차단" if open_blk else "허용"
+    if on_fake:
+        path_txt = f"가짜AP이동!({cur_bssid})"
+    elif on_normal:
+        path_txt = f"정상AP유지({cur_bssid})"
+    elif ev.get("victim"):
+        path_txt = "재연결/데이터대기"
+    else:
+        path_txt = "단말대기"
+
+    if deauth_res and roam_res:
+        verdict = "방어 정상 작동 (Deauth+Open로밍 차단 확인)"
+    elif deauth_res:
+        verdict = "방어 정상 작동 (Deauth 차단 확인)"
+    elif roam_res:
+        verdict = "방어 정상 작동 (Open 로밍 차단 확인)"
+    elif on_fake:
+        verdict = "위험 (피해자가 가짜 AP로 이동함)"
+    elif (obs_pmf is True or open_blk) and data.get("attack_status") in ("starting", "running"):
+        verdict = "방어 동작 중 (차단 패킷 검증 대기)"
+    elif obs_pmf is True or pmf_cfg or open_blk:
+        verdict = "방어 적용됨 (공격 실행 시 효과 검증)"
+    elif total_deauth > 0:
+        verdict = "취약 (방어 미적용 · 비보호 Deauth 노출)"
+    else:
+        verdict = "방어 미적용 (기본 WPA2-PSK)"
+
+    deauth_stat = f"방어후Deauth={post_deauth}건/정상Data={post_data}건" if (pmf_cfg or obs_pmf is True) else f"비보호Deauth={total_deauth}건"
+    return f"판정={verdict} | PMF={pmf_txt} | AKM={akm} | Open로밍={roam_txt} | 단말경로={path_txt} | {deauth_stat}"
 
 
 def _format_status_line(data):
@@ -296,18 +370,32 @@ def follow_session(session_dir, *, scenario="", worker_pid=None, wait_on_exit=Tr
             if isinstance(data, dict):
                 final_data = data
                 ev = data.get("evidence") or {}
+                d = ev.get("defense") or {}
                 sig = (
                     data.get("status"),
                     data.get("attack_status"),
                     bool(ev.get("baseline")),
                     len(data.get("roles") or []),
                     tuple(sorted((k, v.get("status")) for k, v in (data.get("capture") or {}).items())),
+                    bool(d.get("pmf_required")),
+                    d.get("observed_pmf_required"),
+                    bool(d.get("wpa3_enabled")),
+                    bool(d.get("observed_wpa3_sae")),
+                    bool(d.get("open_roam_blocked")),
+                    bool(d.get("deauth_resisted")),
+                    bool(d.get("open_roam_resisted")),
+                    bool(d.get("victim_on_normal_ap")),
+                    bool(d.get("victim_on_fake_ap")),
+                    int(d.get("post_defense_unprotected_deauth_count") or 0) > 0,
                 )
                 if sig != last_state_sig or (now_mono - last_status_emit) >= 10.0:
                     last_state_sig = sig
                     last_status_emit = now_mono
                     ts = time.strftime("%H:%M:%S")
                     print(_colorize(f"[{ts}] [STATUS] {_format_status_line(data)}", use_color), flush=True)
+                    def_line = _format_evil_defense_line(data)
+                    if def_line:
+                        print(_colorize(f"[{ts}] [DEFENSE] {def_line}", use_color), flush=True)
 
                 if data.get("status") in ("finished", "failed"):
                     break

@@ -3061,6 +3061,90 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
   color: var(--green);
 }
 
+.evil-defense-checks {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.evil-check-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(6, 22, 38, 0.56);
+}
+
+.evil-check-card small {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.evil-check-card strong {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.evil-check-card span {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.evil-check-card.state-protected {
+  border-color: rgba(62, 214, 161, 0.45);
+  background: rgba(62, 214, 161, 0.09);
+}
+
+.evil-check-card.state-protected strong {
+  color: var(--green);
+}
+
+.evil-check-card.state-normal {
+  border-color: rgba(52, 200, 255, 0.36);
+  background: rgba(52, 200, 255, 0.07);
+}
+
+.evil-check-card.state-normal strong {
+  color: var(--cyan);
+}
+
+.evil-check-card.state-warning {
+  border-color: rgba(255, 200, 87, 0.42);
+  background: rgba(255, 200, 87, 0.08);
+}
+
+.evil-check-card.state-warning strong {
+  color: var(--yellow);
+}
+
+.evil-check-card.state-poisoned {
+  border-color: rgba(255, 93, 115, 0.48);
+  background: rgba(255, 93, 115, 0.1);
+}
+
+.evil-check-card.state-poisoned strong {
+  color: var(--red);
+}
+
+@media (max-width: 980px) {
+  .evil-defense-checks {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .evil-defense-checks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .evil-defense-pill.is-warn {
   border-color: rgba(255, 93, 115, 0.45);
   background: var(--red-soft);

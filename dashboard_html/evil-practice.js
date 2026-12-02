@@ -59,10 +59,12 @@
       });
     }
     if (deauthResisted) {
+      const postDeauthCnt = defense.post_defense_unprotected_deauth_count ?? defense.unprotected_deauth_count ?? 0;
+      const postDataCnt = defense.post_defense_normal_data_count ?? 0;
       findings.push({
-        ref: defense.deauth_resisted_ref || defense.last_unprotected_deauth_ref,
+        ref: defense.deauth_resisted_ref || defense.last_post_defense_deauth_ref || defense.last_unprotected_deauth_ref,
         tone: "defense",
-        text: `비보호 Deauth 차단 및 정상 연결 유지 확인 · 비보호 Deauth ${defense.unprotected_deauth_count || 0}건`,
+        text: `비보호 Deauth 차단 및 정상 연결 유지 확인 · 방어 후 비보호 Deauth ${postDeauthCnt}건 무시 · 정상 AP Data ${postDataCnt}건 유지`,
         interpretation: "공격자의 비보호 Deauth 프레임(Protected=False) 수신 이후에도 피해자 단말이 정상 AP에서 데이터 프레임을 계속 송수신했습니다.",
       });
     }
@@ -177,38 +179,98 @@
     $("evilPhaseSteps")?.querySelectorAll("li").forEach((li, i) => { li.classList.toggle("is-done", i < v.stage); if (i === v.stage) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current"); });
     const defenseBanner = $("evilDefenseBanner"), defenseBadge = $("evilDefenseBadge");
     const anyDefense = v.pmfRequired || v.wpa3Enabled || v.openRoamBlocked;
+    const postDeauth = v.defense.post_defense_unprotected_deauth_count ?? 0;
+    const postData = v.defense.post_defense_normal_data_count ?? 0;
+    const totalDeauth = v.defense.unprotected_deauth_count ?? 0;
+    const victimOnNormal = !!(v.defense.victim_on_normal_ap || (v.actual && v.actual === e.normal_bssid));
+    const victimOnFake = !!(v.defense.victim_on_fake_ap || (v.actual && v.actual !== e.normal_bssid));
     if (defenseBanner) {
       defenseBanner.classList.toggle("is-protected", anyDefense);
       defenseBanner.classList.toggle("is-verified", v.deauthResisted || v.openRoamResisted);
     }
     if (defenseBadge) {
-      defenseBadge.className = "arp-state-chip " + (v.deauthResisted || v.openRoamResisted ? "state-protected" : anyDefense ? "state-normal" : "state-idle");
-      defenseBadge.textContent = v.deauthResisted ? "Deauth 차단 확인" : v.openRoamResisted ? "Open 로밍 차단 확인" : v.wpa3Enabled ? "WPA3-SAE + PMF 활성" : v.pmfRequired ? "PMF(802.11w) 활성" : v.openRoamBlocked ? "Open 로밍 차단 활성" : "방어 미적용 (취약)";
+      defenseBadge.className = "arp-state-chip " + (
+        victimOnFake ? "state-poisoned"
+          : (v.deauthResisted || v.openRoamResisted) ? "state-protected"
+            : anyDefense ? "state-normal"
+              : totalDeauth > 0 ? "state-warning" : "state-idle"
+      );
+      defenseBadge.textContent = victimOnFake
+        ? "위험 · 가짜 AP 이동 관측"
+        : (v.deauthResisted && v.openRoamResisted) ? "방어 정상 작동 (Deauth+로밍 차단)"
+          : v.deauthResisted ? "방어 정상 작동 (Deauth 차단 확인)"
+            : v.openRoamResisted ? "방어 정상 작동 (Open 로밍 차단)"
+              : v.wpa3Enabled ? "WPA3-SAE + PMF 활성"
+                : v.pmfRequired ? "PMF(802.11w) 활성"
+                  : v.openRoamBlocked ? "Open 로밍 차단 활성"
+                    : totalDeauth > 0 ? "취약 · 비보호 Deauth 노출" : "방어 미적용 (취약)";
     }
-    const defSummary = v.deauthResisted
-      ? `PMF(802.11w) 방어 검증 완료 · 비보호 Deauth ${v.defense.unprotected_deauth_count || 0}건 수신 후에도 정상 AP 연결 유지`
-      : v.wpa3Enabled
-        ? "WPA3-SAE + PMF(802.11w) Required 적용 · 위조 비보호 Deauth 차단 및 SAE 인증 강화"
-        : v.pmfRequired
-          ? "WPA2-PSK-SHA256 + PMF(802.11w) Required 적용 · 위조 비보호 Deauth 프레임 차단"
-          : v.openRoamBlocked
-            ? "단말 개방형(OPEN) 자동 로밍 차단 활성 · 가짜 OPEN AP 자동 이동 방지 (PMF는 미적용)"
-            : "기본 WPA2-PSK · PMF 미적용 (위조 비보호 Deauth 및 개방형 자동 로밍 취약)";
+    const defSummary = victimOnFake
+      ? `피해자 단말이 가짜 AP(${v.actual})로 이동했습니다 · PMF(802.11w) 및 Open 로밍 차단을 적용하세요`
+      : v.deauthResisted
+        ? `방어 정상 작동 확인 · 방어 후 비보호 Deauth ${postDeauth || totalDeauth}건 무시 · 정상 AP Data ${postData}건 유지`
+        : v.openRoamResisted
+          ? "방어 정상 작동 확인 · 가짜 OPEN AP 관측에도 피해자 단말의 OPEN 자동 로밍 이동 없음"
+          : v.wpa3Enabled
+            ? (runningAttack ? "WPA3-SAE + PMF 적용됨 · 공격 중 비보호 Deauth 차단 패킷 검증 대기 중" : "WPA3-SAE + PMF(802.11w) Required 적용 · '2. Evil Twin 공격' 실행 시 차단 효과를 실시간 검증합니다")
+            : v.pmfRequired
+              ? (runningAttack ? "PMF(802.11w) Required 적용됨 · 공격 중 비보호 Deauth 차단 패킷 검증 대기 중" : "WPA2-PSK-SHA256 + PMF(802.11w) Required 적용 · '2. Evil Twin 공격' 실행 시 차단 효과를 실시간 검증합니다")
+              : v.openRoamBlocked
+                ? "단말 Open 자동 로밍 차단 활성 · 가짜 OPEN AP 이동 방지 (Deauth 차단은 PMF/WPA3 추가 적용)"
+                : "기본 WPA2-PSK · PMF 미적용 (위조 비보호 Deauth 및 개방형 자동 로밍 취약)";
     put("evilDefenseSummary", defSummary);
     const pmfPillText = v.observedPmfReq === true ? "PMF(802.11w): 필수 (MFPR=1 · 패킷 확인)" : v.observedPmfCap === true ? "PMF(802.11w): 지원 (MFPC=1)" : v.defense.pmf_required ? "PMF(802.11w): 적용 중 (Beacon 대기)" : "PMF(802.11w): 미사용 (MFPR=0)";
     const akmPillText = `AKM: ${v.akmLabel}`;
     const roamPillText = v.openRoamBlocked ? "Open 로밍: 차단됨 (NONE 프로필 제거)" : "Open 로밍: 허용 (가짜 OPEN AP 이동 가능)";
     const deauthPillText = v.deauthResisted
-      ? `Deauth 차단 검증: 성공 (비보호 ${v.defense.unprotected_deauth_count || 0}건 무시)`
-      : (v.defense.unprotected_deauth_count || 0) > 0
-        ? `비보호 Deauth 관측: ${v.defense.unprotected_deauth_count}건`
-        : "Deauth 차단 검증: 공격 대기";
+      ? `Deauth 차단 검증: 성공 (방어 후 ${postDeauth || totalDeauth}건 무시 · 정상 Data ${postData}건)`
+      : (postDeauth > 0 && v.pmfRequired)
+        ? `방어 후 비보호 Deauth: ${postDeauth}건 (정상 Data 확인 중)`
+        : totalDeauth > 0
+          ? `비보호 Deauth 관측: ${totalDeauth}건`
+          : "Deauth 차단 검증: 공격 대기";
     html("evilDefensePills", [
       `<span class="evil-defense-pill ${v.observedPmfReq === true ? "is-on" : ""}">${escape(pmfPillText)}</span>`,
       `<span class="evil-defense-pill ${v.observedWpa3 || v.observedPmfReq === true ? "is-on" : ""}">${escape(akmPillText)}</span>`,
       `<span class="evil-defense-pill ${v.openRoamBlocked ? "is-on" : ""}">${escape(roamPillText)}</span>`,
-      `<span class="evil-defense-pill ${v.deauthResisted ? "is-on" : (v.defense.unprotected_deauth_count || 0) > 0 && !v.pmfRequired ? "is-warn" : ""}">${escape(deauthPillText)}</span>`,
+      `<span class="evil-defense-pill ${v.deauthResisted ? "is-on" : totalDeauth > 0 && !v.pmfRequired ? "is-warn" : ""}">${escape(deauthPillText)}</span>`,
     ].join(""));
+    const checkBeacon = v.observedPmfReq === true
+      ? { cls: "state-protected", title: v.observedWpa3 ? "WPA3-SAE + MFPR=1 확인" : "MFPR=1 패킷 확인", detail: `Beacon RSN 검증 완료 · AKM=${v.akmLabel}` }
+      : v.defense.pmf_required
+        ? { cls: "state-normal", title: "AP 재구성 중", detail: "정상 AP 새 Beacon(MFPR=1) 수신 대기" }
+        : normal
+          ? { cls: "state-idle", title: "PMF 미적용 (MFPR=0)", detail: `현재 보안: ${normal.security} · AKM=${v.akmLabel}` }
+          : { cls: "state-idle", title: "Beacon 대기", detail: "정상 AP 광고 관측 대기" };
+    const checkDeauth = v.deauthResisted
+      ? { cls: "state-protected", title: "정상 작동 확인", detail: `방어 후 비보호 Deauth ${postDeauth || totalDeauth}건 무시 · 정상 Data ${postData}건 유지` }
+      : (v.pmfRequired && runningAttack)
+        ? { cls: "state-normal", title: "차단 검증 진행 중", detail: `방어 후 비보호 Deauth ${postDeauth}건 · 정상 AP Data 대기` }
+        : v.pmfRequired
+          ? { cls: "state-normal", title: "공격 실행 대기", detail: "PMF 활성 · '2. Evil Twin 공격' 실행 시 자동 검증" }
+          : totalDeauth > 0
+            ? { cls: "state-poisoned", title: "취약 (미차단)", detail: `비보호 Deauth ${totalDeauth}건 노출 · PMF 미적용` }
+            : { cls: "state-idle", title: "공격 대기", detail: "비보호 Deauth 프레임 미관측" };
+    const checkRoam = v.openRoamResisted
+      ? { cls: "state-protected", title: "정상 작동 확인", detail: "가짜 OPEN AP 존재에도 단말 이동 없음" }
+      : (v.openRoamBlocked && victimOnFake)
+        ? { cls: "state-poisoned", title: "가짜 AP 이동 관측", detail: `단말 데이터 BSSID: ${v.actual}` }
+        : v.openRoamBlocked
+          ? { cls: "state-normal", title: "차단 정책 활성", detail: "OPEN 프로필 제거됨 · 공격 시 자동 검증" }
+          : { cls: "state-idle", title: "허용됨 (취약)", detail: isVirtual ? "가짜 OPEN AP로 자동 로밍 가능" : "실기 단말 설정 따름" };
+    const checkPath = victimOnFake
+      ? { cls: "state-poisoned", title: "가짜 AP 이동됨!", detail: `데이터 BSSID: ${v.actual}` }
+      : victimOnNormal
+        ? { cls: "state-protected", title: "정상 AP 유지 중", detail: `데이터 BSSID: ${v.actual || e.normal_bssid}` }
+        : e.victim
+          ? { cls: "state-warning", title: "재연결 / 데이터 대기", detail: `단말 ${e.victim} · 후속 데이터 관측 대기` }
+          : { cls: "state-idle", title: "단말 접속 대기", detail: "피해자 단말 프레임 대기" };
+    html("evilDefenseChecks", [
+      ["① AP 보안 광고 (Beacon)", checkBeacon],
+      ["② 비보호 Deauth 차단", checkDeauth],
+      ["③ Open 로밍 차단", checkRoam],
+      ["④ 피해자 데이터 경로", checkPath],
+    ].map(([label, item]) => `<article class="evil-check-card ${item.cls}"><small>${escape(label)}</small><strong>${escape(item.title)}</strong><span>${escape(item.detail)}</span></article>`).join(""));
     put("evilNetworkReal", normal ? `${normal.ssid}\n${normal.bssid}\nCH ${normal.channel ?? "미확인"} · ${normal.security}${v.observedPmfReq === true ? " · PMF 필수" : ""}\nBeacon/Probe 수 ${normal.count}` : "정상 AP Beacon 미관측");
     put("evilNetworkClient", e.victim ? `${e.victim}\n연결·키 교환·데이터 프레임 추적` : "피해자 인증·연결 프레임 대기");
     const alternatePath = !!v.actual && v.actual !== e.normal_bssid;

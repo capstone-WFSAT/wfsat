@@ -391,7 +391,10 @@ echo "     Channel  : ${LAB_CHANNEL}"
 echo "     DHCP     : ${LAB_DHCP_START} - ${LAB_DHCP_END}"
 echo "================================================================"
 
-_ap_open_info_window
+# --session 모드에서는 practice/console.py 전용 콘솔 창이 이미 열리므로 중복 팝업 창을 띄우지 않는다.
+if [ "${_session_mode:-0}" -ne 1 ]; then
+	_ap_open_info_window
+fi
 
 if [ "${_dashboard_mode}" -eq 1 ]; then
 	printf 'WFSAT-NET\t%s\t%s\t%s\t%s\n' "$(date +%s%3N)" "${LAB_AP_IP}" "${LAB_UPLINK:-none}" "${LAB_NAT}"

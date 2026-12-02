@@ -1426,8 +1426,18 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    # 기본 요청 로그를 조용히(한 줄 요약만)
+    # 기본 요청 로그: 주기적 폴링(/api/state, /api/exec/log 등)과 정적 파일 200 응답은
+    # 브리지 터미널을 덮지 않도록 숨긴다. 전체 HTTP 로그가 필요하면 WFSAT_HTTP_LOG=1 설정.
     def log_message(self, fmt, *args):
+        if os.environ.get("WFSAT_HTTP_LOG", "0").strip().lower() not in ("1", "true", "yes", "on"):
+            path = getattr(self, "path", "").split("?", 1)[0]
+            msg = fmt % args
+            is_error = any(f" {code} " in msg for code in ("400", "403", "404", "409", "500"))
+            if not is_error and (
+                path in ("/api/state", "/api/exec/log", "/api/exec/commands", "/", "/index.html")
+                or path.endswith((".js", ".css", ".ico", ".png", ".svg", ".map"))
+            ):
+                return
         sys.stderr.write("  %s - %s\n" % (self.address_string(), fmt % args))
 
     def _send_json(self, obj, code=200):
