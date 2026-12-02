@@ -428,24 +428,56 @@ class KarmaVirtualLab:
         match = re.search(r"Connected to ([0-9a-fA-F:]{17})", proc.stdout)
         return match.group(1).lower() if match else None
 
+    def _write_dhcp_hook_script(self):
+        """Write a minimal DHCP script that configures IP/route only and never touches host /etc/resolv.conf."""
+        script = self._workdir / "victim-dhcp-hook.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            "case \"${reason:-$1}\" in\n"
+            "  PREINIT|deconfig)\n"
+            "    ip link set \"$interface\" up 2>/dev/null || true\n"
+            "    ;;\n"
+            "  BOUND|RENEW|REBIND|REBOOT|bound|renew)\n"
+            "    ip_addr=\"${new_ip_address:-$ip}\"\n"
+            "    netmask=\"${new_subnet_mask:-${subnet:-255.255.255.0}}\"\n"
+            "    routers=\"${new_routers:-$router}\"\n"
+            "    ip addr flush dev \"$interface\" 2>/dev/null || true\n"
+            "    if [ -n \"$ip_addr\" ]; then\n"
+            "      ip addr add \"$ip_addr/$netmask\" dev \"$interface\" 2>/dev/null || true\n"
+            "    fi\n"
+            "    if [ -n \"$routers\" ]; then\n"
+            "      gw=\"${routers%% *}\"\n"
+            "      ip route replace default via \"$gw\" dev \"$interface\" 2>/dev/null || true\n"
+            "    fi\n"
+            "    ;;\n"
+            "esac\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        return script
+
     def _obtain_dhcp_and_gateway(self):
         _run(["ip", "netns", "exec", self.victim_ns, "ip", "addr", "flush", "dev", self.victim_iface], check=False)
+        hook_script = self._write_dhcp_hook_script()
         if shutil.which("dhclient"):
             pidfile = self._workdir / "dhclient.pid"
             leasefile = self._workdir / "dhclient.leases"
             _run([
                 "ip", "netns", "exec", self.victim_ns,
-                "dhclient", "-1", "-4", "-pf", str(pidfile), "-lf", str(leasefile), self.victim_iface,
+                "dhclient", "-1", "-4", "-pf", str(pidfile), "-lf", str(leasefile),
+                "-sf", str(hook_script), self.victim_iface,
             ], check=False)
         elif shutil.which("udhcpc"):
             _run([
                 "ip", "netns", "exec", self.victim_ns,
-                "udhcpc", "-n", "-q", "-t", "5", "-i", self.victim_iface,
+                "udhcpc", "-n", "-q", "-t", "5", "-s", str(hook_script), "-i", self.victim_iface,
             ], check=False)
         elif shutil.which("dhcpcd"):
             _run([
                 "ip", "netns", "exec", self.victim_ns,
-                "dhcpcd", "-4", "-1", self.victim_iface,
+                "dhcpcd", "-4", "-1", "--nohook", "resolv.conf,hostname,ntp.conf,lookup-hostname",
+                self.victim_iface,
             ], check=False)
         route = _run(["ip", "netns", "exec", self.victim_ns, "ip", "-j", "route", "show", "default"], check=False)
         if route.returncode == 0 and route.stdout.strip():
