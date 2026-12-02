@@ -1621,18 +1621,20 @@
 
     function renderLive(data) {
       window.__wfsatLive = data; // Console help shares the selected scenario's data.
-      practiceSession = data?.practice || null;
-      lastLiveDetections = data?.detections || null;
-      const sessionCards = data?.detections?.source === "practice";
+      const rawPractice = data?.practice || null;
+      const foreignSession = !!(rawPractice && rawPractice.scenario && rawPractice.scenario !== state.scenarioId);
+      practiceSession = foreignSession ? null : rawPractice;
+      lastLiveDetections = foreignSession ? null : (data?.detections || null);
+      const sessionCards = !foreignSession && data?.detections?.source === "practice";
       $("liveEventsHeading").textContent = sessionCards ? "현재 세션 패킷 이벤트" : "실습 호스트 이벤트";
       $("liveElapsedLabel").textContent = sessionCards ? "세션 경과 시간" : "경과 시간";
       renderEvilPractice();
       document.dispatchEvent(new Event("wfsat:practicestate"));
-      renderStatus(data && data.summary ? data.summary : null, practiceSession);
-      renderEvents(data ? data.events : []);
-      renderDetections(data ? data.detections : null);
-      renderAssociationTimeline(data?.detections?.association_timeline);
-      if (state.scenarioId === "beacon-flood") renderBeaconAnalysis(data?.detections, practiceSession);
+      renderStatus(!foreignSession && data && data.summary ? data.summary : null, practiceSession);
+      renderEvents(foreignSession ? [] : (data ? data.events : []));
+      renderDetections(foreignSession ? null : (data ? data.detections : null));
+      renderAssociationTimeline(foreignSession ? null : data?.detections?.association_timeline);
+      if (state.scenarioId === "beacon-flood") renderBeaconAnalysis(foreignSession ? null : data?.detections, practiceSession);
       live.updated.textContent = data ? new Date().toLocaleTimeString() : "—";
     }
 
