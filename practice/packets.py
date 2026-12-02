@@ -22,9 +22,29 @@ FIELDS = (
     "udp.srcport", "udp.dstport", "dns.id", "dns.flags.response", "dns.flags.rcode",
     "arp.opcode", "arp.src.proto_ipv4", "arp.src.hw_mac", "arp.dst.proto_ipv4",
     "arp.dst.hw_mac", "ip.ttl", "icmp.type", "icmp.seq", "wps.message_type",
+    "eap.code", "eap.type", "wps.wifi_protected_setup_state",
+    "wps.ap_setup_locked", "wps.config_error", "wps.response_type",
 )
 REQUIRED = {"frame.number", "frame.time_epoch", "wlan.fc.type", "wlan.fc.subtype",
             "wlan.bssid", "wlan.ssid", "wlan.seq", "wlan.fc.retry"}
+WPS_MSG_NAMES = {
+    0x04: "M1",
+    0x05: "M2",
+    0x06: "M2D",
+    0x07: "M3",
+    0x08: "M4",
+    0x09: "M5",
+    0x0A: "M6",
+    0x0B: "M7",
+    0x0C: "M8",
+    0x0D: "WSC_ACK",
+    0x0E: "WSC_NACK",
+    0x0F: "WSC_DONE",
+}
+WPS_STAGE_ORDER = {
+    "M1": 1, "M2": 2, "M2D": 2, "M3": 3, "M4": 4,
+    "M5": 5, "M6": 6, "M7": 7, "M8": 8, "WSC_DONE": 9,
+}
 ARP_FIELDS = (
     "frame.number", "frame.time_epoch", "frame.len", "frame.protocols",
     "eth.src", "eth.dst",
@@ -97,6 +117,25 @@ def decode(fields, line, source, filename):
     eapol = number(raw.get("wlan_rsna_eapol.keydes.msgnr"))
     if eapol:
         label = f"EAPOL {eapol}/4"
+    eap_code = number(raw.get("eap.code"))
+    eap_type = number(raw.get("eap.type"))
+    wps_msg = number(raw.get("wps.message_type"))
+    wps_msg_name = WPS_MSG_NAMES.get(wps_msg) if wps_msg is not None else None
+    wps_state = number(raw.get("wps.wifi_protected_setup_state"))
+    wps_locked_raw = raw.get("wps.ap_setup_locked", "")
+    wps_locked = wps_locked_raw.lower() in ("1", "true", "0x01") if wps_locked_raw else None
+    wps_config_error = number(raw.get("wps.config_error"))
+    if wps_msg_name:
+        label = f"WPS {wps_msg_name}"
+    elif eap_code is not None and not eapol:
+        if eap_code == 4:
+            label = "EAP Failure"
+        elif eap_code == 3:
+            label = "EAP Success"
+        elif eap_type == 254:
+            label = "EAP-WSC"
+        elif eap_type == 1:
+            label = "EAP-Identity"
     return {"id": f"{source}:{frame}", "source": source, "file": filename,
             "frame": frame, "time": timestamp, "label": label, "type": kind,
             "subtype": subtype, "bssid": raw.get("wlan.bssid", "").lower(),
@@ -118,6 +157,13 @@ def decode(fields, line, source, filename):
             "ttl": number(raw.get("ip.ttl")),
             "icmp_type": icmp_type,
             "icmp_seq": number(raw.get("icmp.seq")),
+            "eap_code": eap_code,
+            "eap_type": eap_type,
+            "wps_msg": wps_msg,
+            "wps_msg_name": wps_msg_name,
+            "wps_state": wps_state,
+            "wps_locked": wps_locked,
+            "wps_config_error": wps_config_error,
             "fields": raw}
 
 
@@ -1139,5 +1185,510 @@ class KarmaEvidence:
             "limits": [
                 "단일 BSSID의 다중 SSID 응답은 가상 AP(Multi-SSID)와 구분하기 위해 사전 Beacon 미광고 여부 및 통제 Probe 응답을 함께 확인합니다.",
                 "실제 클라이언트 유인 여부는 Probe Response가 아닌 Association 수락 및 at0 DHCP ACK에서 별도로 확인합니다.",
+            ],
+        }
+
+
+WPS_SUSPECT_MIN_ATTEMPTS = 2
+WPS_ATTACK_MIN_ATTEMPTS = 4
+WPS_ATTACK_MIN_NACKS = 3
+
+
+class WpsEvidence:
+    """Bounded, packet-attributed evidence for WPS PIN / Pixie Dust labs."""
+
+    def __init__(self, started=0, devices=None, *, target_bssid="", require_wps_ap=True):
+        self.started = started
+        self.attack_at = None
+        self.baseline = None
+        self.target_bssid = (target_bssid or "").lower()
+        self.devices = deepcopy(devices) if devices else {}
+        self.require_wps_ap = require_wps_ap
+        self.frames = deque(maxlen=400)
+        self.association_frames = deque(maxlen=100)
+        self.association_count = 0
+        self.events = deque(maxlen=100)
+        self.event_frames = {}
+        self.counts = Counter()
+        self.post_counts = Counter()
+        self.sources = {}
+        self.aps = {}           # bssid -> AP + WPS IE telemetry
+        self.actors = {}        # (peer_mac, bssid) -> WPS PIN attempt telemetry
+        self.exchanges = deque(maxlen=160)
+        self.credentials = []   # tool-reported PIN/PSK records (clearly labeled separate from packets)
+        self._seen = deque(maxlen=2000)
+        self._seen_set = set()
+        self._announced_wps_ap = set()
+        self._announced_locked = set()
+        self._announced_suspect = set()
+        self._announced_attack = set()
+        self._announced_half = set()
+        self._announced_cracked = set()
+
+    @staticmethod
+    def _is_unicast(mac):
+        try:
+            return len(mac) == 17 and not (int(mac[:2], 16) & 1)
+        except ValueError:
+            return False
+
+    def _add_event(self, timestamp, text, ref=None, frame=None):
+        if ref and any(e.get("ref") == ref and e.get("text") == text for e in self.events):
+            return
+        self.events.append({
+            "time": timestamp,
+            "text": text,
+            "ref": ref,
+            "source": frame["source"] if frame else "wps",
+            "file": frame["file"] if frame else "radio.pcapng",
+            "frame": frame["frame"] if frame else None,
+        })
+        if ref and frame is not None:
+            self.event_frames[ref] = frame
+            refs = {ev.get("ref") for ev in self.events if ev.get("ref")}
+            self.event_frames = {k: v for k, v in self.event_frames.items() if k in refs}
+
+    def record_credential(self, cred_type, value, bssid="", timestamp=0):
+        """Record a PIN or WPA PSK reported by the reaver process (kept distinct from packet evidence)."""
+        bssid_norm = (bssid or self.target_bssid or "").lower()
+        if any(c["type"] == cred_type and c["value"] == value and c["bssid"] == bssid_norm for c in self.credentials):
+            return
+        entry = {
+            "type": cred_type,
+            "value": value,
+            "bssid": bssid_norm,
+            "time": timestamp or self.started,
+            "source": "reaver",
+        }
+        self.credentials.append(entry)
+        self._add_event(entry["time"], f"자격증명 획득 ({cred_type}) · {value} · {bssid_norm or '대상 AP'}")
+
+    def _wps_aps(self):
+        return [ap for ap in self.aps.values() if ap.get("wps_enabled")]
+
+    def _target_ap(self):
+        if self.target_bssid and self.target_bssid in self.aps:
+            return self.aps[self.target_bssid]
+        wps_list = self._wps_aps()
+        return wps_list[0] if wps_list else None
+
+    @staticmethod
+    def _actor_verdict(actor):
+        if (
+            actor["nack_count"] >= WPS_ATTACK_MIN_NACKS
+            or actor["attempts"] >= WPS_ATTACK_MIN_ATTEMPTS
+            or actor["first_half_cracked"]
+            or actor["pin_cracked"]
+            or (actor["lockout_seen"] and actor["attempts"] >= 2)
+        ):
+            return "attack"
+        if (
+            actor["attempts"] >= WPS_SUSPECT_MIN_ATTEMPTS
+            or actor["nack_count"] >= 2
+            or actor["m4_count"] >= 2
+            or actor["eap_fail_count"] >= 2
+        ):
+            return "suspect"
+        return "normal"
+
+    def _maybe_baseline(self, packet, *, from_wps_ap=False):
+        if self.baseline or self.attack_at:
+            return
+        target = self._target_ap()
+        if self.require_wps_ap:
+            if not from_wps_ap or target is None:
+                return
+            if self.target_bssid and target["bssid"] != self.target_bssid:
+                return
+        elif target is None:
+            radio = self.sources.get("radio", {})
+            if radio.get("count", 0) < 3 and (packet["time"] - self.started) < 4000:
+                return
+        wps_aps = self._wps_aps()
+        self.baseline = {
+            "time": packet["time"],
+            "ref": packet["id"],
+            "wps_ap_count": len(wps_aps),
+            "target_bssid": target["bssid"] if target else (self.target_bssid or None),
+            "target_ssid": target.get("ssid", "") if target else "",
+            "target_locked": bool(target.get("wps_locked")) if target else False,
+            "total_attempts": sum(a["attempts"] for a in self.actors.values()),
+            "total_nacks": sum(a["nack_count"] for a in self.actors.values()),
+            "counts": dict(self.counts),
+        }
+        if target:
+            lock_txt = "잠금(Locked)" if target.get("wps_locked") else "잠금 해제(Unlocked)"
+            self._add_event(
+                packet["time"],
+                f"정상 WPS 기준 자동 확보 · {target.get('ssid') or '<hidden>'} ({target['bssid']}) · {lock_txt} · 시도 0회",
+                ref=packet["id"],
+                frame=packet,
+            )
+        else:
+            self._add_event(packet["time"], "정상 무선 캡처 기준 자동 확보 · WPS AP 관측 대기", ref=packet["id"], frame=packet)
+
+    def _record_beacon_or_probe(self, p, ssid):
+        bssid = p["bssid"]
+        if not bssid:
+            return
+        raw = p["fields"]
+        if bssid not in self.aps and len(self.aps) >= 256:
+            return
+        old = self.aps.get(bssid, {})
+        wps_state = p.get("wps_state")
+        wps_locked = p.get("wps_locked")
+        has_wps = bool(
+            old.get("wps_enabled")
+            or wps_state is not None
+            or wps_locked is not None
+            or raw.get("wps.response_type")
+            or (self.target_bssid and bssid == self.target_bssid and p["subtype"] == 8 and "wps" in (raw.get("frame.protocols") or "").lower())
+        )
+        was_locked = bool(old.get("wps_locked"))
+        now_locked = bool(wps_locked) if wps_locked is not None else was_locked
+        state_label = (
+            "Configured" if wps_state == 2 else
+            "Not Configured" if wps_state == 1 else
+            old.get("wps_state") or ("Enabled" if has_wps else "Off")
+        )
+        self.aps[bssid] = {
+            "bssid": bssid,
+            "ssid": ssid or old.get("ssid", ""),
+            "channel": number(raw.get("wlan.ds.current_channel")) or old.get("channel"),
+            "rssi": number(raw.get("radiotap.dbm_antsignal")) or old.get("rssi"),
+            "security": "RSN" if raw.get("wlan.rsn.version") else "Privacy" if (number(raw.get("wlan.fixed.capabilities"), 0) & 0x10) else old.get("security", "OPEN"),
+            "wps_enabled": has_wps,
+            "wps_state": state_label,
+            "wps_locked": now_locked,
+            "first": old.get("first", p["time"]),
+            "last": p["time"],
+            "count": old.get("count", 0) + 1,
+            "ref": p["id"],
+        }
+        if has_wps and bssid not in self._announced_wps_ap:
+            self._announced_wps_ap.add(bssid)
+            if not self.target_bssid:
+                self.target_bssid = bssid
+            self._add_event(
+                p["time"],
+                f"WPS 활성 AP 관측 · {self.aps[bssid]['ssid'] or '<hidden>'} ({bssid}) · {state_label} · {'잠금' if now_locked else '미잠금'}",
+                ref=p["id"],
+                frame=p,
+            )
+        if has_wps and now_locked and not was_locked and bssid not in self._announced_locked:
+            self._announced_locked.add(bssid)
+            for actor in self.actors.values():
+                if actor["bssid"] == bssid:
+                    actor["lockout_seen"] = True
+            self._add_event(
+                p["time"],
+                f"AP WPS 잠금(Lockout) 전환 관측 · {self.aps[bssid]['ssid'] or bssid} (AP Setup Locked = 1)",
+                ref=p["id"],
+                frame=p,
+            )
+            self.exchanges.append({
+                "id": p["id"],
+                "frame": p["frame"],
+                "time": p["time"],
+                "bssid": bssid,
+                "ssid": self.aps[bssid].get("ssid", ""),
+                "peer": "AP Beacon",
+                "direction": "AP → Broadcast",
+                "msg_name": "WPS_LOCKED",
+                "stage": 0,
+                "is_nack": False,
+                "is_success": False,
+                "locked": True,
+                "config_error": None,
+            })
+        elif has_wps and not now_locked and was_locked:
+            self._announced_locked.discard(bssid)
+        self._maybe_baseline(p, from_wps_ap=has_wps)
+
+    def _record_wps_eap(self, p):
+        bssid = p["bssid"]
+        if not bssid:
+            return
+        tx = p.get("tx") or p.get("src") or ""
+        rx = p.get("rx") or p.get("dst") or ""
+        peer = tx if tx and tx != bssid else rx
+        if not self._is_unicast(peer):
+            return
+        msg_name = p.get("wps_msg_name")
+        eap_code = p.get("eap_code")
+        eap_type = p.get("eap_type")
+        cfg_err = p.get("wps_config_error")
+        is_wps_frame = bool(msg_name or eap_type == 254 or eap_code == 4)
+        if not is_wps_frame:
+            return
+
+        # Ensure AP is recorded as WPS-active if EAP-WSC is observed directly.
+        if bssid not in self.aps and len(self.aps) < 256:
+            self.aps[bssid] = {
+                "bssid": bssid, "ssid": p.get("ssid", ""), "channel": None, "rssi": None,
+                "security": "RSN", "wps_enabled": True, "wps_state": "Configured",
+                "wps_locked": False, "first": p["time"], "last": p["time"], "count": 1, "ref": p["id"],
+            }
+        elif bssid in self.aps:
+            self.aps[bssid]["wps_enabled"] = True
+            self.aps[bssid]["last"] = p["time"]
+
+        key = (peer, bssid)
+        if key not in self.actors and len(self.actors) >= 128:
+            return
+        actor = self.actors.get(key)
+        if actor is None:
+            actor = {
+                "peer": peer,
+                "bssid": bssid,
+                "ssid": self.aps.get(bssid, {}).get("ssid", ""),
+                "m1_count": 0, "m2_count": 0, "m3_count": 0, "m4_count": 0,
+                "m5_count": 0, "m6_count": 0, "m7_count": 0, "m8_count": 0,
+                "nack_count": 0, "done_count": 0, "eap_fail_count": 0, "eap_wsc_count": 0,
+                "attempts": 0,
+                "max_stage": "",
+                "max_stage_num": 0,
+                "stages_seen": [],
+                "first_half_cracked": False,
+                "pin_cracked": False,
+                "lockout_seen": bool(self.aps.get(bssid, {}).get("wps_locked")),
+                "first": p["time"],
+                "last": p["time"],
+                "ref": p["id"],
+            }
+            self.actors[key] = actor
+
+        actor["last"] = p["time"]
+        actor["ref"] = p["id"]
+        if not actor["ssid"] and bssid in self.aps:
+            actor["ssid"] = self.aps[bssid].get("ssid", "")
+        actor["eap_wsc_count"] += 1
+
+        display_msg = msg_name or ("EAP Failure" if eap_code == 4 else "WSC_Start" if eap_type == 254 else p["label"])
+        stage_num = WPS_STAGE_ORDER.get(msg_name, 0)
+        if stage_num > actor["max_stage_num"]:
+            actor["max_stage_num"] = stage_num
+            actor["max_stage"] = msg_name
+        if msg_name and msg_name not in actor["stages_seen"]:
+            actor["stages_seen"].append(msg_name)
+
+        counter_map = {
+            "M1": "m1_count", "M2": "m2_count", "M2D": "m2_count",
+            "M3": "m3_count", "M4": "m4_count", "M5": "m5_count",
+            "M6": "m6_count", "M7": "m7_count", "M8": "m8_count",
+            "WSC_NACK": "nack_count", "WSC_DONE": "done_count",
+        }
+        if msg_name in counter_map:
+            actor[counter_map[msg_name]] += 1
+        elif eap_code == 4:
+            actor["eap_fail_count"] += 1
+
+        actor["attempts"] = max(
+            actor["m1_count"],
+            actor["m4_count"],
+            actor["nack_count"],
+            actor["eap_fail_count"],
+            actor["attempts"],
+        )
+
+        locked_hit = bool(cfg_err == 15 or p.get("wps_locked"))
+        if locked_hit:
+            actor["lockout_seen"] = True
+            if bssid in self.aps:
+                self.aps[bssid]["wps_locked"] = True
+
+        if msg_name in ("M5", "M6"):
+            actor["first_half_cracked"] = True
+            if key not in self._announced_half:
+                self._announced_half.add(key)
+                self._add_event(
+                    p["time"],
+                    f"WPS 앞 4자리 PIN 통과({msg_name}) · {peer} ↔ {bssid} — 뒤 3자리 탐색 구간 진입",
+                    ref=p["id"],
+                    frame=p,
+                )
+
+        if msg_name in ("M7", "M8", "WSC_DONE"):
+            actor["first_half_cracked"] = True
+            actor["pin_cracked"] = True
+            if key not in self._announced_cracked:
+                self._announced_cracked.add(key)
+                self._add_event(
+                    p["time"],
+                    f"WPS 유효 PIN 확인 및 자격증명 전달({msg_name}) · {peer} ↔ {bssid}",
+                    ref=p["id"],
+                    frame=p,
+                )
+
+        verdict = self._actor_verdict(actor)
+        if verdict == "attack" and key not in self._announced_attack:
+            self._announced_attack.add(key)
+            self._add_event(
+                p["time"],
+                f"WPS PIN 무차별 대입 탐지(S6) · {peer} → {bssid} (시도 {actor['attempts']}회 · WSC_NACK {actor['nack_count']}회)",
+                ref=p["id"],
+                frame=p,
+            )
+        elif verdict == "suspect" and key not in self._announced_suspect:
+            self._announced_suspect.add(key)
+            self._add_event(
+                p["time"],
+                f"WPS 반복 인증 시도 의심 · {peer} → {bssid} (시도 {actor['attempts']}회 · NACK {actor['nack_count']}회)",
+                ref=p["id"],
+                frame=p,
+            )
+
+        from_ap = (tx == bssid)
+        self.exchanges.append({
+            "id": p["id"],
+            "frame": p["frame"],
+            "time": p["time"],
+            "bssid": bssid,
+            "ssid": actor["ssid"],
+            "peer": peer,
+            "direction": "AP → 공격자" if from_ap else "공격자 → AP",
+            "msg_name": display_msg,
+            "stage": stage_num,
+            "is_nack": bool(msg_name == "WSC_NACK" or eap_code == 4),
+            "is_success": bool(msg_name in ("M5", "M6", "M7", "M8", "WSC_DONE")),
+            "locked": locked_hit,
+            "config_error": cfg_err,
+        })
+
+    def ingest(self, packet):
+        if not packet or packet["time"] < self.started or packet["id"] in self._seen_set:
+            return
+        if len(self._seen) == self._seen.maxlen:
+            self._seen_set.discard(self._seen[0])
+        self._seen.append(packet["id"])
+        self._seen_set.add(packet["id"])
+
+        self.counts[packet["label"]] += 1
+        self.counts["total"] += 1
+        if self.attack_at and packet["time"] >= self.attack_at:
+            self.post_counts[packet["label"]] += 1
+            self.post_counts["total"] += 1
+
+        source = self.sources.setdefault(packet["source"], {"count": 0, "last": 0, "file": packet["file"]})
+        source["count"] += 1
+        source["last"] = max(source["last"], packet["time"])
+        self.frames.append(packet)
+
+        ssid = packet.get("ssid") or decode_ssid(packet.get("fields", {}).get("wlan.ssid", ""))
+        if packet["source"] == "radio":
+            if packet["type"] == 0 and packet["subtype"] in (5, 8):
+                self._record_beacon_or_probe(packet, ssid)
+            elif packet["type"] == 0 and packet["subtype"] in (0, 1, 2, 3):
+                self.association_frames.append(packet)
+                self.association_count += 1
+            elif packet["type"] == 2 or packet.get("wps_msg_name") or packet.get("eap_code") is not None:
+                self._record_wps_eap(packet)
+            self._maybe_baseline(packet, from_wps_ap=False)
+
+    def begin_attack(self, timestamp):
+        if not self.baseline:
+            if self.sources.get("radio", {}).get("count", 0) > 0:
+                target = self._target_ap()
+                self.baseline = {
+                    "time": timestamp,
+                    "ref": self.frames[-1]["id"] if self.frames else None,
+                    "wps_ap_count": len(self._wps_aps()),
+                    "target_bssid": target["bssid"] if target else (self.target_bssid or None),
+                    "target_ssid": target.get("ssid", "") if target else "",
+                    "target_locked": bool(target.get("wps_locked")) if target else False,
+                    "total_attempts": sum(a["attempts"] for a in self.actors.values()),
+                    "total_nacks": sum(a["nack_count"] for a in self.actors.values()),
+                    "counts": dict(self.counts),
+                }
+            else:
+                raise RuntimeError("먼저 무선 캡처와 WPS AP 정상 기준이 확보되어야 합니다.")
+        if not self.attack_at:
+            self.attack_at = timestamp
+
+    def snapshot(self):
+        wps_aps = sorted(self._wps_aps(), key=lambda ap: (ap["bssid"] != self.target_bssid, -ap["count"]))
+        target = self._target_ap()
+        if self.baseline and not self.attack_at:
+            self.baseline["wps_ap_count"] = len(wps_aps)
+            if target:
+                self.baseline["target_bssid"] = target["bssid"]
+                self.baseline["target_ssid"] = target.get("ssid", "")
+                self.baseline["target_locked"] = bool(target.get("wps_locked"))
+            self.baseline["counts"] = dict(self.counts)
+
+        actors_out = []
+        for a in sorted(self.actors.values(), key=lambda x: (-x["attempts"], -x["nack_count"], -x["max_stage_num"])):
+            dur_s = max(1.0, (a["last"] - a["first"]) / 1000.0)
+            rate_min = round((a["attempts"] / dur_s) * 60.0, 1) if a["attempts"] else 0.0
+            actors_out.append({
+                "peer": a["peer"],
+                "bssid": a["bssid"],
+                "ssid": a["ssid"],
+                "m1_count": a["m1_count"],
+                "m2_count": a["m2_count"],
+                "m3_count": a["m3_count"],
+                "m4_count": a["m4_count"],
+                "m5_count": a["m5_count"],
+                "m6_count": a["m6_count"],
+                "m7_count": a["m7_count"],
+                "m8_count": a["m8_count"],
+                "nack_count": a["nack_count"],
+                "done_count": a["done_count"],
+                "eap_fail_count": a["eap_fail_count"],
+                "eap_wsc_count": a["eap_wsc_count"],
+                "attempts": a["attempts"],
+                "rate_per_min": rate_min,
+                "max_stage": a["max_stage"] or "—",
+                "max_stage_num": a["max_stage_num"],
+                "stages_seen": list(a["stages_seen"]),
+                "first_half_cracked": a["first_half_cracked"],
+                "pin_cracked": a["pin_cracked"],
+                "lockout_seen": a["lockout_seen"],
+                "first": a["first"],
+                "last": a["last"],
+                "ref": a["ref"],
+                "verdict": self._actor_verdict(a),
+            })
+
+        total_attempts = sum(a["attempts"] for a in actors_out)
+        total_nacks = sum(a["nack_count"] + a["eap_fail_count"] for a in actors_out)
+        suspect_count = sum(1 for a in actors_out if a["verdict"] != "normal")
+        max_stage_actor = max(actors_out, key=lambda a: a["max_stage_num"], default=None)
+        lockout_detected = any(ap.get("wps_locked") for ap in wps_aps) or any(a["lockout_seen"] for a in actors_out)
+        first_half_cracked = any(a["first_half_cracked"] for a in actors_out)
+        pin_cracked = any(a["pin_cracked"] for a in actors_out) or bool(self.credentials)
+
+        return {
+            "kind": "wps",
+            "devices": deepcopy(self.devices),
+            "target_bssid": target["bssid"] if target else (self.target_bssid or None),
+            "target_ssid": target.get("ssid", "") if target else "",
+            "target_locked": bool(target.get("wps_locked")) if target else lockout_detected,
+            "baseline": deepcopy(self.baseline),
+            "attack_at": self.attack_at,
+            "wps_aps": deepcopy(wps_aps),
+            "aps": list(deepcopy(self.aps).values()),
+            "actors": actors_out,
+            "exchanges": list(self.exchanges),
+            "credentials": deepcopy(self.credentials),
+            "counts": dict(self.counts),
+            "post_counts": dict(self.post_counts),
+            "sources": deepcopy(self.sources),
+            "frames": list(self.frames),
+            "events": list(self.events),
+            "association_frames": list(self.association_frames),
+            "association_omitted": max(0, self.association_count - len(self.association_frames)),
+            "reference_frames": list(self.event_frames.values()),
+            "total_attempts": total_attempts,
+            "total_nacks": total_nacks,
+            "max_stage": max_stage_actor["max_stage"] if max_stage_actor and max_stage_actor["max_stage_num"] > 0 else "미관측",
+            "lockout_detected": lockout_detected,
+            "first_half_cracked": first_half_cracked,
+            "pin_cracked": pin_cracked,
+            "suspect_count": suspect_count,
+            "visible_frame_limit": self.frames.maxlen,
+            "limits": [
+                "EAP-WSC M1~M4 및 WSC_NACK 반복은 PIN 무차별 대입의 강한 근거이며, 단일 실패는 정상 사용자의 PIN 오입력일 수 있습니다.",
+                "Pixie Dust 오프라인 계산 자체는 로컬 연산이므로 패킷에서는 M1~M3(E-S1/E-S2 수집) 교환과 이어지는 유효 PIN 등록(M5~M8)으로 관측됩니다.",
             ],
         }

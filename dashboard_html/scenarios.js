@@ -541,42 +541,202 @@
       title: "WPS PIN 공격",
       english: "WPS Attack",
       layer: "AP 설정 · WPS",
-      summary: "공격자가 공유기의 WPS 기능을 악용해 8자리 PIN을 알아내고, 이를 이용해 WPA 비밀번호까지 복구하는 과정을 확인합니다.",
+      summary: "공유기의 WPS(Wi-Fi Protected Setup) 8자리 PIN이 앞 4자리·뒤 3자리로 나뉘어 검증되는 설계 약점과 EAP-WSC(M1~M8) 반복 실패(WSC_NACK)를 통한 탐지·잠금 방어를 단계별로 확인합니다.",
+      wpsLearning: {
+        aps: 2,
+        frames: [
+          { phase: 0, time: "0.100초", msg: "Beacon (WPS IE)", direction: "WPS 공유기 → Broadcast", detail: "WPS State=Configured · AP Setup Locked=No", verdict: "WPS 활성 (정상)", tone: "normal" },
+          { phase: 0, time: "0.450초", msg: "WSC_Start → M1~M8 → WSC_Done", direction: "정상 기기 ↔ WPS 공유기", detail: "정상 1회 등록 완료 (실패 반복 없음)", verdict: "정상 등록 예시", tone: "normal" },
+          { phase: 1, time: "2.120초", msg: "Probe Req / Resp (wash)", direction: "WPS 스캐너 ↔ WPS 공유기", detail: "Home_WiFi (CH 6) · WPS v2.0 · Locked=No 식별", verdict: "대상 탐색", tone: "warning" },
+          { phase: 2, time: "4.205초", msg: "EAP-WSC M1~M4 → WSC_NACK", direction: "공격자 ↔ WPS 공유기", detail: "PIN 시도 #1 · 앞 4자리 불일치 (Config Error 18)", verdict: "인증 거절", tone: "warning" },
+          { phase: 2, time: "4.680초", msg: "EAP-WSC M1~M4 → WSC_NACK", direction: "공격자 ↔ WPS 공유기", detail: "PIN 시도 #2 · 동일 송신원 연속 실패", verdict: "반복 시도 의심", tone: "warning" },
+          { phase: 2, time: "8.910초", msg: "WSC_NACK 폭증 (S6)", direction: "DE:AD:BE:EF:11:07 → AP", detail: "짧은 시간 내 M1~M4 / WSC_NACK 반복 + E-S1/E-S2 수집", verdict: "S6 PIN 대입 탐지", tone: "attack" },
+          { phase: 3, time: "11.340초", msg: "EAP-WSC M5 → M6", direction: "공격자 ↔ WPS 공유기", detail: "앞 4자리(1234) 검증 통과 · 뒤 3자리(567) 확정", verdict: "PIN 절반 돌파", tone: "attack" },
+          { phase: 3, time: "11.420초", msg: "EAP-WSC M7 → M8 → WSC_Done", direction: "WPS 공유기 → 공격자", detail: "유효 PIN 12345670 확인 → WPA2 PSK 평문 전달", verdict: "WPA PSK 노출", tone: "attack" },
+          { phase: 4, time: "14.000초", msg: "Beacon (AP Setup Locked=1)", direction: "WPS 공유기 → Broadcast", detail: "WPS 잠금(Lockout) · 비활성화 적용으로 신규 M1 차단", verdict: "방어 적용 완료", tone: "normal" }
+        ]
+      },
       learning: {
         estimatedMinutes: 4,
-        objectives: ["WPS PIN(8자리) 구조의 약점 이해하기", "짧은 시간의 PIN 시도 급증을 이상 징후로 찾기", "WPS 비활성화·잠금 방어의 목적 이해하기"],
+        objectives: [
+          "WPS 8자리 PIN이 앞 4자리 + 뒤 3자리(11,000가지)로 나뉘어 검증되는 약점 이해하기",
+          "동일 송신원의 EAP-WSC(M1~M4) · WSC_NACK 반복 폭증을 S6 탐지 근거로 파악하기",
+          "WPS 비활성화와 AP Setup Lockout 방어가 PIN 대입과 Pixie Dust를 막는 원리 연결하기"
+        ],
         checkpoint: {
-          prompt: "WPS 공격을 가장 직접적으로 보여 주는 징후는 무엇인가요?",
+          prompt: "WPS 공격을 가장 직접적으로 보여 주는 무선 프레임 징후는 무엇인가요?",
           options: [
-            { id: "a", label: "정상 클라이언트가 주기적으로 Probe를 보냅니다." },
-            { id: "b", label: "같은 공격자가 짧은 시간에 수많은 WPS PIN 인증을 반복 시도합니다." },
-            { id: "c", label: "AP가 정상 Beacon을 전송합니다." }
+            { id: "a", label: "정상 클라이언트가 주기적으로 Probe Request를 보냅니다." },
+            { id: "b", label: "같은 송신원이 짧은 시간에 EAP-WSC(M1~M4) 인증과 WSC_NACK 거절을 반복 발생시킵니다." },
+            { id: "c", label: "AP가 100ms 간격으로 정상 Beacon 프레임을 전송합니다." }
           ],
           correctOptionId: "b",
-          explanation: "WPS PIN은 앞뒤 절반이 나뉘어 검증되어 경우의 수가 작습니다. 한 장치가 짧은 시간에 EAP 기반 WPS 인증을 대량으로 반복하면 PIN 무차별 대입 또는 Pixie Dust 공격의 강한 근거입니다.",
+          explanation: "WPS PIN은 앞 4자리(10,000)와 뒤 3자리(1,000)가 M4·M6 단계에서 따로 검증되어 최대 11,000번 만에 뚫립니다. 한 장치가 짧은 시간에 EAP-WSC M1~M4 교환과 WSC_NACK를 대량 반복하면 PIN 무차별 대입 또는 Pixie Dust 시도의 강한 근거(S6)입니다.",
           reviewPhaseIndex: 2
         }
       },
-      technical: "wash 로 WPS 활성 AP 를 식별한 뒤 reaver/bully 로 EAP-WSC(M1~M8) 교환을 반복하며 PIN 을 추정합니다. Pixie Dust 는 취약한 난수(E-S1/E-S2)를 이용해 오프라인으로 PIN 을 즉시 계산합니다. 복구된 PIN 으로 WPA PSK 가 그대로 노출됩니다.",
-      baseAps: 1,
+      technical: "WPS 8자리 PIN은 마지막 1자리가 체크섬이고 앞 4자리(10^4)와 뒤 3자리(10^3)를 EAP-WSC M4·M6에서 분리 검증하므로 전체 경우의 수가 1억이 아닌 11,000으로 줄어듭니다. wash로 WPS 활성·미잠금 AP를 식별한 뒤 reaver가 M1~M4/WSC_NACK를 반복하거나, 취약 난수(E-S1/E-S2)를 수집해 pixiewps로 오프라인 계산합니다. 유효 PIN이 확정되면 M7/M8에서 WPA PSK가 그대로 전달됩니다.",
+      baseAps: 2,
       nodes: [
-        { id: "client", role: "client", icon: "📱", label: "정상 사용자", detail: "정상 연결 유지" },
+        { id: "client", role: "client", icon: "📱", label: "정상 사용자", detail: "WPA2 정상 연결" },
         { id: "real-ap", role: "real-ap", icon: "📶", label: "WPS 공유기", detail: "Home_WiFi · WPS ON" },
-        { id: "attacker", role: "attacker", icon: "🔓", label: "WPS 크래커", detail: "reaver / pixiewps" },
-        { id: "sensor", role: "sensor", icon: "🔎", label: "WFSAT 센서", detail: "WPS 인증 감시" }
+        { id: "attacker", role: "attacker", icon: "🔓", label: "WPS 분석/시도", detail: "wash / reaver / pixiewps" },
+        { id: "sensor", role: "sensor", icon: "🔎", label: "WFSAT 센서", detail: "EAP-WSC · S6 감시" }
       ],
-      defense: { name: "WPS 비활성화·AP 잠금", description: "WPS 기능을 끄거나 실패 임계값 초과 시 WPS 를 일정 시간 잠가 PIN 무차별 대입과 Pixie Dust 를 차단합니다.", before: "PIN 무제한 시도 허용", after: "WPS 잠금·비활성화" },
+      defense: {
+        name: "WPS 비활성화 · AP Setup Lockout",
+        description: "공유기 관리 페이지에서 WPS 기능을 끄는 것이 가장 확실합니다. 불가피할 경우 연속 실패 시 AP Setup Locked=1 잠금을 활성화하고 펌웨어를 최신으로 유지해 Pixie Dust 난수 취약점을 차단합니다.",
+        before: "WPS 미잠금 · PIN 무제한 시도 허용",
+        after: "WPS 잠금(Locked=1) · 비활성화 차단"
+      },
       glossary: [
-        { term: "WPS", description: "버튼이나 PIN 으로 와이파이를 쉽게 연결하게 해 주는 기능입니다." },
-        { term: "PIN 무차별 대입", description: "가능한 PIN 을 하나씩 대입해 맞는 값을 찾는 공격입니다." },
-        { term: "Pixie Dust", description: "AP 의 약한 난수를 이용해 PIN 을 오프라인으로 즉시 계산하는 공격입니다." }
+        { term: "WPS (Wi-Fi Protected Setup)", description: "버튼(PBC)이나 8자리 PIN으로 와이파이 비밀번호 없이 간편하게 연결하게 해 주는 공유기 기능입니다." },
+        { term: "PIN 분할 검증 (11,000)", description: "8자리 중 마지막 1자리는 체크섬이며 앞 4자리(10,000)와 뒤 3자리(1,000)를 따로 검증해 경우의 수가 1억 → 11,000으로 급감하는 설계 약점입니다." },
+        { term: "EAP-WSC (M1~M8)", description: "WPS 등록 시 단말과 AP가 주고받는 8단계 메시지입니다. M4에서 앞 4자리, M6에서 뒤 3자리를 검증하고 M7/M8에서 WPA PSK를 전달합니다." },
+        { term: "WSC_NACK", description: "PIN이 틀렸을 때 AP가 보내는 거절 메시지입니다. 짧은 시간에 WSC_NACK가 반복되면 PIN 무차별 대입(S6)의 핵심 탐지 근거가 됩니다." },
+        { term: "Pixie Dust", description: "일부 공유기 칩셋의 예측 가능한 난수(E-S1/E-S2)를 이용해 M1~M3 교환만으로 오프라인에서 PIN을 수 초 만에 계산하는 공격입니다." },
+        { term: "WPS 잠금 (AP Setup Locked)", description: "연속 실패 임계값을 넘으면 공유기가 Beacon의 WPS IE를 Locked=1로 바꾸고 추가 PIN 시도를 거절하는 방어 기능입니다." }
       ],
+      signature: {
+        type: "wps-pin",
+        kicker: "02.5 · WPS PIN & EAP-WSC",
+        heading: "8자리 PIN 분할 검증과 EAP-WSC(M1~M8) 단계 비교",
+        title: "왜 8자리 PIN(1억 가지)이 최대 11,000번 만에 뚫릴까요?",
+        caption: "WPS는 앞 4자리(10,000)와 뒤 3자리(1,000)를 M4·M6 단계에서 따로 검증하고 마지막 1자리는 체크섬입니다. 단계를 넘기며 PIN 탐색 상태, M1~M8 진행, AP 잠금 변화를 확인하세요.",
+        phases: [
+          {
+            status: "normal",
+            badge: "WPS 대기 (정상)",
+            headline: "WPS 활성 · AP Setup Locked = No · 인증 시도 0회",
+            meta: ["WPS v2.0 Configured", "WSC_NACK 0회", "WPA2-PSK 보호됨"],
+            pinHalves: { first: "????", second: "???", checksum: "?", firstState: "idle", secondState: "idle" },
+            activeStage: 0,
+            nackAt: null,
+            locked: false,
+            pskStatus: "보호됨 (정상 WPA2 연결만 유지)",
+            note: "공유기 Beacon에 WPS 정보 요소(State=Configured, Locked=No)가 광고되고 있지만 아직 PIN 시도는 없는 정상 기준 상태입니다."
+          },
+          {
+            status: "warning",
+            badge: "WPS AP 식별",
+            headline: "wash 스캔으로 WPS 활성 · 미잠금 공유기(Home_WiFi) 발견",
+            meta: ["Beacon WPS IE 수집", "Locked = No", "최대 경우의 수 11,000"],
+            pinHalves: { first: "0000~9999", second: "000~999", checksum: "자동", firstState: "idle", secondState: "idle" },
+            activeStage: 0,
+            nackAt: null,
+            locked: false,
+            pskStatus: "노출 전 (대상 BSSID·채널 확인)",
+            note: "Beacon/Probe Response의 WPS IE를 읽어 WPS가 켜져 있고 잠금(Locked)이 해제된 공유기를 대상으로 선정합니다."
+          },
+          {
+            status: "attack",
+            badge: "S6 PIN 대입 탐지",
+            headline: "M1→M2→M3→M4 → WSC_NACK 반복 폭증 (앞 4자리 탐색 중)",
+            meta: ["시도 4,211회", "WSC_NACK 폭증", "E-S1/E-S2 수집"],
+            pinHalves: { first: "1234?", second: "???", checksum: "자동", firstState: "testing", secondState: "idle" },
+            activeStage: 4,
+            nackAt: 4,
+            locked: false,
+            pskStatus: "앞 4자리 집중 대입 (M4에서 NACK 반복)",
+            note: "앞 4자리가 틀리면 M4 직후 WSC_NACK가 즉시 돌아옵니다. 동일 송신원의 M1~M4 및 WSC_NACK 반복이 S6 탐지의 직접 근거입니다."
+          },
+          {
+            status: "attack",
+            badge: "PIN 확정 · PSK 노출",
+            headline: "M5→M6 통과 후 M7/M8에서 WPA2 PSK 평문 전달",
+            meta: ["PIN 1234-567-0 확정", "M7/M8 도달", "WSC_Done 완료"],
+            pinHalves: { first: "1234", second: "567", checksum: "0", firstState: "cracked", secondState: "cracked" },
+            activeStage: 8,
+            nackAt: null,
+            locked: false,
+            pskStatus: "위험! WPA2 PSK 평문 노출됨",
+            note: "앞 4자리(1234)가 맞으면 M5/M6으로 넘어가 뒤 3자리(567)만 최대 1,000번 확인합니다. 유효 PIN이 확정되면 공유기가 M7/M8에 WPA PSK를 실어 보냅니다."
+          },
+          {
+            status: "defense",
+            badge: "WPS 잠금 · 방어 완료",
+            headline: "S6 탐지 후 AP Setup Locked = Yes · WPS 비활성화 적용",
+            meta: ["AP Setup Locked = 1", "신규 M1 차단", "PSK 변경 권고"],
+            pinHalves: { first: "차단됨", second: "차단됨", checksum: "🔒", firstState: "locked", secondState: "locked" },
+            activeStage: 0,
+            nackAt: null,
+            locked: true,
+            pskStatus: "보호됨 (WPS 기능 비활성화 · 잠금)",
+            note: "센서가 반복 WSC_NACK를 탐지하면 WPS 잠금(AP Setup Locked=1) 또는 기능 비활성화로 추가 PIN 시도를 원천 차단합니다."
+          }
+        ]
+      },
       phases: [
-        { label: "정상 상태", kicker: "WPS ENABLED", title: "WPS 가 켜져 있지만 인증 시도는 없습니다", description: "공유기는 WPS 를 지원하고 정상 사용자만 WPA2 로 연결되어 있습니다.", plain: "간편 연결 기능이 켜져 있을 뿐, 아무도 PIN 을 시도하지 않는 평상시 상태입니다.", severity: "neutral", rate: 26, alerts: 0, evidence: ["WPS 활성·인증 시도 없음", "정상 클라이언트만 연결", "기준선 안정"], states: { client: "normal", "real-ap": "normal", attacker: "idle", sensor: "normal" }, links: [link("real-ap", "client", "normal", "WPA2 연결"), link("real-ap", "sensor", "normal", "기준 정보")], packet: packet("real-ap", "client", "DATA", "normal"), event: event("Association", "normal", "Home_WiFi", "정상 연결 유지", "정상"), packetFields: { "SSID": "Home_WiFi", "Security": "WPA2", "WPS": "Enabled" } },
-        { label: "공격 준비", kicker: "WPS DISCOVERY", title: "공격자가 WPS 활성 AP 를 찾습니다", description: "wash 로 주변 AP 의 WPS 상태와 잠금 여부를 수집합니다.", plain: "공격자가 간편 연결이 켜져 있고 잠기지 않은 공유기를 먼저 물색합니다.", severity: "low", rate: 42, alerts: 0, evidence: ["wash 로 WPS 활성 AP 관측", "WPS Locked=No 확인", "아직 PIN 시도 없음"], states: { client: "normal", "real-ap": "normal", attacker: "warning", sensor: "normal" }, links: [link("attacker", "real-ap", "warning", "WPS 탐색"), link("attacker", "sensor", "warning", "WPS 상태 조회")], packet: packet("attacker", "real-ap", "WPS SCAN", "warning"), event: event("WPS Discovery", "warning", "Home_WiFi", "WPS Unlocked · v1.0", "관찰"), packetFields: { "WPS": "Enabled", "Locked": "No", "Version": "1.0" } },
-        { label: "공격 진행", kicker: "PIN BRUTEFORCE", title: "WPS PIN 인증이 대량으로 반복됩니다", description: "reaver/pixiewps 가 EAP-WSC 교환을 반복하며 PIN 을 추정합니다.", plain: "공격자가 짧은 시간에 수천 번의 비밀번호 핀을 빠르게 대입합니다.", severity: "high", rate: 188, alerts: 19, evidence: ["동일 출처의 WPS EAP 인증 폭증", "M4 이후 반복 실패(EAP-NACK)", "Pixie Dust 용 E-S1/E-S2 수집"], states: { client: "normal", "real-ap": "warning", attacker: "danger", sensor: "warning" }, links: [link("attacker", "real-ap", "attack", "WPS PIN 시도"), link("real-ap", "attacker", "warning", "EAP-NACK"), link("attacker", "sensor", "attack", "인증 폭증")], packet: packet("attacker", "real-ap", "WPS M4", "attack"), event: event("WPS Bruteforce", "attack", "DE:AD:BE:EF:11:07", "초당 다수 PIN 시도", "위험"), packetFields: { "Method": "EAP-WSC", "Attempts": "4211", "Response": "NACK" } },
-        { label: "영향 발생", kicker: "PIN CRACKED", title: "유효 PIN 이 확인되어 WPA 암호가 노출됩니다", description: "M6 성공으로 유효 PIN 이 확정되면 AP 가 WPA PSK 를 그대로 넘겨줍니다.", plain: "핀 하나가 맞는 순간 와이파이 비밀번호 전체가 공격자에게 넘어갑니다.", severity: "critical", rate: 92, alerts: 27, evidence: ["유효 PIN 확인(M6 성공)", "WPA PSK 평문 노출", "공격자 무단 연결 가능"], states: { client: "warning", "real-ap": "danger", attacker: "danger", sensor: "danger" }, links: [link("attacker", "real-ap", "attack", "유효 PIN 획득"), link("real-ap", "attacker", "attack", "PSK 전달"), link("sensor", "attacker", "warning", "탈취 추적")], packet: packet("real-ap", "attacker", "WPS M7", "attack"), event: event("WPS PIN Cracked", "attack", "DE:AD:BE:EF:11:07", "PIN 확정 → PSK 노출", "심각"), packetFields: { "WPS PIN": "1234 5670", "Recovered PSK": "노출됨", "Access": "Full" } },
-        { label: "탐지·대응", kicker: "WPS LOCKED", title: "인증 폭증을 감지해 WPS 를 잠급니다", description: "센서는 동일 출처의 WPS 인증 임계 초과를 근거로 공격을 판정하고 WPS 를 잠그거나 비활성화합니다.", plain: "핀을 마구 시도하는 것을 발견하면 간편 연결 기능을 잠가 더 이상 시도하지 못하게 합니다.", severity: "resolved", rate: 30, alerts: 1, evidence: ["동일 출처 WPS 인증 임계 초과 감지", "WPS 잠금·비활성화 적용", "신규 PIN 시도 차단"], states: { client: "defense", "real-ap": "defense", attacker: "danger", sensor: "defense" }, links: [link("real-ap", "client", "defense", "정상 연결 유지"), link("sensor", "attacker", "defense", "WPS 잠금")], packet: packet("sensor", "attacker", "WPS LOCK", "defense"), event: event("WPS Attack Blocked", "defense", "WFSAT", "WPS 잠금·비활성화 적용", "대응 완료"), packetFields: { "Detection": "WPS Attack", "Blocked Attempts": "4211", "Policy": "WPS Disabled" } }
+        {
+          label: "정상 상태", kicker: "WPS ENABLED",
+          title: "WPS가 켜져 있지만 인증 시도는 없습니다",
+          description: "공유기는 WPS(Configured · Locked=No)를 광고하고 있으며 정상 사용자만 WPA2로 연결되어 있습니다.",
+          plain: "간편 연결 기능이 켜져 있을 뿐, 아무도 PIN을 시도하지 않는 평상시 기준 상태입니다.",
+          focus: "공격 전 Beacon의 WPS 상태(Configured · Locked=No)와 시도 0회 기준선을 확인하세요.",
+          severity: "neutral", rate: 24, alerts: 0,
+          evidence: ["Beacon WPS IE: State=Configured · AP Setup Locked=No", "EAP-WSC 시도 0회 · WSC_NACK 0회", "정상 클라이언트만 WPA2 연결 유지"],
+          states: { client: "normal", "real-ap": "normal", attacker: "idle", sensor: "normal" },
+          links: [link("real-ap", "client", "normal", "WPA2 연결"), link("real-ap", "sensor", "normal", "WPS 기준선")],
+          packet: packet("real-ap", "client", "DATA", "normal"),
+          event: event("WPS Baseline", "normal", "Home_WiFi", "WPS Enabled · Locked=No · 시도 0회", "정상"),
+          packetFields: { "SSID": "Home_WiFi", "Security": "WPA2-PSK", "WPS State": "Configured (2)", "AP Setup Locked": "No (0)" }
+        },
+        {
+          label: "공격 준비", kicker: "WPS DISCOVERY",
+          title: "공격자가 WPS 활성 · 미잠금 AP를 찾습니다",
+          description: "wash로 주변 AP의 Beacon/Probe Response에서 WPS 버전과 잠금(Locked) 여부를 수집합니다.",
+          plain: "공격자가 간편 연결이 켜져 있고 잠기지 않은 공유기를 먼저 골라내는 단계입니다.",
+          focus: "Beacon의 WPS IE 정보만으로 대상 AP가 식별되는 과정을 확인하세요.",
+          severity: "low", rate: 40, alerts: 0,
+          evidence: ["wash 스캔으로 Home_WiFi (CH 6) WPS 활성 관측", "AP Setup Locked=No 확인 (잠금 미적용)", "아직 EAP-WSC PIN 시도는 시작 전"],
+          states: { client: "normal", "real-ap": "normal", attacker: "warning", sensor: "normal" },
+          links: [link("attacker", "real-ap", "warning", "WPS IE 스캔"), link("attacker", "sensor", "warning", "Probe 관측")],
+          packet: packet("attacker", "real-ap", "WPS SCAN", "warning"),
+          event: event("WPS Discovery", "warning", "Home_WiFi", "WPS v2.0 · Unlocked 식별", "관찰"),
+          packetFields: { "Tool": "wash", "WPS Version": "2.0", "AP Setup Locked": "No", "Target": "Home_WiFi (CH 6)" }
+        },
+        {
+          label: "공격 진행", kicker: "PIN BRUTEFORCE · S6",
+          title: "EAP-WSC(M1~M4)와 WSC_NACK가 대량 반복됩니다",
+          description: "reaver가 앞 4자리 PIN을 대입하며 M1~M4 교환과 WSC_NACK 거절을 반복하거나, Pixie Dust용 난수(E-S1/E-S2)를 수집합니다.",
+          plain: "공격자가 짧은 시간에 수천 번 PIN을 대입하고, 공유기가 계속 거절(WSC_NACK) 응답을 보내는 상태입니다.",
+          focus: "앞 4자리 검증 실패 시 M4 직후 WSC_NACK가 반복되는 패턴(S6)을 주목하세요.",
+          severity: "high", rate: 188, alerts: 19,
+          evidence: ["동일 송신원(DE:AD:BE:EF:11:07)의 EAP-WSC 인증 폭증", "M4 이후 WSC_NACK 연속 관측 (S6 탐지 기준 초과)", "Pixie Dust 오프라인 계산용 E-S1/E-S2 파라미터 수집"],
+          states: { client: "normal", "real-ap": "warning", attacker: "danger", sensor: "warning" },
+          links: [link("attacker", "real-ap", "attack", "M1/M3 PIN 시도"), link("real-ap", "attacker", "warning", "M4 → WSC_NACK"), link("attacker", "sensor", "attack", "S6 폭증 감지")],
+          packet: packet("attacker", "real-ap", "WPS M4", "attack"),
+          event: event("WPS S6 Alert", "attack", "DE:AD:BE:EF:11:07", "M1~M4 · WSC_NACK 반복 폭증", "위험"),
+          packetFields: { "Method": "EAP-WSC (Type 254)", "Stage": "M1–M4 반복", "Response": "WSC_NACK (Error 18)", "Signal": "S6 (Brute-force)" }
+        },
+        {
+          label: "영향 발생", kicker: "PIN CRACKED · PSK LEAK",
+          title: "유효 PIN이 확정되어 WPA2 비밀번호가 노출됩니다",
+          description: "M5/M6 통과로 앞 4자리·뒤 3자리가 모두 확정되면 AP가 M7/M8 메시지에 WPA PSK를 실어 보냅니다.",
+          plain: "8자리 PIN이 맞는 순간 복잡한 와이파이 비밀번호 전체가 공격자에게 그대로 전달됩니다.",
+          focus: "M4에서 멈추던 흐름이 M5~M8·WSC_Done까지 넘어가는 전환 지점을 확인하세요.",
+          severity: "critical", rate: 96, alerts: 27,
+          evidence: ["M5/M6 통과 — 앞 4자리(1234) + 뒤 3자리(567) 확정", "M7/M8 · WSC_Done 도달 — WPA2 PSK 평문 전달", "복구된 PSK로 일반 WPA2 클라이언트처럼 무단 접속 가능"],
+          states: { client: "warning", "real-ap": "danger", attacker: "danger", sensor: "danger" },
+          links: [link("attacker", "real-ap", "attack", "M5/M6 유효 PIN"), link("real-ap", "attacker", "attack", "M7/M8 PSK 전달"), link("sensor", "attacker", "warning", "M7/M8 노출 추적")],
+          packet: packet("real-ap", "attacker", "WPS M7", "attack"),
+          event: event("WPS PIN Cracked", "attack", "DE:AD:BE:EF:11:07", "M7/M8 도달 → WPA2 PSK 노출", "심각"),
+          packetFields: { "WPS PIN": "1234-567-0", "Stage": "M5 → M6 → M7 → M8 → WSC_Done", "Recovered PSK": "노출됨", "Impact": "WPA2 전면 침해" }
+        },
+        {
+          label: "탐지·대응", kicker: "WPS LOCKED",
+          title: "S6 탐지 후 WPS 잠금 및 비활성화로 차단합니다",
+          description: "센서는 동일 출처의 EAP-WSC / WSC_NACK 임계 초과(S6)를 탐지하고, 공유기의 WPS 잠금(AP Setup Locked=1) 또는 기능 비활성화로 공격을 차단합니다.",
+          plain: "비정상 PIN 반복 시도를 감지해 간편 연결 기능을 잠그거나 꺼서 더 이상 시도하지 못하게 막습니다.",
+          focus: "Beacon의 AP Setup Locked=1 전환이 추가 PIN 시도를 어떻게 차단하는지 확인하세요.",
+          severity: "resolved", rate: 26, alerts: 0,
+          evidence: ["동일 출처 WSC_NACK 임계 초과로 S6 판정", "공유기 Beacon WPS IE: AP Setup Locked=1 전환(또는 WPS 끄기)", "신규 EAP-WSC M1 요청 차단 · WPA2 비밀번호 교체 권고"],
+          states: { client: "defense", "real-ap": "defense", attacker: "danger", sensor: "defense" },
+          links: [link("real-ap", "client", "defense", "정상 WPA2 유지"), link("sensor", "attacker", "defense", "WPS 잠금 차단")],
+          packet: packet("real-ap", "sensor", "WPS LOCKED", "defense"),
+          event: event("WPS Locked", "defense", "Home_WiFi", "AP Setup Locked=1 · WPS 비활성화 적용", "대응 완료"),
+          packetFields: { "Detection": "S6 WPS Brute-force", "AP Setup Locked": "Yes (1)", "Policy": "WPS Disabled + PSK Rotation" }
+        }
       ]
     }
   ];
@@ -605,6 +765,17 @@
           : `단말·공유기 ${phase.alerts}건 오염`;
         phase.rateDelta = index === 0 ? "정상 ARP 기준선" : index === 1 ? "LAN 스캔 증가" : index === 4 ? "복구 후 안정화" : "위조 ARP Reply 주입";
         phase.sensorDelta = phase.severity === "resolved" ? "정적 ARP · DAI 적용" : "LAN ARP 감시 · 학습 예시";
+        return;
+      }
+      if (scenario.wpsLearning) {
+        phase.aps = scenario.wpsLearning.aps;
+        phase.sensor = phase.severity === "resolved" ? "WPS 잠금" : phase.severity === "critical" ? "PSK 노출" : phase.severity === "high" ? "S6 탐지" : "감시 중";
+        phase.apsDelta = "WPS ON 1개 · WPS OFF 1개";
+        phase.alertsDelta = phase.alerts === 0
+          ? (phase.severity === "resolved" ? "WPS 잠금·차단 완료" : "WSC_NACK 없음")
+          : `S6 · 반복 NACK / M5~M8 경고 ${phase.alerts}건`;
+        phase.rateDelta = index === 0 ? "정상 기준선 (시도 0)" : index === 1 ? "wash 스캔 관측" : index === 4 ? "WPS 잠금 후 안정화" : "EAP-WSC 교환 급증";
+        phase.sensorDelta = phase.severity === "resolved" ? "AP Setup Locked=1" : "EAP-WSC S6 감시 · 학습 예시";
         return;
       }
       phase.aps = typeof phase.aps === "number" ? phase.aps : scenario.baseAps;

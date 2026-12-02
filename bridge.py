@@ -128,7 +128,7 @@ ALLOWED_COMMANDS = [
     {"label": "패킷 캡처", "alias": "capture", "prefix": "bash beacon_flood/et_capture.sh", "group": "탐지",
      "allow_args": True, "root": True, "background": True, "desc": "관리 프레임 몇 초 캡처 → pcap 저장 (CAP_SECS/CAP_CHANNEL env)"},
     {"label": "오프라인 PCAP 탐지", "alias": "detect", "prefix": "python3 detector/et_detector.py", "group": "탐지",
-     "allow_args": True, "root": True, "desc": "pcap 분석으로 Evil Twin·Beacon Flood·KARMA(S5) 탐지 (Beacon Flood/KARMA에서는 인자 없이 최신 세션 자동 분석)"},
+     "allow_args": True, "root": True, "desc": "pcap 분석으로 Evil Twin·Beacon Flood·KARMA(S5)·WPS(S6) 탐지 (최신 세션 자동 분석 지원)"},
     {"label": "공격 중지", "alias": "stop", "prefix": "bash et_stop.sh", "group": "조회",
      "allow_args": True, "root": True, "desc": "실행 중인 공격 중지 (stop all = 피해 AP까지)"},
     {"label": "무선 인터페이스", "alias": "iface", "prefix": "iw dev", "group": "조회",
@@ -360,6 +360,12 @@ def _latest_scenario_capture(scenario):
             cli_pcap = os.path.join(LOG_DIR, "practice", cli_live["id"], "private", "radio.pcapng")
             if os.path.isfile(cli_pcap):
                 return cli_pcap
+    elif scenario == "wps":
+        cli_live = read_cli_wps_live()
+        if isinstance(cli_live, dict) and cli_live.get("id"):
+            cli_pcap = os.path.join(LOG_DIR, "practice", cli_live["id"], "private", "radio.pcapng")
+            if os.path.isfile(cli_pcap):
+                return cli_pcap
     captures = sorted(glob.glob(os.path.join(LOG_DIR, "capture_*.pcap")), key=os.path.getmtime, reverse=True)
     if captures:
         return captures[0]
@@ -384,8 +390,8 @@ def run_command(cmd, *, scenario=None):
         return {"ok": False, "command": cmd, "error": "빈 명령입니다."}
     if cmd.startswith("session "):
         tokens = cmd.split()
-        if len(tokens) != 2 or tokens[1] not in ("start", "attack", "stop-attack", "probe-test", "stop"):
-            return {"ok": False, "error": "session start|attack|stop-attack|probe-test|stop 만 지원합니다."}
+        if len(tokens) != 2 or tokens[1] not in ("start", "attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "stop"):
+            return {"ok": False, "error": "session start|attack|stop-attack|probe-test|pin-test|lock-wps|stop 만 지원합니다."}
         return practice_command(tokens[1], scenario)
     cmd = _resolve_alias(cmd)  # 별칭(scan/attack/…)을 실제 명령으로 변환
     for ch in _FORBIDDEN_CHARS:
@@ -413,7 +419,7 @@ def run_command(cmd, *, scenario=None):
     if tuple(tokens) in starters:
         if scenario != starters[tuple(tokens)]:
             return {"ok": False, "error": "명령과 선택한 실습이 다릅니다."}
-        if scenario in ("arp-spoofing", "karma") and _PRACTICE is not None and _PRACTICE.active() and _PRACTICE.scenario == scenario:
+        if scenario in ("arp-spoofing", "karma", "wps") and _PRACTICE is not None and _PRACTICE.active() and _PRACTICE.scenario == scenario:
             return practice_command("attack", scenario)
         return practice_command("start", scenario)
     if scenario == "evil-twin" and tokens == ["bash", "evil_twin/lab_victim_ap.sh"]:
@@ -429,10 +435,10 @@ def run_command(cmd, *, scenario=None):
             return {"ok": False, "error": "실행 중인 세션의 배정/캡처를 변경할 수 없습니다. session stop 으로 전체 종료하세요."}
     is_detector = tokens[:2] == ["python3", "detector/et_detector.py"]
     if is_detector:
-        if scenario in ("beacon-flood", "karma") and (len(tokens) == 2 or tokens[2:] == ["--latest"]):
+        if scenario in ("beacon-flood", "karma", "wps") and (len(tokens) == 2 or tokens[2:] == ["--latest"]):
             pcap_path = _latest_scenario_capture(scenario)
             if not pcap_path:
-                label = "Beacon Flood" if scenario == "beacon-flood" else "KARMA"
+                label = {"beacon-flood": "Beacon Flood", "karma": "KARMA", "wps": "WPS"}.get(scenario, scenario)
                 return {"ok": False, "command": cmd,
                         "error": f"분석할 {label} 캡처 파일이 없습니다. 먼저 세션을 시작하거나 capture를 실행하세요."}
             tokens = ["python3", "detector/et_detector.py", pcap_path, "--scenario", scenario]
@@ -521,8 +527,9 @@ def read_detections(*, scenario=None, include_association=False):
         "findings": data.get("findings") or [],
         "beacon_timeline": data.get("beacon_timeline"),
         "karma_timeline": data.get("karma_timeline"),
+        "wps_timeline": data.get("wps_timeline"),
     }
-    if scenario in ("beacon-flood", "karma") and isinstance(data.get("capture_source"), dict):
+    if scenario in ("beacon-flood", "karma", "wps") and isinstance(data.get("capture_source"), dict):
         detections["capture_source"] = data["capture_source"]
     if include_association:
         detections["association_timeline"] = data.get("association_timeline")
@@ -661,6 +668,126 @@ def read_cli_karma_live():
         errors.append("CLI 가상 KARMA 프로세스가 정리 없이 종료됐습니다. 'sudo python3 -m practice.karma_lab --cleanup'으로 상태를 확인하세요.")
         data["errors"] = errors
     return data
+
+
+def read_cli_wps_live():
+    path = os.path.join(LOG_DIR, "scenarios", "wps", "wps_live.json")
+    data = _read_json_file(path)
+    if not isinstance(data, dict) or data.get("scenario") != "wps":
+        return None
+    if data.get("active") and not _pid_alive(data.get("pid")):
+        data = dict(data)
+        data["active"] = False
+        data["status"] = "failed"
+        errors = list(data.get("errors") or [])
+        errors.append("CLI 가상 WPS 프로세스가 정리 없이 종료됐습니다. 'sudo python3 -m practice.wps_lab --cleanup'으로 상태를 확인하세요.")
+        data["errors"] = errors
+    return data
+
+
+def wps_practice_live_data(session):
+    """Project live WPS packet session into summary, events, and S6 detections."""
+    evidence = session.get("evidence") or {}
+    attack_status = session.get("attack_status", "idle")
+    roles = session.get("roles") or []
+    tx_iface = next((role.get("name") for role in roles if role.get("role") == "transmitter"), None)
+    radio_iface = next((role.get("name") for role in roles if role.get("role") == "radio"), None)
+    iface_label = f"{tx_iface} / {radio_iface}" if tx_iface and radio_iface else (tx_iface or radio_iface)
+    wps_aps = evidence.get("wps_aps") or []
+    actors = evidence.get("actors") or []
+    suspects = [a for a in actors if a.get("verdict") != "normal"]
+    credentials = evidence.get("credentials") or []
+    effective_attack = "running" if (attack_status == "running" or (session.get("active") and suspects)) else attack_status
+
+    target_ssid = evidence.get("target_ssid") or (wps_aps[0].get("ssid") if wps_aps else "")
+    target_bssid = evidence.get("target_bssid") or (wps_aps[0].get("bssid") if wps_aps else None)
+    summary = {
+        "scenario": "wps",
+        "status": session.get("status") if session.get("status") in ("failed", "finished", "stopping") else effective_attack,
+        "essid": f"{target_ssid} (WPS 시도 {evidence.get('total_attempts', 0)}회)" if target_ssid else "WPS 관측",
+        "bssid": target_bssid or "(WPS AP 탐색 중)",
+        "channel": next((ap.get("channel") for ap in wps_aps if ap.get("channel") is not None), None),
+        "interface": iface_label,
+        "dos_method": "WPS PIN (EAP-WSC)" if effective_attack == "running" else ("중지됨" if effective_attack == "stopped" else "미시작"),
+        "elapsed_seconds": max(0, int((session.get("updated", 0) - session.get("started", 0)) / 1000)),
+        "connected_clients": len(actors),
+        "credentials_captured": len(credentials) if credentials else (1 if evidence.get("pin_cracked") else 0),
+    }
+    events = [
+        {
+            "type": "packet_observation",
+            "timestamp": datetime.fromtimestamp(ev["time"] / 1000, timezone.utc).isoformat() if ev.get("time") else "",
+            "data": {"text": ev.get("text", ""), "ref": ev.get("ref") or ""},
+        }
+        for ev in evidence.get("events", [])
+    ]
+    actor_by_bssid = {}
+    for a in actors:
+        b = (a.get("bssid") or "").lower()
+        cur = actor_by_bssid.get(b)
+        if cur is None or a.get("attempts", 0) > cur.get("attempts", 0):
+            actor_by_bssid[b] = a
+
+    ap_table = []
+    for ap in evidence.get("aps") or []:
+        b_low = (ap.get("bssid") or "").lower()
+        act = actor_by_bssid.get(b_low)
+        verdict = act.get("verdict") if act else "normal"
+        status_label = "공격중" if verdict == "attack" else ("의심" if verdict == "suspect" else "정상")
+        score = (
+            round(min(1.0, 0.55 + 0.06 * act.get("attempts", 0) + (0.15 if act.get("pin_cracked") else 0.0)), 2)
+            if act and verdict == "attack" else (0.45 if verdict == "suspect" else 0.0)
+        )
+        ap_table.append({
+            "ssid": ap.get("ssid") or "<hidden>",
+            "bssid": (ap.get("bssid") or "").upper(),
+            "channel": ap.get("channel"),
+            "rssi": ap.get("rssi"),
+            "enc": ap.get("security") or "RSN",
+            "status": status_label,
+            "score": score,
+            "signals": {"S6_wps": verdict != "normal"},
+            "wps_enabled": bool(ap.get("wps_enabled")),
+            "wps_locked": bool(ap.get("wps_locked")),
+        })
+
+    findings = [
+        {
+            "type": "WPS Attack",
+            "severity": "HIGH" if a.get("verdict") == "attack" else "MEDIUM",
+            "suspect_bssid": (a.get("bssid") or "").upper(),
+            "attacker_mac": (a.get("peer") or "").upper(),
+            "ssid": a.get("ssid") or target_ssid or "<hidden>",
+            "count": a.get("attempts", 0),
+            "attempts": a.get("attempts", 0),
+            "nacks": (a.get("nack_count", 0) + a.get("eap_fail_count", 0)),
+            "max_stage": a.get("max_stage") or "—",
+            "lockout_seen": bool(a.get("lockout_seen")),
+            "pin_cracked": bool(a.get("pin_cracked")),
+        }
+        for a in suspects
+    ]
+    detections = {
+        "source": "practice",
+        "ap_table": ap_table,
+        "findings": findings,
+        "wps_timeline": {
+            "wps_aps": wps_aps,
+            "actors": actors,
+            "exchanges": evidence.get("exchanges") or [],
+            "metrics": {
+                "wps_ap_count": len(wps_aps),
+                "total_attempts": evidence.get("total_attempts", 0),
+                "total_nacks": evidence.get("total_nacks", 0),
+                "suspect_actors": len(suspects),
+                "max_stage": evidence.get("max_stage", "미관측"),
+                "lockout_detected": bool(evidence.get("lockout_detected")),
+                "first_half_cracked": bool(evidence.get("first_half_cracked")),
+                "pin_cracked": bool(evidence.get("pin_cracked")),
+            },
+        },
+    }
+    return summary, events, detections
 
 
 def karma_practice_live_data(session):
@@ -895,6 +1022,33 @@ def build_state(scenario=None):
                 "practice": karma_session,
                 "detections": detections,
             }
+    if show_host and scenario == "wps":
+        cli_live = read_cli_wps_live()
+        wps_session = None
+        if practice and practice.get("active"):
+            wps_session = practice
+        elif cli_live and cli_live.get("active"):
+            wps_session = cli_live
+        elif practice and cli_live:
+            wps_session = practice if practice.get("updated", 0) >= cli_live.get("updated", 0) else cli_live
+        else:
+            wps_session = practice or cli_live
+        if wps_session:
+            summary, events, detections = wps_practice_live_data(wps_session)
+            offline = read_detections(scenario="wps", include_association=not REPORT_ONLY)
+            if offline.get("capture_source"):
+                detections["capture_source"] = offline["capture_source"]
+            if not detections["ap_table"] and offline.get("ap_table"):
+                detections["ap_table"] = offline["ap_table"]
+                detections["findings"] = offline.get("findings") or []
+            return {
+                "scenario": scenario,
+                "status": wps_session.get("status"),
+                "summary": summary,
+                "events": events,
+                "practice": wps_session,
+                "detections": detections,
+            }
     summary = read_summary(scenario) if show_host else None
     return {
         "scenario": scenario,
@@ -983,7 +1137,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < length <= 1024:
                     raise ValueError("invalid request size")
                 payload = json.loads(self.rfile.read(length))
-                if not isinstance(payload, dict) or payload.get("action") not in ("start", "attack", "stop-attack", "probe-test", "stop"):
+                if not isinstance(payload, dict) or payload.get("action") not in ("start", "attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "stop"):
                     raise ValueError("invalid action")
                 self._send_json(practice_command(payload["action"], payload.get("scenario")))
             except (ValueError, TypeError, OSError) as exc:

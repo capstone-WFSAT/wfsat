@@ -2907,12 +2907,15 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
 .arp-rel-symbol.status-attack { border-color: rgba(255, 93, 115, 0.42); background: var(--red-soft); color: var(--red); }
 .arp-rel-symbol.status-defense { border-color: rgba(62, 214, 161, 0.36); background: var(--green-soft); color: var(--green); }
 
-.arp-learning-panel {
+.arp-learning-panel,
+.wps-learning-panel {
   padding: clamp(14px, 3vw, 18px);
 }
 
-.arp-learning-panel > * { margin-block: 0; }
-.arp-learning-panel > * + * { margin-block-start: 12px; }
+.arp-learning-panel > *,
+.wps-learning-panel > * { margin-block: 0; }
+.arp-learning-panel > * + *,
+.wps-learning-panel > * + * { margin-block-start: 12px; }
 
 .arp-summary-grid {
   display: grid;
@@ -3145,6 +3148,7 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
   font-weight: 900;
 }
 
+.arp-cache-card.state-warning,
 .karma-responder-card.state-warning {
   border-color: rgba(255, 200, 87, 0.38);
   background: rgba(255, 200, 87, 0.06);
@@ -3214,7 +3218,8 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
 }
 
 #karmaGuideCommand,
-#beaconGuideCommand {
+#beaconGuideCommand,
+#wpsGuideCommand {
   display: block;
   padding: 10px;
   margin: 12px 0;
@@ -3225,6 +3230,140 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
 }
 
 #karmaGuideCommand[hidden],
-#beaconGuideCommand[hidden] {
+#beaconGuideCommand[hidden],
+#wpsGuideCommand[hidden] {
   display: none;
+}
+
+/* =========================================================
+ * WPS 학습 PIN 분할 비교 카드 · 실시간 실습 패널
+ * ========================================================= */
+.wps-sig-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.wps-pin-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) auto minmax(0, 1.1fr) auto minmax(0, 0.8fr);
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 10px;
+}
+
+.wps-pin-part {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(6, 22, 38, 0.56);
+  text-align: center;
+}
+
+.wps-pin-part small {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.wps-pin-part code {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.wps-pin-part span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.wps-pin-part.state-testing {
+  border-color: rgba(255, 200, 87, 0.55);
+  background: rgba(255, 200, 87, 0.09);
+}
+
+.wps-pin-part.state-testing code {
+  color: var(--yellow);
+}
+
+.wps-pin-part.state-cracked {
+  border-color: rgba(255, 93, 115, 0.6);
+  background: rgba(255, 93, 115, 0.12);
+}
+
+.wps-pin-part.state-cracked code {
+  color: var(--red);
+}
+
+.wps-pin-part.state-locked {
+  border-color: rgba(62, 214, 161, 0.45);
+  background: rgba(62, 214, 161, 0.09);
+}
+
+.wps-pin-part.state-locked code {
+  color: var(--green);
+}
+
+.wps-pin-plus {
+  color: var(--muted);
+  font-weight: 900;
+  font-size: 14px;
+}
+
+.wps-m-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.wps-m-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(145, 168, 188, 0.08);
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.wps-m-pill.is-active {
+  border-color: rgba(52, 200, 255, 0.42);
+  background: rgba(52, 200, 255, 0.12);
+  color: var(--cyan);
+}
+
+.wps-m-pill.is-nack {
+  border-color: rgba(255, 200, 87, 0.55);
+  background: rgba(255, 200, 87, 0.16);
+  color: var(--yellow);
+}
+
+.wps-m-pill.is-cracked {
+  border-color: rgba(255, 93, 115, 0.55);
+  background: rgba(255, 93, 115, 0.16);
+  color: var(--red);
+}
+
+.wps-m-pill.is-locked {
+  border-color: rgba(62, 214, 161, 0.42);
+  background: rgba(62, 214, 161, 0.1);
+  color: var(--green);
+}
+
+@media (max-width: 720px) {
+  .wps-pin-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wps-pin-plus {
+    display: none;
+  }
 }

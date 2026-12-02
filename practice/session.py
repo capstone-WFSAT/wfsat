@@ -23,7 +23,8 @@ from practice.arp_network import ARP_BPF_FILTER, ArpNetwork, CLIENT_GATEWAY, CLI
 from practice.devices import DevicePool
 from practice.evil_lab import EvilVirtualLab, hwsim_available
 from practice.karma_lab import DEFAULT_PNL_SSIDS, KarmaVirtualLab, make_probe_test_ssids, send_scapy_probe_requests
-from practice.packets import ARP_FIELDS, ARP_REQUIRED, ArpEvidence, Evidence, FIELDS, KarmaEvidence, REQUIRED, decode
+from practice.wps_lab import DEFAULT_ESSID as DEFAULT_WPS_ESSID, DEFAULT_LAB_PIN as DEFAULT_WPS_PIN, WpsVirtualLab
+from practice.packets import ARP_FIELDS, ARP_REQUIRED, ArpEvidence, Evidence, FIELDS, KarmaEvidence, REQUIRED, WpsEvidence, decode
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENARIOS = {
@@ -50,11 +51,14 @@ class Session:
             self.evidence = ArpEvidence(started=now())
         elif scenario == "karma":
             self.evidence = KarmaEvidence(started=now())
+        elif scenario == "wps":
+            self.evidence = WpsEvidence(started=now())
         else:
             self.evidence = Evidence(started=now())
         self.arp_net = None
         self.evil_lab = None
         self.karma_lab = None
+        self.wps_lab = None
         self.virtual = False
         self.nat_enabled = True
         self.processes, self.logs, self.ready = {}, {}, {}
@@ -186,6 +190,7 @@ class Session:
         self.uplink = os.environ.get("LAB_UPLINK") or next(iter(sorted(uplinks)), "")
         use_virtual_evil = False
         use_virtual_karma = False
+        use_virtual_wps = False
         if self.scenario == "evil-twin":
             mode = os.environ.get("WFSAT_EVIL_VIRTUAL", "auto").strip().lower()
             if mode in ("1", "true", "yes", "on"):
@@ -222,6 +227,24 @@ class Session:
                         use_virtual_karma = True
                 except (RuntimeError, OSError, ValueError):
                     pass
+        elif self.scenario == "wps":
+            mode = os.environ.get("WFSAT_WPS_VIRTUAL", "auto").strip().lower()
+            if mode in ("1", "true", "yes", "on"):
+                use_virtual_wps = True
+            elif mode == "auto":
+                try:
+                    existing = self.pool.hw.devices()
+                    excluded_phy = {d.phy for d in existing if d.name in uplinks}
+                    counts = {d.phy: sum(x.phy == d.phy for x in existing) for d in existing}
+                    idle_count = sum(
+                        1 for d in existing
+                        if d.phy not in excluded_phy and d.mode in ("managed", "monitor")
+                        and counts[d.phy] == 1 and not any(a.get("scope") == "global" for a in d.addresses or [])
+                    )
+                    if idle_count < len(SCENARIOS["wps"]) and hwsim_available():
+                        use_virtual_wps = True
+                except (RuntimeError, OSError, ValueError):
+                    pass
         if use_virtual_evil:
             self.virtual = True
             if self.uplink not in uplinks or not shutil.which("iptables"):
@@ -244,6 +267,15 @@ class Session:
             pnl_ssids = tuple(s.strip() for s in pnl_raw.split(",") if s.strip()) or DEFAULT_PNL_SSIDS
             self.karma_lab = KarmaVirtualLab(channel=self.channel, pnl_ssids=pnl_ssids)
             self.karma_lab.create()
+        elif use_virtual_wps:
+            self.virtual = True
+            self.nat_enabled = False
+            self.wps_lab = WpsVirtualLab(
+                channel=self.channel,
+                essid=os.environ.get("WPS_ESSID", DEFAULT_WPS_ESSID),
+                ap_pin=os.environ.get("WPS_LAB_PIN", DEFAULT_WPS_PIN),
+            )
+            self.wps_lab.create()
         elif self.scenario == "evil-twin" and self.uplink not in uplinks:
             raise RuntimeError("기본 라우트가 있는 별도 인터넷 업링크가 필요합니다.")
         elif self.scenario == "karma" and (self.uplink not in uplinks or not shutil.which("iptables")):
@@ -255,7 +287,9 @@ class Session:
             [self.evil_lab.roles[r]["name"] for r in SCENARIOS["evil-twin"]]
             if self.evil_lab is not None else
             [self.karma_lab.roles[r]["name"] for r in SCENARIOS["karma"]]
-            if self.karma_lab is not None else None
+            if self.karma_lab is not None else
+            [self.wps_lab.roles[r]["name"] for r in SCENARIOS["wps"]]
+            if self.wps_lab is not None else None
         )
         self.roles = self.pool.allocate(SCENARIOS[self.scenario], only_names=only_names)
         for role in self.roles:
@@ -293,6 +327,24 @@ class Session:
                 self.evidence.require_directed_probe = False
                 self.evidence.devices = {
                     role: {"iface": dev.name, "phy": dev.phy, "mac": dev.mac.lower(), "netns": "root", "pnl": []}
+                    for role, dev in self.roles.items()
+                }
+        elif self.scenario == "wps":
+            if self.wps_lab is not None:
+                self.evidence.target_bssid = self.wps_lab.roles["target_ap"]["mac"].lower()
+                self.evidence.devices = self.wps_lab.device_info()
+                self.evidence.require_wps_ap = True
+                self.wps_lab.start_target_ap(self.output / "private" / "target_ap", locked=False)
+                self.commands.append({
+                    "name": "virtual-wps-ap",
+                    "time": now(),
+                    "command": f"hostapd {self.wps_lab.roles['target_ap']['name']} (SSID={self.wps_lab.essid}, CH={self.channel}, WPS=2.0)",
+                })
+            else:
+                self.evidence.target_bssid = os.environ.get("WPS_BSSID", "").lower()
+                self.evidence.require_wps_ap = False
+                self.evidence.devices = {
+                    role: {"iface": dev.name, "phy": dev.phy, "mac": dev.mac.lower()}
                     for role, dev in self.roles.items()
                 }
         else:
@@ -349,6 +401,85 @@ class Session:
         self.launch("other-attack", ["bash", SCRIPTS["karma"]], env)
         self.attack_status = "running"
 
+    def start_wps_lab_exercise(self, *, pin_override=None):
+        target_bssid = (
+            self.evidence.target_bssid
+            or (self.evidence.baseline or {}).get("target_bssid")
+            or os.environ.get("WPS_BSSID", "")
+        )
+        env = dict(
+            os.environ,
+            interface=self.roles["transmitter"].name,
+            WFSAT_SESSION_ID=self.output.name,
+            WFSAT_LOG_DIR=str(self.output / "private" / "legacy"),
+            WPS_CHANNEL=str(self.channel),
+            WPS_BSSID=target_bssid,
+            WPS_PIXIE="0" if (self.wps_lab is not None or pin_override) else os.environ.get("WPS_PIXIE", "1"),
+        )
+        if pin_override:
+            env["WPS_PIN"] = str(pin_override)
+        self.launch("other-attack", ["bash", SCRIPTS["wps"]], env)
+        self.attack_status = "running"
+
+    def _sync_wps_legacy_events(self):
+        """Sync session-scoped JSONL event logs from private/legacy into WpsEvidence."""
+        legacy_dir = self.output / "private" / "legacy" / "scenarios" / "wps"
+        if not legacy_dir.is_dir():
+            return
+        for path in sorted(legacy_dir.glob("*.jsonl")):
+            try:
+                for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if not line.strip():
+                        continue
+                    ev = json.loads(line)
+                    if isinstance(ev, dict) and ev.get("type") == "credential_captured":
+                        data = ev.get("data") or {}
+                        ctype = data.get("credential_type")
+                        val = data.get("value")
+                        if ctype and val:
+                            self.evidence.record_credential(
+                                ctype, val, bssid=data.get("username_context", ""), timestamp=now(),
+                            )
+            except (OSError, ValueError):
+                continue
+
+    def _run_wps_pin_test(self):
+        if self.attack_status in ("starting", "running"):
+            self.stop_attack()
+        target_bssid = self.evidence.target_bssid or (self.evidence.baseline or {}).get("target_bssid") or ""
+        pin = (self.wps_lab.ap_pin if self.wps_lab is not None else "") or os.environ.get("WPS_TEST_PIN", "")
+        self.commands.append({
+            "name": "pin-test",
+            "time": now(),
+            "command": f"wps-enrollment-check (target={target_bssid or 'scan'})",
+        })
+        if self.evidence.baseline and not self.evidence.attack_at:
+            self.evidence.attack_at = now()
+        if self.wps_lab is not None and pin and target_bssid and shutil.which("wpa_supplicant") and shutil.which("wpa_cli"):
+            self.wps_lab.run_pin_enrollment(
+                self.roles["transmitter"].name,
+                self.output / "private" / "pin_test",
+                target_bssid=target_bssid,
+                pin=pin,
+            )
+            return
+        self.start_wps_lab_exercise(pin_override=pin or None)
+
+    def _run_wps_lock(self):
+        if self.wps_lab is None:
+            self.warnings.append("실기 AP의 WPS 잠금은 공유기 관리 페이지에서 직접 적용하세요.")
+            return
+        new_locked = not self.wps_lab.ap_locked
+        ok, detail = self.wps_lab.set_wps_locked(locked=new_locked)
+        self.evidence.devices = self.wps_lab.device_info()
+        self.commands.append({
+            "name": "lock-wps",
+            "time": now(),
+            "command": f"wps-ap-lock ({'locked' if new_locked else 'unlocked'})",
+        })
+        if not ok:
+            self.warnings.append(detail)
+
     def _run_karma_probe_test(self):
         ssids = make_probe_test_ssids(3)
         self.commands.append({
@@ -402,6 +533,14 @@ class Session:
             if self.scenario != "karma":
                 raise RuntimeError("통제 Probe 검증은 KARMA 시나리오에서만 지원합니다.")
             self._run_karma_probe_test()
+        elif action == "pin-test":
+            if self.scenario != "wps":
+                raise RuntimeError("유효 PIN 검증은 WPS 시나리오에서만 지원합니다.")
+            self._run_wps_pin_test()
+        elif action == "lock-wps":
+            if self.scenario != "wps":
+                raise RuntimeError("WPS 잠금 방어 적용은 WPS 시나리오에서만 지원합니다.")
+            self._run_wps_lock()
         elif action == "attack":
             if self.scenario == "arp-spoofing":
                 if self.attack_status in ("starting", "running"):
@@ -414,6 +553,12 @@ class Session:
                     raise RuntimeError("이미 KARMA 실습이 실행 중입니다.")
                 self.evidence.begin_attack(now())
                 self.start_karma_lab_exercise()
+                return
+            if self.scenario == "wps":
+                if self.attack_status in ("starting", "running"):
+                    raise RuntimeError("이미 WPS 실습이 실행 중입니다.")
+                self.evidence.begin_attack(now())
+                self.start_wps_lab_exercise()
                 return
             if self.scenario != "evil-twin" or self.attack_status in ("starting", "running"):
                 raise RuntimeError("이 세션에서 공격을 시작할 수 없는 상태입니다.")
@@ -458,6 +603,10 @@ class Session:
             victim_role = self.karma_lab.victim_role_dict(slot=len(roles) + 1)
             if victim_role:
                 roles = [*roles, victim_role]
+        elif self.wps_lab is not None:
+            ap_role = self.wps_lab.target_ap_role_dict(slot=len(roles) + 1)
+            if ap_role:
+                roles = [*roles, ap_role]
         data = {"id": self.output.name, "scenario": self.scenario, "source": "session", "virtual": self.virtual,
                 "status": self.status,
                 "cleanup_complete": self.cleanup_complete,
@@ -481,7 +630,7 @@ class Session:
             def controls():
                 for line in sys.stdin:
                     action = line.strip()
-                    if action in ("attack", "stop-attack", "probe-test", "stop"):
+                    if action in ("attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "stop"):
                         self.put(("command", action))
                 self.put(("command", "stop"))  # bridge exit / broken control pipe
             threading.Thread(target=controls, daemon=True).start()
@@ -499,6 +648,8 @@ class Session:
                         self.evidence.update_neighbors(self.arp_net.neighbor_snapshot(), timestamp=now())
                     else:
                         self.pool.verify()
+                    if self.scenario == "wps":
+                        self._sync_wps_legacy_events()
                     if (self.scenario == "karma" and self.attack_status == "running"
                             and "karma_ap" not in self.capture_started and self._iface_has_ipv4("at0")):
                         try:
@@ -508,7 +659,7 @@ class Session:
                     for name, proc in list(self.processes.items()):
                         if proc.poll() is not None:
                             if name == "other-attack" and proc.returncode == 0:
-                                if self.scenario in ("arp-spoofing", "karma"):
+                                if self.scenario in ("arp-spoofing", "karma", "wps"):
                                     self.processes.pop(name, None)
                                     self.attack_status = "stopped"
                                     continue
@@ -548,7 +699,7 @@ class Session:
 
     def _auto_analyze_offline(self):
         pcap = self.output / "private" / "radio.pcapng"
-        if self.scenario not in ("beacon-flood", "karma") or not pcap.is_file():
+        if self.scenario not in ("beacon-flood", "karma", "wps") or not pcap.is_file():
             return
         try:
             if pcap.stat().st_size == 0:
@@ -557,7 +708,7 @@ class Session:
             return
         log_root = self.output.parents[1] if len(self.output.parents) >= 2 else self.output.parent
         env = dict(os.environ, WFSAT_LOG_DIR=str(log_root))
-        label = "Beacon Flood" if self.scenario == "beacon-flood" else "KARMA"
+        label = {"beacon-flood": "Beacon Flood", "karma": "KARMA", "wps": "WPS"}.get(self.scenario, self.scenario)
         try:
             res = subprocess.run(
                 [sys.executable, str(ROOT / "detector" / "et_detector.py"), str(pcap),
@@ -594,6 +745,8 @@ class Session:
             self.evil_lab.stop_victim()
         if self.karma_lab is not None:
             self.karma_lab.stop_victim()
+        if self.wps_lab is not None:
+            self.wps_lab.stop_target_ap()
         if self.arp_net is not None:
             self.errors.extend(self.arp_net.close())
         self.errors.extend(self.pool.restore())
@@ -601,6 +754,8 @@ class Session:
             self.errors.extend(self.evil_lab.close())
         if self.karma_lab is not None:
             self.errors.extend(self.karma_lab.close())
+        if self.wps_lab is not None:
+            self.errors.extend(self.wps_lab.close())
         if self.saved_forward is not None:
             try:
                 Path("/proc/sys/net/ipv4/ip_forward").write_text(self.saved_forward)

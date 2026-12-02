@@ -254,9 +254,10 @@
   function renderMetrics(scenario, phase) {
     const beaconLearning = scenario.beaconLearning;
     const arpLearning = scenario.arpLearning;
-    elements.metricApsLabel.textContent = beaconLearning ? "관측된 BSSID" : arpLearning ? "관측된 LAN 호스트" : "관측된 AP";
-    elements.metricAlertsLabel.textContent = beaconLearning ? "의심 그룹" : arpLearning ? "ARP 매핑 충돌" : "위협 이벤트";
-    elements.metricRateLabel.textContent = beaconLearning ? "초당 Beacon 수" : arpLearning ? "ARP 프레임 수" : "패킷 처리량";
+    const wpsLearning = scenario.wpsLearning;
+    elements.metricApsLabel.textContent = beaconLearning ? "관측된 BSSID" : arpLearning ? "관측된 LAN 호스트" : wpsLearning ? "관측된 AP (WPS)" : "관측된 AP";
+    elements.metricAlertsLabel.textContent = beaconLearning ? "의심 그룹" : arpLearning ? "ARP 매핑 충돌" : wpsLearning ? "WPS 실패·탐지(S6)" : "위협 이벤트";
+    elements.metricRateLabel.textContent = beaconLearning ? "초당 Beacon 수" : arpLearning ? "ARP 프레임 수" : wpsLearning ? "EAP-WSC 프레임" : "패킷 처리량";
     elements.metricRateUnit.textContent = beaconLearning ? " 개/초" : " pkt/s";
     elements.metricAps.textContent = phase.aps;
     elements.metricApsDelta.textContent = phase.apsDelta;
@@ -488,7 +489,7 @@
     const rect = canvas.getBoundingClientRect();
     const beaconLearning = scenario.beaconLearning;
     const { baselineSeries, observedSeries } = createTrafficSeries(scenario, state.phaseIndex);
-    elements.chartHeading.textContent = beaconLearning ? "초별 Beacon 수 변화" : scenario.arpLearning ? "ARP 프레임 변화" : "패킷 변화";
+    elements.chartHeading.textContent = beaconLearning ? "초별 Beacon 수 변화" : scenario.arpLearning ? "ARP 프레임 변화" : scenario.wpsLearning ? "EAP-WSC 프레임 변화" : "패킷 변화";
     elements.chartSummary.textContent = beaconLearning
       ? `${scenario.title} 학습용 예시. 정상 구간 평균 약 ${baselineSeries[0]}개/초, ${phase.rateDelta} ${phase.rate}개/초입니다.`
       : `${scenario.title} ${phase.label}: 정상 기준선 ${scenario.phases[0].rate} 패킷/초, 현재 ${phase.rate} 패킷/초입니다.`;
@@ -773,13 +774,74 @@
     `, `${data.headline}. 응답 BSSID ${data.responderBssid}. ${data.note || ""}`);
   }
 
+  function renderWpsPin(signature, data) {
+    const status = data.status || "normal";
+    const metaHtml = (data.meta || []).map((item) => `<span class="arp-meta-pill">${escapeHtml(item)}</span>`).join("");
+    const halves = data.pinHalves || { first: "????", second: "???", checksum: "?", firstState: "idle", secondState: "idle" };
+    const stages = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8"];
+    const activeStage = Number(data.activeStage || 0);
+    const nackAt = data.nackAt || null;
+    const stagePills = stages.map((m, idx) => {
+      const n = idx + 1;
+      let cls = "is-idle";
+      if (data.locked) cls = "is-locked";
+      else if (nackAt && n === nackAt) cls = "is-nack";
+      else if (n <= activeStage) cls = n >= 5 ? "is-cracked" : "is-active";
+      const suffix = nackAt && n === nackAt ? " → NACK" : n === 4 ? " (앞4)" : n === 6 ? " (뒤3)" : n === 8 ? " (PSK)" : "";
+      return `<span class="wps-m-pill ${cls}">${m}${suffix}</span>`;
+    }).join("");
+
+    const cardState = status === "attack" ? "poisoned" : status === "defense" ? "protected" : status === "warning" ? "warning" : "normal";
+    const lockBadge = data.locked ? "AP Setup Locked = 1" : "Locked = 0 (허용)";
+
+    setSignatureBody(signature.title, `
+      <div class="arp-route-bar status-${escapeHtml(status)}">
+        <div class="arp-route-main">
+          <span class="arp-route-badge status-${escapeHtml(status)}">${escapeHtml(data.badge || "")}</span>
+          <strong class="arp-route-path">${escapeHtml(data.headline || "")}</strong>
+        </div>
+        <div class="arp-route-meta">${metaHtml}</div>
+      </div>
+      <div class="wps-sig-grid">
+        <article class="ap-card arp-cache-card state-${cardState}">
+          <header class="ap-card-head">
+            <strong>8자리 PIN 분할 검증 구조 (10⁴ + 10³ = 11,000)</strong>
+            <span class="arp-state-chip state-${data.locked ? "protected" : cardState}">${escapeHtml(lockBadge)}</span>
+          </header>
+          <div class="wps-pin-split" aria-label="WPS 8자리 PIN 분할 구조">
+            <div class="wps-pin-part state-${escapeHtml(halves.firstState || "idle")}">
+              <small>앞 4자리 (M4 검증)</small>
+              <code class="mono">${escapeHtml(halves.first)}</code>
+              <span>최대 10,000회</span>
+            </div>
+            <span class="wps-pin-plus" aria-hidden="true">+</span>
+            <div class="wps-pin-part state-${escapeHtml(halves.secondState || "idle")}">
+              <small>뒤 3자리 (M6 검증)</small>
+              <code class="mono">${escapeHtml(halves.second)}</code>
+              <span>최대 1,000회</span>
+            </div>
+            <span class="wps-pin-plus" aria-hidden="true">+</span>
+            <div class="wps-pin-part is-checksum state-${escapeHtml(halves.secondState || "idle")}">
+              <small>체크섬 1자리</small>
+              <code class="mono">${escapeHtml(halves.checksum)}</code>
+              <span>자동 계산</span>
+            </div>
+          </div>
+          <p class="arp-owner-sub">WPA2 PSK 상태: <strong>${escapeHtml(data.pskStatus || "—")}</strong></p>
+          <div class="wps-m-strip" aria-label="EAP-WSC M1부터 M8 진행 단계">${stagePills}</div>
+        </article>
+      </div>
+    `, `${data.headline}. 앞 4자리 ${halves.first}, 뒤 3자리 ${halves.second}, 체크섬 ${halves.checksum}. ${data.pskStatus}. ${data.note || ""}`);
+  }
+
   function renderSignature(scenario) {
     const signature = scenario.signature;
     const panel = elements.signaturePanel;
     const renderers = {
       "ap-compare": renderApCompare,
       "arp-cache": renderArpCache,
-      "karma-probe": renderKarmaProbe
+      "karma-probe": renderKarmaProbe,
+      "wps-pin": renderWpsPin
     };
     const data = signature && Array.isArray(signature.phases) ? signature.phases[state.phaseIndex] : null;
     const renderer = signature ? renderers[signature.type] : null;
@@ -913,6 +975,7 @@
     renderAssociationExample(scenario);
     renderBeaconLearningExample(scenario);
     renderArpLearningExample(scenario);
+    renderWpsLearningExample(scenario);
     for (const panel of document.querySelectorAll("[data-live-scenarios]")) {
       panel.hidden = !panel.dataset.liveScenarios.split(" ").includes(scenario.id);
     }
@@ -956,6 +1019,32 @@
           <td>${escapeHtml(item.kind)}</td>
           <td>${escapeHtml(item.target)}</td>
           <td class="mono">${escapeHtml(item.mac)}</td>
+          <td><span class="detect-verdict detect-tone-${escapeHtml(tone)}">${escapeHtml(item.verdict)}</span></td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  function renderWpsLearningExample(scenario) {
+    const panel = $("wpsLearningPanel");
+    const tbody = $("wpsLearningRows");
+    if (!panel || !tbody) return;
+    const example = scenario.wpsLearning;
+    panel.hidden = !example;
+    if (panel.hidden) return;
+
+    const frames = (example.frames || []).filter(({ phase }) => phase <= state.phaseIndex);
+    tbody.innerHTML = frames.map((item) => {
+      const tone = item.tone || "normal";
+      const rowClass = tone === "attack" ? ' class="detect-tone-attack"' : "";
+      const stepLabel = `${item.phase + 1}단계 · ${scenario.phases[item.phase].label}`;
+      return `
+        <tr${rowClass}>
+          <td>${escapeHtml(stepLabel)}</td>
+          <th scope="row">${escapeHtml(item.time)}</th>
+          <td><code>${escapeHtml(item.msg)}</code></td>
+          <td>${escapeHtml(item.direction)}</td>
+          <td>${escapeHtml(item.detail)}</td>
           <td><span class="detect-verdict detect-tone-${escapeHtml(tone)}">${escapeHtml(item.verdict)}</span></td>
         </tr>
       `;
@@ -1095,6 +1184,7 @@
   const evilPractice = window.WFSATEvilPractice;
   const arpPractice = window.WFSATArpPractice;
   const karmaPractice = window.WFSATKarmaPractice;
+  const wpsPractice = window.WFSATWpsPractice;
 
   (function initLiveMode() {
     const LIVE_ENDPOINT = "/api/state";
@@ -1247,7 +1337,8 @@
           sig.S2_twin_bssid ? "S2" : null,
           sig.S3_downgrade ? "S3" : null,
           sig.S4_beacon_flood ? (isBeaconFlood ? "S4" : "BF") : null,
-          sig.S5_karma ? "S5" : null
+          sig.S5_karma ? "S5" : null,
+          sig.S6_wps ? "S6" : null
         ].filter(Boolean).join(" ") || "—";
         const score = (typeof ap.score === "number") ? ap.score.toFixed(2) : (ap.score || "—");
         return `<tr class="detect-tone-${tone}">
@@ -1274,6 +1365,7 @@
       evilPractice.render(document, evilSession, practiceEnabled, practiceBusy);
       arpPractice?.render(document, practiceSession, practiceEnabled, practiceBusy);
       karmaPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
+      wpsPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
     }
     let previousAssociationTimeline = "";
 
@@ -1645,8 +1737,8 @@
       "bash evil_twin/lab_victim_ap.sh", "bash evil_twin/et_scan.sh",
       "bash evil_twin/et_sniffing_attack.sh", "python3 detector/et_detector.py",
       "bash beacon_flood/et_beacon_flood.sh", "bash beacon_flood/et_capture.sh",
-      "bash karma/et_karma_attack.sh",
-      "session start", "session attack", "session probe-test", "session stop-attack", "session stop"
+      "bash karma/et_karma_attack.sh", "bash wps/et_wps_attack.sh",
+      "session start", "session attack", "session probe-test", "session pin-test", "session lock-wps", "session stop-attack", "session stop"
     ];
     const ranStepsByScenario = new Map();
 
@@ -1774,6 +1866,7 @@
       evilPractice.render(document, evilSession, practiceEnabled, practiceBusy);
       arpPractice?.render(document, practiceSession, practiceEnabled, practiceBusy);
       karmaPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
+      wpsPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       const beaconAnalyzeBtn = $("beaconAnalyzeBtn");
       if (beaconAnalyzeBtn) {
         beaconAnalyzeBtn.disabled = practiceBusy || !practiceEnabled || !!commandInfo?.report_only;
@@ -1781,6 +1874,10 @@
       const karmaAnalyzeBtn = $("karmaAnalyzeBtn");
       if (karmaAnalyzeBtn) {
         karmaAnalyzeBtn.disabled = practiceBusy || !practiceEnabled || !!commandInfo?.report_only;
+      }
+      const wpsAnalyzeBtn = $("wpsAnalyzeBtn");
+      if (wpsAnalyzeBtn) {
+        wpsAnalyzeBtn.disabled = practiceBusy || !practiceEnabled || !!commandInfo?.report_only;
       }
     }
     document.addEventListener("wfsat:practicestate", updateNormalApControls);
@@ -1792,10 +1889,15 @@
       if ($("karmaAnalyzeBtn").disabled) return;
       runCommand("detect");
     });
+    $("wpsAnalyzeBtn")?.addEventListener("click", () => {
+      if ($("wpsAnalyzeBtn").disabled) return;
+      runCommand("detect");
+    });
     for (const [id, action] of [
       ["evilApReset", "stop"],
       ["arpStartBtn", "start"], ["arpAttackBtn", "attack"], ["arpStopAttackBtn", "stop-attack"], ["arpStopBtn", "stop"],
       ["karmaStartBtn", "start"], ["karmaAttackBtn", "attack"], ["karmaProbeTestBtn", "probe-test"], ["karmaStopAttackBtn", "stop-attack"], ["karmaStopBtn", "stop"],
+      ["wpsStartBtn", "start"], ["wpsAttackBtn", "attack"], ["wpsPinTestBtn", "pin-test"], ["wpsLockBtn", "lock-wps"], ["wpsStopAttackBtn", "stop-attack"], ["wpsStopBtn", "stop"],
       ["practiceStart", "start"], ["practiceStop", "stop"]
     ]) {
       $(id)?.addEventListener("click", () => {
@@ -2022,11 +2124,67 @@
       }
     ];
 
+    // ── 트랙 5: WPS (가상 WPS AP 자동 지원) ──────────────
+    const STEPS_WPS = [
+      {
+        key: "start", stage: "setup", name: "WPS AP·캡처 준비",
+        title: "① WPS 세션 시작 (가상 WPS AP + 무선 캡처)",
+        desc: "유휴 어댑터가 없으면 mac80211_hwsim 3라디오로 격리된 hostapd WPS 2.0 AP(WPS_Lab_AP)와 tshark 캡처를 자동 구성합니다. (Kali CLI: sudo python3 -m practice.wps_lab)",
+        actions: [{ cmd: "session start", desc: "WPS 실습 세션 + 가상 WPS AP + 캡처 시작" }],
+        status: () => practiceSession?.scenario === "wps" && practiceSession?.active ? "무선 캡처 실행 중 · WPS Beacon 정상 기준 확보 대기" : "아직 시작 전입니다.",
+        done: () => !!(practiceSession?.scenario === "wps" && practiceSession?.evidence?.baseline)
+      },
+      {
+        key: "attack", stage: "attack", name: "PIN 시도 실행",
+        title: "② WPS PIN 반복 시도 실행 (S6 관측)",
+        desc: "정상 WPS 기준(시도 0회 · Locked=0)이 확보되면 대상 WPS AP에 PIN 인증 시도를 시작해 M1~M4 및 WSC_NACK 반복 폭증을 관측합니다.",
+        actions: [{ cmd: "session attack", desc: "WPS PIN 반복 시도 시작 (S6 관측)" }],
+        status: () => "정상 WPS 기준 확보 완료 · session attack 으로 PIN 시도를 시작하세요.",
+        done: () => !!(practiceSession?.scenario === "wps" && (practiceSession?.evidence?.attack_at || practiceSession?.evidence?.total_attempts > 0))
+      },
+      {
+        key: "verify_or_lock", stage: "detect", name: "유효 PIN / 잠금",
+        title: "③ 유효 PIN(M5~M8) 검증 또는 WPS 잠금 방어",
+        desc: "session pin-test 로 M5~M8/WSC_DONE 자격증명 전달 흐름을 확인하거나, session lock-wps 로 가상 AP에 AP Setup Locked=1 방어를 적용해 추가 시도 차단을 확인합니다.",
+        actions: [
+          { cmd: "session pin-test", desc: "유효 PIN 등록 흐름(M1–M8 / WSC_DONE) 검증" },
+          { cmd: "session lock-wps", desc: "가상 AP WPS 잠금(AP Setup Locked=1) 방어 적용" }
+        ],
+        status: () => {
+          const ev = practiceSession?.scenario === "wps" ? practiceSession?.evidence : null;
+          if (ev?.lockout_detected) return "AP Setup Locked=1 잠금 방어 적용이 관측되었습니다.";
+          if (ev?.pin_cracked) return "M7/M8 · WSC_DONE 도달이 관측되었습니다. 이제 WPS 잠금 방어를 적용해 보세요.";
+          return `누적 시도 ${ev?.total_attempts || 0}회 · WSC_NACK ${ev?.total_nacks || 0}회 (최고 ${ev?.max_stage || "미관측"}).`;
+        },
+        done: () => !!(practiceSession?.scenario === "wps" && (practiceSession?.evidence?.lockout_detected || practiceSession?.evidence?.pin_cracked))
+      },
+      {
+        key: "stop_attack", stage: "defense", name: "공격 중지·복구",
+        title: "④ 공격만 중지하고 S6 분석 확인",
+        desc: "WPS 송신 프로세스만 중지하고 가상 AP와 캡처를 유지해 더 이상 실패 프레임이 발생하지 않는지 확인합니다.",
+        actions: [
+          { cmd: "session stop-attack", desc: "WPS 시도만 중지 (캡처 유지)" },
+          { cmd: "detect", desc: "최신 세션 PCAP S6 오프라인 분석" }
+        ],
+        status: () => practiceSession?.attack_status === "stopped" ? "공격이 중지되었습니다. 전체 종료로 장치를 복원하세요." : "session stop-attack 으로 공격만 중지해 복구를 확인하세요.",
+        done: () => !!(practiceSession?.scenario === "wps" && practiceSession?.evidence?.attack_at && practiceSession?.attack_status === "stopped")
+      },
+      {
+        key: "cleanup", stage: "defense", name: "전체 종료",
+        title: "⑤ 세션 전체 종료 및 S6 자동 분석",
+        desc: "모든 프로세스와 가상 WPS AP/어댑터를 복원하고 radio.pcapng에 대해 자동으로 S6 오프라인 분석을 완료합니다.",
+        actions: [{ cmd: "session stop", desc: "전체 종료 · 최종 S6 분석 · 장치 복원" }],
+        status: () => "session stop 으로 정리한 뒤 보존된 PCAP과 S6 분석 결과를 확인하세요.",
+        done: () => false
+      }
+    ];
+
     const TRACKS = {
       evil: { label: "Evil Twin (스니핑)", steps: STEPS_EVIL },
       beacon: { label: "Beacon Flood", steps: STEPS_BEACON },
       karma: { label: "KARMA (Probe 응답 위장)", steps: STEPS_KARMA },
-      arp: { label: "ARP 스푸핑 (격리 가상망)", steps: STEPS_ARP }
+      arp: { label: "ARP 스푸핑 (격리 가상망)", steps: STEPS_ARP },
+      wps: { label: "WPS PIN (가상 AP · S6)", steps: STEPS_WPS }
     };
 
     // 현재 상태로부터 진행 중인 트랙을 추정. 아직 아무 것도 안 했으면 null.
@@ -2146,9 +2304,9 @@
         appendConsoleRecord(hint);
         return;
       }
-      const defaultTrack = { "evil-twin": "evil", "beacon-flood": "beacon", "karma": "karma", "arp-spoofing": "arp" }[state.scenarioId];
+      const defaultTrack = { "evil-twin": "evil", "beacon-flood": "beacon", "karma": "karma", "arp-spoofing": "arp", "wps": "wps" }[state.scenarioId];
       const selectedTrack = forceTrack || defaultTrack;
-      const guideScenario = { evil: "evil-twin", beacon: "beacon-flood", karma: "karma", arp: "arp-spoofing" }[selectedTrack] || state.scenarioId;
+      const guideScenario = { evil: "evil-twin", beacon: "beacon-flood", karma: "karma", arp: "arp-spoofing", wps: "wps" }[selectedTrack] || state.scenarioId;
       const progress = readState(guideScenario);
 
       const wrap = document.createElement("div");
@@ -2218,7 +2376,7 @@
       const hint = document.createElement("p");
       hint.className = "exec-help-hint";
       hint.textContent = idx < steps.length - 1
-        ? "이 단계를 마치면 다음에 help 를 입력할 때 다음 단계를 안내합니다. (다른 공격: help evil / help beacon / help karma / help arp · 처음부터: reset)"
+        ? "이 단계를 마치면 다음에 help 를 입력할 때 다음 단계를 안내합니다. (다른 공격: help evil / help beacon / help karma / help arp / help wps · 처음부터: reset)"
         : "마지막 단계입니다. 처음부터 다시 하려면 reset 을 입력하세요.";
       now.appendChild(hint);
 
@@ -2244,8 +2402,8 @@
         printHelp();
         return;
       }
-      // help evil / help beacon / help karma / help arp → 특정 공격 트랙 강제
-      const mHelp = low.match(/^(?:help|도움말|\?)\s+(evil|beacon|karma|arp)$/);
+      // help evil / help beacon / help karma / help arp / help wps → 특정 공격 트랙 강제
+      const mHelp = low.match(/^(?:help|도움말|\?)\s+(evil|beacon|karma|arp|wps)$/);
       if (mHelp) {
         input.value = "";
         printHelp(mHelp[1]);

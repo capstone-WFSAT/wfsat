@@ -98,6 +98,33 @@ KARMA_PROBE_TEST_PREFIX = "WFSAT_ProbeTest_"
 KARMA_PAIR_WINDOW_MS = 2000
 KARMA_PAIR_LIMIT = 200
 
+# WPS (S6): 동일 단말이 짧은 시간에 다수의 EAP-WSC 인증 및 WSC_NACK 반복 관측
+WPS_VENDOR_PREFIX = b"\x00\x50\xf2\x04"
+WSC_VENDOR_ID = b"\x00\x37\x2a"
+WSC_VENDOR_TYPE = b"\x00\x00\x00\x01"
+WPS_MSG_NAMES = {
+    0x04: "M1",
+    0x05: "M2",
+    0x06: "M2D",
+    0x07: "M3",
+    0x08: "M4",
+    0x09: "M5",
+    0x0A: "M6",
+    0x0B: "M7",
+    0x0C: "M8",
+    0x0D: "WSC_ACK",
+    0x0E: "WSC_NACK",
+    0x0F: "WSC_DONE",
+}
+WPS_STAGE_ORDER = {
+    "M1": 1, "M2": 2, "M2D": 2, "M3": 3, "M4": 4,
+    "M5": 5, "M6": 6, "M7": 7, "M8": 8, "WSC_DONE": 9,
+}
+WPS_MIN_ATTEMPTS = 4
+WPS_SUSPECT_ATTEMPTS = 2
+WPS_MIN_NACKS = 3
+WPS_EXCHANGE_LIMIT = 200
+
 # RSN AKM suite 식별자
 AKM_SAE = b"\x00\x0f\xac\x08"  # WPA3-SAE
 
@@ -130,6 +157,7 @@ class AccessPoint:
     s3_downgrade: bool = False
     s4_beacon_flood: bool = False  # beacon flood 그룹의 일원
     s5_karma: bool = False         # 단일 BSSID 다중 SSID Probe Response (KARMA)
+    s6_wps: bool = False           # 동일 송신원 WPS EAP-WSC 반복 시도 / NACK 폭증
     # 부가 정보
     zero_width_found: list = field(default_factory=list)
     twin_of: list = field(default_factory=list)      # 쌍둥이로 지목된 상대 BSSID
@@ -138,6 +166,12 @@ class AccessPoint:
     unadvertised_probe_ssids: set = field(default_factory=set)
     controlled_probe_ssids: set = field(default_factory=set)
     probe_resp_count: int = 0
+    wps_enabled: bool = False
+    wps_state: str = ""
+    wps_locked: bool = False
+    wps_attempts: int = 0
+    wps_nacks: int = 0
+    wps_max_stage: str = ""
     score: float = 0.0
     status: str = STATUS_NORMAL
     reasons: list = field(default_factory=list)
@@ -184,6 +218,89 @@ def rsn_has_sae(rsn: bytes) -> bool:
     except (IndexError, ValueError):
         pass
     return False
+
+
+def parse_wps_ie(value: bytes) -> dict:
+    """WPS Vendor-Specific IE(OUI 00:50:F2 type 04) TLV 속성을 파싱한다."""
+    info = {"wps_enabled": True, "wps_state": "Configured", "wps_locked": False}
+    blob = value[4:]
+    i, n = 0, len(blob)
+    while i + 4 <= n:
+        attr_type = int.from_bytes(blob[i:i + 2], "big")
+        attr_len = int.from_bytes(blob[i + 2:i + 4], "big")
+        val = blob[i + 4:i + 4 + attr_len]
+        i += 4 + attr_len
+        if attr_type == 0x1044 and len(val) >= 1:
+            info["wps_state"] = "Configured" if val[0] == 2 else "Not Configured" if val[0] == 1 else "Enabled"
+        elif attr_type == 0x1057 and len(val) >= 1:
+            info["wps_locked"] = val[0] != 0
+    return info
+
+
+def parse_wps_eap_frame(pkt) -> dict | None:
+    """802.11 Data 프레임 내부의 EAPOL/EAP-WSC(WPS) 메시지를 버전 무관하게 파싱한다."""
+    dot11 = pkt.getlayer(Dot11)
+    if dot11 is None or dot11.type != 2:
+        return None
+    payload = bytes(dot11.payload)
+    snap_marker = b"\xaa\xaa\x03\x00\x00\x00\x88\x8e"
+    pos = payload.find(snap_marker)
+    if pos < 0:
+        return None
+    eapol = payload[pos + len(snap_marker):]
+    # EAPOL header: version(1), type(1), length(2) — type 0 == EAP-Packet
+    if len(eapol) < 8 or eapol[1] != 0:
+        return None
+    eap_len = int.from_bytes(eapol[2:4], "big")
+    eap = eapol[4:4 + eap_len] if eap_len > 0 else eapol[4:]
+    if len(eap) < 4:
+        return None
+    eap_code = eap[0]
+    if eap_code == 4:
+        return {"eap_code": 4, "msg_name": "EAP Failure", "stage": 0, "is_nack": True,
+                "is_success": False, "config_error": None, "locked": False}
+    if len(eap) < 14:
+        return None
+    eap_type = eap[4]
+    if eap_type != 254:
+        return None
+    if eap[5:8] != WSC_VENDOR_ID or eap[8:12] != WSC_VENDOR_TYPE:
+        return None
+    opcode = eap[12]
+    flags = eap[13]
+    # WSC Flags bit 0x02 (LF): 2-byte Message Length precedes TLV data
+    tlv = eap[16:] if (flags & 0x02) else eap[14:]
+    msg_name = None
+    config_error = None
+    locked = False
+    i, n = 0, len(tlv)
+    while i + 4 <= n:
+        attr_type = int.from_bytes(tlv[i:i + 2], "big")
+        attr_len = int.from_bytes(tlv[i + 2:i + 4], "big")
+        val = tlv[i + 4:i + 4 + attr_len]
+        i += 4 + attr_len
+        if attr_type == 0x1022 and len(val) >= 1:
+            msg_name = WPS_MSG_NAMES.get(val[0])
+        elif attr_type == 0x1009 and len(val) >= 2:
+            config_error = int.from_bytes(val[:2], "big")
+            if config_error == 15:
+                locked = True
+        elif attr_type == 0x1057 and len(val) >= 1 and val[0] != 0:
+            locked = True
+    if not msg_name:
+        op_names = {1: "WSC_Start", 2: "WSC_ACK", 3: "WSC_NACK", 4: "WSC_MSG", 5: "WSC_DONE"}
+        msg_name = op_names.get(opcode, "EAP-WSC")
+    return {
+        "eap_code": eap_code,
+        "eap_type": eap_type,
+        "opcode": opcode,
+        "msg_name": msg_name,
+        "stage": WPS_STAGE_ORDER.get(msg_name, 0),
+        "is_nack": msg_name == "WSC_NACK",
+        "is_success": msg_name in ("M5", "M6", "M7", "M8", "WSC_DONE"),
+        "config_error": config_error,
+        "locked": locked,
+    }
 
 
 def parse_beacon_elements(pkt) -> tuple[bytes, int | None, str, str]:
@@ -321,8 +438,9 @@ ASSOCIATION_LAYERS = {
 def parse_pcap(path: str, beacon_timeline: dict | None = None,
                association_timeline: dict | None = None,
                bin_new_bssids: dict | None = None,
-               karma_timeline: dict | None = None) -> dict:
-    """pcap 을 스트리밍으로 읽어 BSSID 별 AccessPoint 및 Probe 상관 정보를 구성."""
+               karma_timeline: dict | None = None,
+               wps_timeline: dict | None = None) -> dict:
+    """pcap 을 스트리밍으로 읽어 BSSID 별 AccessPoint 및 Probe/WPS 상관 정보를 구성."""
     aps: dict[str, AccessPoint] = {}
     seen_beacon_bssids: set[str] = set()
     beacon_first: dict[tuple[str, str], int] = {}
@@ -339,6 +457,92 @@ def parse_pcap(path: str, beacon_timeline: dict | None = None,
 
             if association_timeline is not None and dot11.type == 0 and dot11.subtype in ASSOCIATION_LAYERS:
                 record_association(association_timeline, pkt, dot11)
+
+            if dot11.type == 2 and wps_timeline is not None:
+                wps_info = parse_wps_eap_frame(pkt)
+                if wps_info is not None:
+                    fc_ds = int(dot11.FCfield) & 0x03
+                    # ToDS=1,FromDS=0 -> BSSID=addr1, SA=addr2
+                    # ToDS=0,FromDS=1 -> DA=addr1, BSSID=addr2
+                    if fc_ds == 1:
+                        bssid = (dot11.addr1 or "").lower()
+                        peer = (dot11.addr2 or "").lower()
+                        direction = "단말 → AP"
+                    elif fc_ds == 2:
+                        bssid = (dot11.addr2 or "").lower()
+                        peer = (dot11.addr1 or "").lower()
+                        direction = "AP → 단말"
+                    else:
+                        bssid = (dot11.addr3 or "").lower()
+                        a1 = (dot11.addr1 or "").lower()
+                        a2 = (dot11.addr2 or "").lower()
+                        peer = a2 if a2 and a2 != bssid else a1
+                        direction = "AP → 단말" if a2 == bssid else "단말 → AP"
+                    if bssid and peer and peer != "ff:ff:ff:ff:ff:ff":
+                        ap = aps.get(bssid)
+                        if ap is None:
+                            ap = AccessPoint(bssid=bssid, wps_enabled=True, wps_state="Configured")
+                            aps[bssid] = ap
+                        ap.wps_enabled = True
+                        if wps_info["locked"]:
+                            ap.wps_locked = True
+                        wps_timeline["eap_wsc_frames"] += 1
+                        if len(wps_timeline["exchanges"]) < WPS_EXCHANGE_LIMIT:
+                            wps_timeline["exchanges"].append({
+                                "frame": frame_idx,
+                                "timestamp_ms": timestamp_ms,
+                                "bssid": bssid.upper(),
+                                "ssid": ap.ssid_norm or ap.ssid or "",
+                                "peer": peer.upper(),
+                                "direction": direction,
+                                "msg_name": wps_info["msg_name"],
+                                "stage": wps_info["stage"],
+                                "is_nack": wps_info["is_nack"],
+                                "is_success": wps_info["is_success"],
+                                "locked": wps_info["locked"],
+                                "config_error": wps_info["config_error"],
+                            })
+                        raw_actors = wps_timeline.setdefault("_raw_actors", {})
+                        akey = (peer, bssid)
+                        rec = raw_actors.setdefault(akey, {
+                            "peer": peer.upper(),
+                            "bssid": bssid.upper(),
+                            "ssid": ap.ssid_norm or ap.ssid or "",
+                            "m1_count": 0, "m2_count": 0, "m3_count": 0, "m4_count": 0,
+                            "m5_count": 0, "m6_count": 0, "m7_count": 0, "m8_count": 0,
+                            "nack_count": 0, "done_count": 0, "eap_fail_count": 0, "eap_wsc_count": 0,
+                            "max_stage": "", "max_stage_num": 0, "stages_seen": [],
+                            "first_half_cracked": False, "pin_cracked": False, "lockout_seen": False,
+                            "first": timestamp_ms, "last": timestamp_ms,
+                        })
+                        rec["last"] = max(rec["last"], timestamp_ms)
+                        rec["first"] = min(rec["first"], timestamp_ms)
+                        if not rec["ssid"] and (ap.ssid_norm or ap.ssid):
+                            rec["ssid"] = ap.ssid_norm or ap.ssid
+                        rec["eap_wsc_count"] += 1
+                        mn = wps_info["msg_name"]
+                        if wps_info["stage"] > rec["max_stage_num"]:
+                            rec["max_stage_num"] = wps_info["stage"]
+                            rec["max_stage"] = mn
+                        if mn in WPS_STAGE_ORDER and mn not in rec["stages_seen"]:
+                            rec["stages_seen"].append(mn)
+                        cmap = {
+                            "M1": "m1_count", "M2": "m2_count", "M2D": "m2_count",
+                            "M3": "m3_count", "M4": "m4_count", "M5": "m5_count",
+                            "M6": "m6_count", "M7": "m7_count", "M8": "m8_count",
+                            "WSC_NACK": "nack_count", "WSC_DONE": "done_count",
+                            "EAP Failure": "eap_fail_count",
+                        }
+                        if mn in cmap:
+                            rec[cmap[mn]] += 1
+                        if mn in ("M5", "M6"):
+                            rec["first_half_cracked"] = True
+                        if mn in ("M7", "M8", "WSC_DONE"):
+                            rec["first_half_cracked"] = True
+                            rec["pin_cracked"] = True
+                        if wps_info["locked"]:
+                            rec["lockout_seen"] = True
+                continue
 
             if pkt.haslayer(Dot11ProbeReq):
                 ssid_raw = extract_ssid(pkt)
@@ -409,6 +613,31 @@ def parse_pcap(path: str, beacon_timeline: dict | None = None,
                 ap.channel = channel
             if not ap.ie_fingerprint and ie_fp:
                 ap.ie_fingerprint = ie_fp
+
+            for eid, val in iter_elements(pkt):
+                if eid == 221 and val[:4] == WPS_VENDOR_PREFIX:
+                    wps_ie = parse_wps_ie(val)
+                    was_locked = ap.wps_locked
+                    ap.wps_enabled = True
+                    ap.wps_state = wps_ie["wps_state"]
+                    ap.wps_locked = wps_ie["wps_locked"]
+                    if wps_timeline is not None and ap.wps_locked and not was_locked:
+                        if len(wps_timeline["exchanges"]) < WPS_EXCHANGE_LIMIT:
+                            wps_timeline["exchanges"].append({
+                                "frame": frame_idx,
+                                "timestamp_ms": timestamp_ms,
+                                "bssid": bssid.upper(),
+                                "ssid": ap.ssid_norm or ap.ssid or "",
+                                "peer": "AP Beacon",
+                                "direction": "AP → Broadcast",
+                                "msg_name": "WPS_LOCKED",
+                                "stage": 0,
+                                "is_nack": False,
+                                "is_success": False,
+                                "locked": True,
+                                "config_error": None,
+                            })
+                    break
 
             if pkt.haslayer(Dot11Beacon):
                 if frame_ssid_norm:
@@ -667,7 +896,10 @@ def to_dashboard_rows(aps: dict) -> list:
                 "S3_downgrade": ap.s3_downgrade,
                 "S4_beacon_flood": ap.s4_beacon_flood,
                 "S5_karma": ap.s5_karma,
+                "S6_wps": ap.s6_wps,
             },
+            "wps_enabled": ap.wps_enabled,
+            "wps_locked": ap.wps_locked,
             "responded_ssids": sorted(ap.probe_resp_ssids),
             "ssid_raw_hex": ap.ssid_raw.hex(),
             "reasons": ap.reasons,
@@ -681,8 +913,8 @@ def build_findings(aps: dict) -> list:
     for ap in aps.values():
         if ap.status == STATUS_NORMAL:
             continue
-        # beacon flood / karma 로만 걸린 AP 는 별도 집계 finding 으로 처리하므로 여기선 제외
-        if (ap.s4_beacon_flood or ap.s5_karma) and not (
+        # beacon flood / karma / wps 로만 걸린 AP 는 별도 집계 finding 으로 처리하므로 여기선 제외
+        if (ap.s4_beacon_flood or ap.s5_karma or ap.s6_wps) and not (
                 ap.s1_zero_width or ap.s2_twin_bssid or ap.s3_downgrade):
             continue
         severity = "HIGH" if ap.status == STATUS_ATTACK else "MEDIUM"
@@ -936,6 +1168,133 @@ def detect_karma(aps: dict, karma_timeline: dict | None = None) -> list:
     return findings
 
 
+def detect_wps(aps: dict, wps_timeline: dict | None = None) -> list:
+    """WPS PIN 반복 시도 및 WSC_NACK 폭증(S6) 패턴을 탐지한다.
+    1) 동일 송신원이 단일 AP에 대해 EAP-WSC 인증을 4회 이상 또는 WSC_NACK 3회 이상 반복 (HIGH)
+    2) M5/M6(앞 4자리 통과) 또는 M7/M8/WSC_DONE 도달과 다회 실패가 함께 관측 (HIGH)
+    3) 2회 이상 반복 시도/실패 관측 (MEDIUM)"""
+    findings = []
+    raw_actors = (wps_timeline or {}).pop("_raw_actors", {})
+    actors_summary = []
+
+    for (_, bssid), rec in raw_actors.items():
+        ap = aps.get(bssid)
+        attempts = max(rec["m1_count"], rec["m4_count"], rec["nack_count"], rec["eap_fail_count"])
+        nacks = rec["nack_count"] + rec["eap_fail_count"]
+        dur_s = max(1.0, (rec["last"] - rec["first"]) / 1000.0)
+        rate_min = round((attempts / dur_s) * 60.0, 1) if attempts else 0.0
+        lockout_seen = bool(rec["lockout_seen"] or (ap and ap.wps_locked))
+        is_high = (
+            nacks >= WPS_MIN_NACKS
+            or attempts >= WPS_MIN_ATTEMPTS
+            or (rec["first_half_cracked"] and nacks >= 1)
+            or (rec["pin_cracked"] and nacks >= 1)
+            or (lockout_seen and attempts >= 2)
+        )
+        is_medium = not is_high and (attempts >= WPS_SUSPECT_ATTEMPTS or nacks >= 2)
+        verdict = "attack" if is_high else ("suspect" if is_medium else "normal")
+        ssid = (ap.ssid_norm or ap.ssid) if ap else rec["ssid"]
+
+        actor_row = {
+            **rec,
+            "ssid": ssid,
+            "attempts": attempts,
+            "rate_per_min": rate_min,
+            "lockout_seen": lockout_seen,
+            "verdict": verdict,
+        }
+        actors_summary.append(actor_row)
+
+        if ap is not None:
+            ap.wps_attempts = max(ap.wps_attempts, attempts)
+            ap.wps_nacks = max(ap.wps_nacks, nacks)
+            if rec["max_stage"]:
+                ap.wps_max_stage = rec["max_stage"]
+
+        if not (is_high or is_medium):
+            continue
+
+        score = (
+            round(min(1.0, 0.55 + 0.06 * attempts + (0.15 if rec["pin_cracked"] else 0.0) + (0.1 if lockout_seen else 0.0)), 3)
+            if is_high else 0.45
+        )
+        reasons = [
+            f"S6: 동일 단말({rec['peer']})이 AP({rec['bssid']})에 WPS PIN 인증 {attempts}회 시도 "
+            f"(WSC_NACK/실패 {nacks}회 · 분당 {rate_min}회)"
+        ]
+        if rec["first_half_cracked"]:
+            reasons.append("M5/M6 진행 관측 — 8자리 PIN 앞 4자리 검증 통과 징후")
+        if rec["pin_cracked"]:
+            reasons.append("M7/M8/WSC_DONE 도달 관측 — 유효 PIN 확인 및 WPA PSK 전달 가능성")
+        if lockout_seen:
+            reasons.append("AP WPS 잠금(AP Setup Locked = 1) 전환 관측")
+
+        if ap is not None:
+            ap.s6_wps = True
+            if is_high:
+                ap.status = STATUS_ATTACK
+            elif ap.status == STATUS_NORMAL:
+                ap.status = STATUS_SUSPECT
+            if ap.score < score:
+                ap.score = score
+            ap.reasons.extend(reasons)
+
+        findings.append({
+            "type": "WPS Attack",
+            "pattern": "wps-pin-bruteforce",
+            "severity": "HIGH" if is_high else "MEDIUM",
+            "ssid": ssid or "<hidden>",
+            "suspect_bssid": rec["bssid"],
+            "attacker_mac": rec["peer"],
+            "legit_bssid": [],
+            "channel": ap.channel if ap else None,
+            "enc": ap.enc if ap else "WPA2",
+            "score": score,
+            "count": attempts,
+            "attempts": attempts,
+            "nacks": nacks,
+            "max_stage": rec["max_stage"] or "—",
+            "first_half_cracked": rec["first_half_cracked"],
+            "pin_cracked": rec["pin_cracked"],
+            "lockout_seen": lockout_seen,
+            "reasons": reasons,
+        })
+
+    actors_summary.sort(key=lambda a: (-a["attempts"], -a["nack_count"]))
+    wps_aps = [
+        {
+            "bssid": ap.bssid.upper(),
+            "ssid": ap.ssid_norm or ap.ssid or "<hidden>",
+            "channel": ap.channel,
+            "rssi": ap.rssi,
+            "security": ap.enc,
+            "wps_enabled": True,
+            "wps_state": ap.wps_state or "Configured",
+            "wps_locked": ap.wps_locked,
+            "count": ap.beacon_count,
+        }
+        for ap in aps.values() if ap.wps_enabled
+    ]
+    if wps_timeline is not None:
+        wps_timeline["actors"] = actors_summary
+        wps_timeline["wps_aps"] = wps_aps
+        max_actor = max(actors_summary, key=lambda a: a["max_stage_num"], default=None)
+        wps_timeline["metrics"] = {
+            "wps_ap_count": len(wps_aps),
+            "eap_wsc_frames": wps_timeline.get("eap_wsc_frames", 0),
+            "total_attempts": sum(a["attempts"] for a in actors_summary),
+            "total_nacks": sum(a["nack_count"] + a["eap_fail_count"] for a in actors_summary),
+            "suspect_actors": sum(1 for a in actors_summary if a["verdict"] != "normal"),
+            "max_stage": max_actor["max_stage"] if max_actor and max_actor["max_stage_num"] > 0 else "미관측",
+            "lockout_detected": any(ap["wps_locked"] for ap in wps_aps) or any(a["lockout_seen"] for a in actors_summary),
+            "first_half_cracked": any(a["first_half_cracked"] for a in actors_summary),
+            "pin_cracked": any(a["pin_cracked"] for a in actors_summary),
+        }
+
+    findings.sort(key=lambda f: (f["severity"] != "HIGH", -f["attempts"]))
+    return findings
+
+
 def print_report(aps: dict, findings: list) -> None:
     print("\n" + "=" * 64)
     print(" WFSAT Evil Twin Offline Analysis Report (P0)")
@@ -1016,18 +1375,26 @@ def main() -> int:
         "responders": [],
         "metrics": {},
     }
-    aps = parse_pcap(args.pcap, beacon_timeline, association_timeline, bin_new_bssids, karma_timeline)
+    wps_timeline = {
+        "eap_wsc_frames": 0,
+        "wps_aps": [],
+        "actors": [],
+        "exchanges": [],
+        "metrics": {},
+    }
+    aps = parse_pcap(args.pcap, beacon_timeline, association_timeline, bin_new_bssids, karma_timeline, wps_timeline)
     beacon_timeline["metrics"] = compute_beacon_metrics(aps, beacon_timeline)
     if association_timeline is not None:
         association_timeline["frames"].sort(key=lambda frame: frame["timestamp_ms"])
     apply_signals(aps)
     score_aps(aps)
-    # beacon flood / karma 는 score_aps 뒤에 판정(멤버 상태/점수를 덮어써야 하므로).
+    # beacon flood / karma / wps 는 score_aps 뒤에 판정(멤버 상태/점수를 덮어써야 하므로).
     bf_findings = detect_beacon_flood(aps, beacon_timeline, bin_new_bssids)
     karma_findings = detect_karma(aps, karma_timeline)
+    wps_findings = detect_wps(aps, wps_timeline)
 
     rows = to_dashboard_rows(aps)
-    findings = build_findings(aps) + bf_findings + karma_findings
+    findings = build_findings(aps) + bf_findings + karma_findings + wps_findings
     findings.sort(key=lambda f: (f["severity"] != "HIGH", -f.get("score", 0)))
 
     if not args.quiet:
@@ -1037,10 +1404,11 @@ def main() -> int:
         out_path = Path(args.json)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         report = {"ap_table": rows, "findings": findings, "beacon_timeline": beacon_timeline,
-                  "association_timeline": association_timeline, "karma_timeline": karma_timeline}
+                  "association_timeline": association_timeline, "karma_timeline": karma_timeline,
+                  "wps_timeline": wps_timeline}
         if args.scenario:
             report["scenario"] = args.scenario
-        if args.scenario in ("beacon-flood", "karma"):
+        if args.scenario in ("beacon-flood", "karma", "wps"):
             report["capture_source"] = beacon_capture_source(capture_path, log_dir)
         with out_path.open("w", encoding="utf-8") as fh:
             json.dump(report, fh, ensure_ascii=False, indent=2)

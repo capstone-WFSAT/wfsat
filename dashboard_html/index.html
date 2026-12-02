@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="무선 네트워크 공격의 흐름과 탐지 근거를 단계별로 살펴보는 WFSAT 교육용 시뮬레이션 대시보드">
   <title>WFSAT | 무선 공격 시각화 실험실</title>
-  <link rel="stylesheet" href="styles.css?v=24">
+  <link rel="stylesheet" href="styles.css?v=25">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">본문으로 바로가기</a>
@@ -348,29 +348,41 @@
         </div>
       </article>
 
-      <article id="wpsLearningPanel" class="panel association-panel" aria-labelledby="wpsLearningHeading" hidden>
-        <h3 id="wpsLearningHeading">WPS · 정상 등록과 반복 실패 비교</h3>
-        <p>데이터 출처 · 학습용 예시. 각 등록 시도에서 관측한 대표 메시지를 순서대로 확인하세요.</p>
-        <div class="table-scroll" tabindex="0" aria-label="WPS 등록 시도별 메시지 순서와 결과">
+      <article id="wpsLearningPanel" class="panel association-panel wps-learning-panel" aria-labelledby="wpsLearningHeading" hidden>
+        <h3 id="wpsLearningHeading">WPS · 단계별 EAP-WSC 교환과 정상/반복 실패 비교</h3>
+        <p>데이터 출처 · 학습용 예시. 단계를 진행하면서 정상 등록(<code>WSC_Done</code>)과 반복 실패(<code>WSC_NACK</code>)·앞 4자리 돌파(<code>M5/M6</code>)·잠금 전환(<code>AP Setup Locked=1</code>)이 어떻게 쌓이는지 확인하세요.</p>
+        <div class="table-scroll" tabindex="0" aria-label="WPS 단계별 메시지 흐름과 판정">
           <table class="live-detect-table">
             <thead>
               <tr>
-                <th scope="col">등록 시도</th>
-                <th scope="col">시작</th>
-                <th scope="col">등록 메시지 교환</th>
-                <th scope="col">결과를 보여 주는 메시지</th>
-                <th scope="col">등록 결과</th>
+                <th scope="col">단계</th>
+                <th scope="col">경과 시간</th>
+                <th scope="col">메시지 / 프레임</th>
+                <th scope="col">방향</th>
+                <th scope="col">핵심 관찰 내용</th>
+                <th scope="col">판정</th>
               </tr>
             </thead>
-            <tbody>
-              <tr><th scope="row">정상 예시</th><td><code>WSC_Start</code></td><td><code>WSC_MSG</code> 교환</td><td><code>WSC_Done</code></td><td>등록 완료</td></tr>
-              <tr><th scope="row">실패 예시 · 첫 시도</th><td><code>WSC_Start</code></td><td><code>WSC_MSG</code> 교환</td><td><code>WSC_NACK</code></td><td>등록 실패</td></tr>
-              <tr><th scope="row">실패 예시 · 두 번째 시도</th><td><code>WSC_Start</code></td><td><code>WSC_MSG</code> 교환</td><td><code>WSC_NACK</code></td><td>등록 실패</td></tr>
-              <tr><th scope="row">실패 예시 · 세 번째 시도</th><td><code>WSC_Start</code></td><td><code>WSC_MSG</code> 교환</td><td><code>WSC_NACK</code></td><td>등록 실패</td></tr>
-            </tbody>
+            <tbody id="wpsLearningRows"></tbody>
           </table>
         </div>
-        <p>두 예시 모두 등록 메시지를 교환합니다. 정상 예시에서는 완료 메시지가 보이고, 실패 예시에서는 교환 도중 거절이 반복됩니다. 원인을 판단할 때는 장비의 등록 표시나 관리 기록도 함께 확인하세요.</p>
+        <div class="arp-summary-grid" aria-label="WPS PIN 공격 핵심 요약">
+          <article class="arp-summary-card">
+            <small>WHY IT WORKS</small>
+            <strong>왜 8자리 PIN이 빨리 뚫릴까?</strong>
+            <p>마지막 1자리는 체크섬이고, 앞 4자리(10,000)와 뒤 3자리(1,000)가 M4·M6에서 따로 검증되어 경우의 수가 1억이 아닌 <strong>최대 11,000번</strong>으로 줄어듭니다.</p>
+          </article>
+          <article class="arp-summary-card">
+            <small>HOW TO SPOT IT</small>
+            <strong>어떻게 알아챌까? (S6)</strong>
+            <p>동일 송신원이 짧은 시간에 <code>M1~M4</code> 인증과 <code>WSC_NACK</code> 거절을 반복하거나, <code>M5~M8</code> 자격증명 전달 단계로 진입하는 패턴을 포착합니다.</p>
+          </article>
+          <article class="arp-summary-card">
+            <small>HOW TO DEFEND</small>
+            <strong>어떻게 막을까?</strong>
+            <p>공유기에서 <strong>WPS 기능을 비활성화</strong>하는 것이 가장 확실합니다. 유지해야 한다면 연속 실패 시 <strong>AP Setup Lockout</strong>을 켜고 펌웨어를 최신으로 유지하세요.</p>
+          </article>
+        </div>
       </article>
 
       <section id="checkpointSection" class="panel checkpoint-panel" aria-labelledby="checkpointHeading">
@@ -626,6 +638,67 @@
           <div id="karmaFindings"></div>
         </section>
 
+        <section id="wpsPracticePanel" class="panel evil-experience arp-live-panel" data-live-scenarios="wps" hidden aria-labelledby="wpsExperienceHeading">
+          <div class="panel-heading compact">
+            <div>
+              <p class="section-kicker">실시간 · 가상 WPS AP 자동 지원 실습</p>
+              <h3 id="wpsExperienceHeading">WPS PIN 반복 시도(S6) · EAP-WSC(M1~M8) · AP 잠금 방어</h3>
+            </div>
+            <span id="wpsSourceBadge" class="live-status-badge" data-state="idle">대기 중</span>
+          </div>
+          <ol id="wpsPhaseSteps" class="evil-phase-steps">
+            <li>1 · WPS AP·캡처 준비</li><li>2 · 정상 기준 확보</li><li>3 · PIN 시도 실행</li><li>4 · S6·M5~M8 관측</li><li>5 · 잠금·복구·분석</li>
+          </ol>
+          <p id="wpsCurrentGuide" role="status">대시보드에서 '세션 시작'을 누르거나 Kali 터미널에서 'sudo python3 -m practice.wps_lab'을 실행하세요.</p>
+          <div class="evil-ap-controls arp-live-controls">
+            <button id="wpsStartBtn" class="exec-send" type="button" disabled>1. 세션 시작 (가상 WPS AP+캡처)</button>
+            <button id="wpsAttackBtn" class="exec-chip arp-btn-attack" type="button" disabled>2. PIN 공격 실행</button>
+            <button id="wpsPinTestBtn" class="exec-chip" type="button" disabled>3. 유효 PIN 검증</button>
+            <button id="wpsLockBtn" class="exec-chip" type="button" disabled>4. WPS 잠금 적용</button>
+            <button id="wpsStopAttackBtn" class="exec-chip" type="button" disabled>5. 공격 중지</button>
+            <button id="wpsStopBtn" class="exec-chip" type="button" disabled>6. 전체 종료</button>
+            <button id="wpsAnalyzeBtn" class="exec-chip" type="button" disabled>세션 PCAP 분석 (S6)</button>
+          </div>
+          <div id="wpsLiveHosts" class="arp-live-hosts" aria-label="WPS 실습 장치 현황"></div>
+          <div id="wpsActorCards" class="arp-live-tables karma-responder-grid" aria-label="WPS 활성 AP 및 송신원별 M1–M8 진행 현황"></div>
+          <p class="exec-note">실제 Beacon의 WPS 정보 요소(<code>WPS State</code>·<code>AP Setup Locked</code>)와 <code>EAP-WSC(M1~M8 · WSC_NACK · WSC_DONE)</code> 프레임을 실시간으로 집계해 S6 탐지 근거를 산출합니다.</p>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="wps" hidden aria-labelledby="wpsCompareHeading">
+          <h3 id="wpsCompareHeading">정상 기준과 현재 관측 비교</h3>
+          <p id="wpsBaselineInfo">WPS 정보 요소가 포함된 AP Beacon이 수신되면 공격 전 정상 기준을 자동으로 확보합니다.</p>
+          <div class="table-scroll" tabindex="0" aria-label="WPS 정상 기준과 현재 상태 비교">
+            <table class="live-detect-table">
+              <thead><tr><th scope="col">항목</th><th scope="col">정상 기준 (공격 전)</th><th scope="col">현재 관측</th></tr></thead>
+              <tbody id="wpsCompareBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="wps" hidden aria-labelledby="wpsExchangeHeading">
+          <h3 id="wpsExchangeHeading">실시간 EAP-WSC 메시지 교환 · 잠금 이력</h3>
+          <div class="evil-ap-controls">
+            <button class="exec-chip" data-wps-filter="all" type="button" aria-pressed="true">전체</button>
+            <button class="exec-chip" data-wps-filter="nack" type="button" aria-pressed="false">WSC_NACK / 실패</button>
+            <button class="exec-chip" data-wps-filter="m1_m4" type="button" aria-pressed="false">M1–M4 (앞 4자리)</button>
+            <button class="exec-chip" data-wps-filter="m5_m8" type="button" aria-pressed="false">M5–M8 / WSC_DONE</button>
+            <button class="exec-chip" data-wps-filter="lockout" type="button" aria-pressed="false">WPS 잠금 (Lockout)</button>
+          </div>
+          <p id="wpsExchangeCount" class="exec-note"></p>
+          <div class="table-scroll packet-table" tabindex="0" aria-label="실시간 캡처된 EAP-WSC 교환 목록">
+            <table class="live-detect-table">
+              <thead><tr><th>프레임 #</th><th>UTC</th><th>메시지</th><th>방향</th><th>송신원 MAC</th><th>대상 AP BSSID</th><th>판정</th></tr></thead>
+              <tbody id="wpsExchangeBody"></tbody>
+            </table>
+          </div>
+          <p class="exec-note">프레임 번호를 클릭하면 아래 원본 필드 인스펙터에서 실제 <code>tshark</code>의 <code>wps.*</code> · <code>eap.*</code> 필드를 확인할 수 있습니다.</p>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="wps" hidden aria-labelledby="wpsFindingsHeading">
+          <h3 id="wpsFindingsHeading">실시간 WPS 탐지 근거 (S6 · M5~M8 · 잠금 방어)</h3>
+          <div id="wpsFindings"></div>
+        </section>
+
         <section class="panel evil-experience" data-live-scenarios="evil-twin beacon-flood karma wps" hidden aria-labelledby="evilPacketHeading">
           <h3 id="evilPacketHeading">프레임 목록 · 출처와 시퀀스</h3>
           <div class="evil-ap-controls">
@@ -663,7 +736,7 @@
             <ol id="liveEventList" class="live-event-list" hidden aria-live="polite"></ol>
           </article>
 
-          <article class="panel live-detect-panel" aria-labelledby="liveDetectHeading" data-live-scenarios="evil-twin beacon-flood karma" hidden>
+          <article class="panel live-detect-panel" aria-labelledby="liveDetectHeading" data-live-scenarios="evil-twin beacon-flood karma wps" hidden>
             <div class="panel-heading compact">
               <div>
                 <p class="section-kicker">C · DETECTION</p>
@@ -733,7 +806,7 @@
         <section class="panel evil-experience" data-live-scenarios="evil-twin beacon-flood karma wps" hidden aria-labelledby="practiceSessionHeading">
           <h3 id="practiceSessionHeading">실습 세션 · 장치 배정과 실제 캡처</h3>
           <p id="practiceSessionStatus" role="status">실습 세션 대기</p>
-          <div class="evil-ap-controls" data-live-scenarios="beacon-flood wps" hidden>
+          <div class="evil-ap-controls" data-live-scenarios="beacon-flood" hidden>
             <button id="practiceStart" class="exec-send" type="button" disabled>세션 시작 · 장치 배정 및 실행</button>
             <button id="practiceStop" class="exec-chip" type="button" disabled>전체 종료 · 복원</button>
           </div>
@@ -870,6 +943,34 @@ python3 detector/et_detector.py /tmp/bf_random.pcap --scenario beacon-flood</cod
 sudo CAP_SECS=15 bash beacon_flood/et_capture.sh</code></pre>
               </details>
             </section>
+            <section class="wps-practice-progress" aria-label="WPS 실습 단계" data-live-scenarios="wps" hidden>
+              <div class="practice-command-guide" aria-labelledby="wpsGuideTitle">
+                <p class="section-kicker">지금 할 일</p>
+                <h4 id="wpsGuideTitle">WPS 실습 세션 시작</h4>
+                <p id="wpsGuideDescription"></p>
+                <code id="wpsGuideCommand">session start</code>
+                <h4>실행 후 관측할 것</h4>
+                <p id="wpsGuideObserve"></p>
+              </div>
+              <details class="practice-command-details">
+                <summary>Kali 터미널 가상 WPS 랩 직접 실행 연동</summary>
+                <p class="exec-note">물리 Wi-Fi 어댑터 없이 <code>mac80211_hwsim</code> 3라디오 + 격리된 <code>hostapd</code> WPS 2.0 AP로 실습하고 대시보드와 실시간 연동합니다:</p>
+                <pre><code># 1) 가상 WPS AP + tshark 캡처 시작
+sudo python3 -m practice.wps_lab
+# 2) 다른 터미널에서 WPS PIN 반복 시도 실행 (S6 관측)
+sudo python3 -m practice.wps_lab --attack
+# 3) 유효 PIN 등록 흐름(M1–M8 / WSC_DONE) 검증
+sudo python3 -m practice.wps_lab --pin-test
+# 4) WPS 잠금(Lockout) 방어 적용
+sudo python3 -m practice.wps_lab --lock
+# 5) 상태 확인 / 잔여 상태 정리
+sudo python3 -m practice.wps_lab --status
+sudo python3 -m practice.wps_lab --cleanup</code></pre>
+                <p class="exec-note">오프라인 합성 PCAP 테스트 (S6 탐지 검증):</p>
+                <pre><code>python3 detector/make_sample_pcap.py /tmp/wps_sample.pcap --scenario wps
+python3 detector/et_detector.py /tmp/wps_sample.pcap --scenario wps</code></pre>
+              </details>
+            </section>
             <p id="execModeNote" class="exec-note"><strong>허용된 명령만</strong> 실행됩니다.</p>
             <div id="execChips" class="exec-chips" aria-label="빠른 명령"></div>
             <button id="execLogOpen" class="exec-chip" type="button" aria-controls="execLogDetails">실행 로그 보기</button>
@@ -891,10 +992,11 @@ sudo CAP_SECS=15 bash beacon_flood/et_capture.sh</code></pre>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="scenarios.js?v=6" defer></script>
+  <script src="scenarios.js?v=7" defer></script>
   <script src="evil-practice.js?v=6" defer></script>
   <script src="arp-practice.js?v=2" defer></script>
   <script src="karma-practice.js?v=1" defer></script>
-  <script src="app.js?v=21" defer></script>
+  <script src="wps-practice.js?v=1" defer></script>
+  <script src="app.js?v=22" defer></script>
 </body>
 </html>
