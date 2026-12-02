@@ -569,6 +569,28 @@ class Session:
         )
         if pin_override:
             env["WPS_PIN"] = str(pin_override)
+        if self.wps_lab is not None and not pin_override and shutil.which("wpa_supplicant") and shutil.which("wpa_cli"):
+            script = (
+                "import sys; from pathlib import Path; "
+                "from practice.wps_lab import WpsVirtualLab; "
+                "lab = WpsVirtualLab({'target_ap': {'name': sys.argv[1], 'mac': sys.argv[2]}}, channel=int(sys.argv[3])); "
+                "pins = ['00000000', '11111110', '22222220', '33333330', '44444440']; "
+                "[lab.run_pin_enrollment(sys.argv[4], Path(sys.argv[5]) / f'try_{i}', target_bssid=sys.argv[2], pin=p, timeout=8) for i, p in enumerate(pins)]"
+            )
+            self.launch(
+                "other-attack",
+                [
+                    sys.executable, "-c", script,
+                    self.wps_lab.roles["target_ap"]["name"],
+                    target_bssid,
+                    str(self.channel),
+                    self.roles["transmitter"].name,
+                    str(self.output / "private" / "wps_attack"),
+                ],
+                env,
+            )
+            self.attack_status = "running"
+            return
         self.launch("other-attack", ["bash", SCRIPTS["wps"]], env)
         self.attack_status = "running"
 
