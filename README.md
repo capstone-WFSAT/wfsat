@@ -38,8 +38,27 @@ sudo WFSAT_SESSION_CONSOLE=0 python3 bridge.py
 ```
 
 - `sudo -E`는 현재 데스크톱 세션의 `DISPLAY`/`XAUTHORITY` 등 환경변수를 유지해 `session start` 시 전용 콘솔 창이 정상적으로 열리게 합니다.
-- 원격 기기에서 안전하게 열람할 때는 [보안 및 원격 접속 가이드](docs/security-and-remote.md)를 따릅니다.
 - 세션별 장치 배정·초기화·PCAP 보존 규칙은 [실습 세션 운영 가이드](docs/practice-guide.md)를 참고하세요.
+
+### 3. 다른 기기에서 원격 접속 (Tailscale + SSH 터널)
+브리지 포트를 외부(`0.0.0.0`)로 열지 않고 Tailscale 사설망과 SSH 포트 포워딩으로 안전하게 접속합니다.
+
+```bash
+# [Kali] Tailscale 설치·로그인 및 SSH 서버 활성화
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo systemctl enable --now tailscaled ssh
+sudo tailscale up
+tailscale ip -4   # 할당된 100.x.x.x 주소 확인
+```
+
+접속할 기기(Windows/macOS 등)에도 같은 계정으로 Tailscale을 설치·로그인한 뒤 SSH 터널을 엽니다:
+
+```bash
+# [내 PC] SSH 로컬 포트 포워딩 후 브라우저에서 http://127.0.0.1:5500/ 접속
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5500:127.0.0.1:5000 <kali계정>@<Kali-Tailscale-IP>
+```
+
+- 조회 전용·원격 실습 모드·보안 체크리스트 등 상세 설정은 [보안 및 원격 접속 가이드](docs/security-and-remote.md)를 참고하세요.
 
 ---
 
