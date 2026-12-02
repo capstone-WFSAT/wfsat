@@ -2547,6 +2547,7 @@ body:has(.live-view:not([hidden])) .toast {
 }
 
 /* --- 이벤트 피드 --- */
+.live-events-panel { min-width: 0; }
 .live-event-list {
   list-style: none;
   margin: 0;
@@ -2556,26 +2557,46 @@ body:has(.live-view:not([hidden])) .toast {
   gap: 8px;
   max-height: 420px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 .live-event {
-  display: grid;
-  grid-template-columns: auto auto 1fr;
-  align-items: baseline;
-  gap: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
   padding: 9px 12px;
   border-radius: var(--radius-sm);
   background: var(--panel-soft);
   border-left: 3px solid var(--border-strong);
-  font-size: 0.86rem;
+  font-size: 0.85rem;
+}
+.live-event-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  min-width: 0;
 }
 .live-event.tone-warning { border-left-color: var(--yellow); }
 .live-event.tone-attack { border-left-color: var(--red); }
+.live-event.tone-defense { border-left-color: var(--green); }
 .live-event.tone-neutral { border-left-color: var(--muted); }
-.live-event-time { color: var(--muted); font-size: 0.76rem; white-space: nowrap; }
-.live-event-type { font-weight: 700; white-space: nowrap; }
+.live-event-time { color: var(--muted); font-size: 0.74rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+.live-event-type { font-weight: 700; font-size: 0.8rem; white-space: nowrap; }
 .live-event.tone-attack .live-event-type { color: var(--red); }
 .live-event.tone-warning .live-event-type { color: var(--yellow); }
-.live-event-detail { color: var(--text); word-break: break-all; }
+.live-event.tone-defense .live-event-type { color: var(--green); }
+.live-event-detail {
+  color: var(--text);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.live-event-detail .exec-chip {
+  vertical-align: middle;
+  margin-left: 2px;
+}
 
 /* --- 탐지 표 --- */
 .live-detect-table {

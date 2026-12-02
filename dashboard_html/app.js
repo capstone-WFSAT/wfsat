@@ -1304,12 +1304,20 @@
       live.eventList.hidden = false;
       // 최신이 위로 오도록 역순 표시
       live.eventList.innerHTML = list.slice().reverse().map((ev) => {
-        const meta = ev?.type === "packet_observation" ? {label: "패킷 관측", tone: "neutral"} : EVENT_META[ev && ev.type] || { label: (ev && ev.type) || "event", tone: "neutral" };
-        const ts = (ev && ev.timestamp ? String(ev.timestamp).replace("T", " ").replace("Z", "") : "");
+        const text = String(ev?.data?.text || "");
+        const isDefenseEv = ev?.type === "packet_observation" && /(방어|PMF|WPA3|로밍 차단)/.test(text);
+        const isDisconnectEv = ev?.type === "packet_observation" && /(Deauthentication|Disassociation)/.test(text);
+        const meta = ev?.type === "packet_observation"
+          ? { label: isDefenseEv ? "방어 관측" : "패킷 관측", tone: isDefenseEv ? "defense" : isDisconnectEv ? "warning" : "neutral" }
+          : EVENT_META[ev && ev.type] || { label: (ev && ev.type) || "event", tone: "neutral" };
+        const rawTs = (ev && ev.timestamp ? String(ev.timestamp).replace("T", " ").replace("Z", "") : "");
+        const shortTs = rawTs.replace(/\.\d+/, "").replace(/\+00:00$/, " UTC");
         return `<li class="live-event tone-${meta.tone}">
-          <span class="live-event-time">${escapeHtml(ts)}</span>
-          <span class="live-event-type">${escapeHtml(meta.label)}</span>
-          <span class="live-event-detail">${eventDetail(ev)}</span>
+          <div class="live-event-meta">
+            <span class="live-event-type">${escapeHtml(meta.label)}</span>
+            <span class="live-event-time" title="${escapeHtml(rawTs)}">${escapeHtml(shortTs)}</span>
+          </div>
+          <div class="live-event-detail">${eventDetail(ev)}</div>
         </li>`;
       }).join("");
     }
