@@ -302,9 +302,37 @@
         </article>
       `);
     }
-    html("wpsActorCards", cardsMarkup.length
+    const atkSummary = pinCracked
+      ? { cls: "state-poisoned", badge: "탈취 성공", text: `PIN/PSK 노출 완료 (${maxStage})` }
+      : firstHalfCracked
+        ? { cls: "state-poisoned", badge: "앞 4자리 통과", text: `M5~M8 진입 · 시도 ${totalAttempts}회` }
+        : totalAttempts > 0
+          ? { cls: "state-warning", badge: "공격 진행 중", text: `PIN 시도 ${totalAttempts}회 · 최고 ${maxStage}` }
+          : attackActive
+            ? { cls: "state-warning", badge: "공격 시작됨", text: "EAP-WSC 프레임 송신 대기" }
+            : { cls: "state-normal", badge: "공격 시작 전", text: "관측된 PIN 시도 없음" };
+    const defSummary = currentLocked
+      ? { cls: "state-protected", badge: "방어 성공 (Locked=1)", text: `AP 잠금 발동 · NACK ${totalNacks}회` }
+      : totalNacks > 0
+        ? { cls: "state-warning", badge: "거절 응답 중", text: `WSC_NACK ${totalNacks}회 · 아직 미잠금` }
+        : wpsAps.length
+          ? { cls: "state-normal", badge: "미잠금 (Locked=0)", text: "WPS 잠금 비활성 상태" }
+          : { cls: "state-normal", badge: "대기 중", text: "WPS AP 관측 대기" };
+    const summaryBanner = `
+      <div class="wps-summary-bar" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;grid-column:1/-1;margin-bottom:4px;">
+        <article class="ap-card arp-cache-card ${atkSummary.cls}">
+          <header class="ap-card-head"><strong>공격 진행 (Attack)</strong><span class="arp-state-chip ${atkSummary.cls}">${escape(atkSummary.badge)}</span></header>
+          <p class="arp-owner-sub mono">${escape(atkSummary.text)}</p>
+        </article>
+        <article class="ap-card arp-cache-card ${defSummary.cls}">
+          <header class="ap-card-head"><strong>방어 상태 (Defense)</strong><span class="arp-state-chip ${defSummary.cls}">${escape(defSummary.badge)}</span></header>
+          <p class="arp-owner-sub mono">${escape(defSummary.text)}</p>
+        </article>
+      </div>
+    `;
+    html("wpsActorCards", summaryBanner + (cardsMarkup.length
       ? cardsMarkup.join("")
-      : '<p class="live-empty arp-grid-empty">아직 관측된 WPS 활성 AP나 EAP-WSC 인증 시도가 없습니다. 세션을 시작하면 가상 WPS AP의 Beacon이 자동 관측됩니다.</p>');
+      : '<p class="live-empty arp-grid-empty">아직 관측된 WPS 활성 AP나 EAP-WSC 인증 시도가 없습니다. 세션을 시작하면 가상 WPS AP의 Beacon이 자동 관측됩니다.</p>'));
 
     // 5. Baseline vs Current comparison table
     const baseLockedTxt = baseline ? (baseline.target_locked ? "잠금 (Locked=1)" : "미잠금 (Locked=0)") : null;
