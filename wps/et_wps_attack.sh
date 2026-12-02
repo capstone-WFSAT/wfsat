@@ -117,6 +117,7 @@ echo "[*] '${interface}' 를 monitor 모드로 전환합니다…"
 command -v nmcli > /dev/null 2>&1 && nmcli dev set "${interface}" managed no > /dev/null 2>&1
 ip link set "${interface}" down > /dev/null 2>&1
 iw "${interface}" set type monitor > /dev/null 2>&1
+iw "${interface}" set monitor active > /dev/null 2>&1 || true
 ip link set "${interface}" up > /dev/null 2>&1
 [ -n "${WPS_CHANNEL}" ] && iw dev "${interface}" set channel "${WPS_CHANNEL}" > /dev/null 2>&1
 _mode=$(iw "${interface}" info 2>/dev/null | awk '/type/{print $2}')
