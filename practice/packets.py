@@ -2021,7 +2021,7 @@ class WpsEvidence:
         if self.require_wps_ap:
             if not from_wps_ap or target is None:
                 return
-            if self.target_bssid and target["bssid"] != self.target_bssid:
+            if self.target_bssid and self.target_bssid in self.aps and target["bssid"] != self.target_bssid:
                 return
         elif target is None:
             radio = self.sources.get("radio", {})
