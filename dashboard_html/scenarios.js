@@ -34,10 +34,10 @@
       title: "이블 트윈 공격",
       english: "Evil Twin",
       layer: "Rogue AP · 인증",
-      summary: "정상 AP와 같은 이름을 사용하는 가짜 AP가 더 강한 신호와 약한 보안 설정으로 사용자의 연결을 가로채는 과정을 확인합니다.",
+      summary: "정상 AP와 같은 이름을 사용하는 가짜 AP가 더 강한 신호와 개방형(OPEN) 설정으로 사용자의 연결을 가로채는 과정을 확인합니다.",
       learning: {
         estimatedMinutes: 4,
-        objectives: ["SSID와 BSSID의 차이 이해하기", "보안 하향이 위험 신호인 이유 찾기", "신뢰 AP 검증 방법 익히기"],
+        objectives: ["SSID와 BSSID의 차이 이해하기", "보안 하향(WPA2 → OPEN)과 비보호 Deauth가 위험 신호인 이유 찾기", "PMF(802.11w)·WPA3·Open 로밍 차단으로 방어하는 원리 익히기"],
         checkpoint: {
           prompt: "이블 트윈을 찾을 때 가장 강한 근거는 무엇인가요?",
           options: [
@@ -50,19 +50,20 @@
           reviewPhaseIndex: 1
         }
       },
-      technical: "동일하거나 정규화 후 동일한 SSID가 서로 다른 BSSID, 암호화 방식, 제조사 OUI로 관측되면 Rogue AP 후보가 됩니다. Deauth 이후 해당 AP로 재연결하는 시퀀스는 위험도를 높입니다.",
+      technical: "동일하거나 정규화 후 동일한 SSID(Zero-Width 문자 S1 포함)가 서로 다른 BSSID(쌍둥이 MAC S2), 보안 하향(WPA2→OPEN, S3), 제조사 OUI 차이로 관측되면 Rogue AP 후보가 됩니다. 비보호 Deauth 이후 해당 AP로 재연결하는 시퀀스는 위험도를 높입니다.",
       baseAps: 4,
       nodes: [
         { id: "client", role: "client", icon: "📱", label: "사용자 기기", detail: "8C:F5:A3:11:02:44" },
-        { id: "real-ap", role: "real-ap", icon: "📡", label: "진짜 AP", detail: "Campus_WiFi · WPA2" },
+        { id: "real-ap", role: "real-ap", icon: "📡", label: "정상 AP", detail: "Campus_WiFi · WPA2" },
         { id: "attacker", role: "attacker", icon: "📶", label: "가짜 AP", detail: "Campus_WiFi · OPEN" },
-        { id: "sensor", role: "sensor", icon: "🔎", label: "WFSAT 센서", detail: "SSID/BSSID 비교" }
+        { id: "sensor", role: "sensor", icon: "🔎", label: "WFSAT 센서", detail: "SSID/BSSID · S1~S3 감시" }
       ],
-      defense: { name: "PMF + WPA3/802.1X", description: "관리 프레임 보호와 인증서 기반 네트워크 검증을 함께 사용하면 강제 연결 해제와 가짜 AP 접속을 줄일 수 있습니다.", before: "가짜 AP로 이동", after: "신뢰 AP만 연결" },
+      defense: { name: "PMF(802.11w) + WPA3/802.1X · Open 로밍 차단", description: "관리 프레임 보호(PMF 필수, MFPR=1)와 WPA3-SAE/802.1X 검증, 개방형(OPEN) 자동 연결 차단을 함께 적용하면 강제 연결 해제와 사칭 AP 접속을 막을 수 있습니다.", before: "가짜 AP로 이동", after: "신뢰 AP만 연결 유지" },
       glossary: [
-        { term: "Rogue AP", description: "관리자의 허가 없이 설치되거나 공격자가 만든 무선 AP입니다." },
-        { term: "OUI", description: "MAC 주소 앞부분으로 장비 제조사를 구분할 때 사용합니다." },
-        { term: "RSSI", description: "수신 신호 세기를 나타내며 0에 가까울수록 강합니다." }
+        { term: "Rogue AP", description: "관리자의 허가 없이 설치되거나 공격자가 정상 네트워크를 사칭해 만든 무선 AP입니다." },
+        { term: "PMF (802.11w)", description: "Deauth·Disassoc 등 관리 프레임에 암호화·무결성 보호를 적용해 위조 연결 해제를 차단하는 표준입니다." },
+        { term: "보안 하향 (S3)", description: "정상 AP는 WPA2/WPA3인데 같은 이름의 다른 AP가 암호화 없는 OPEN으로 유도하는 위험 신호입니다." },
+        { term: "RSSI", description: "수신 신호 세기를 나타내며 0에 가까울수록 강합니다(예: -32 dBm이 -58 dBm보다 강함)." }
       ],
       signature: {
         type: "ap-compare",
@@ -91,11 +92,11 @@
         { phase: 4, ap: "real", frame: "연결 응답", response: true }
       ],
       phases: [
-        { label: "정상 상태", kicker: "TRUSTED NETWORK", title: "사용자는 암호화된 진짜 AP에 연결되어 있습니다", description: "등록된 BSSID와 WPA2 보안 설정이 기준 정보와 일치합니다.", plain: "한 개의 신뢰할 수 있는 AP만 같은 이름을 사용하고 있습니다.", severity: "neutral", rate: 46, alerts: 0, evidence: ["등록 BSSID와 일치", "WPA2 암호화 사용", "동일 SSID 중복 없음"], states: { client: "normal", "real-ap": "normal", attacker: "idle", sensor: "normal" }, links: [link("real-ap", "client", "normal", "WPA2 연결"), link("real-ap", "sensor", "normal", "기준 정보")], packet: packet("real-ap", "client", "DATA", "normal"), event: event("Association", "normal", "AA:11:22:33:44:01", "등록 AP 연결 유지", "정상"), packetFields: { "SSID": "Campus_WiFi", "BSSID": "AA:11:22:33:44:01", "Security": "WPA2" } },
-        { label: "공격 준비", kicker: "ROGUE AP ONLINE", title: "같은 이름의 가짜 AP가 등장합니다", description: "공격자는 진짜 AP의 SSID를 복제하고 더 강한 신호로 Open AP를 송출합니다.", plain: "겉으로는 이름이 같지만 주소와 잠금 방식이 다른 가짜 와이파이가 생겼습니다.", severity: "medium", rate: 78, alerts: 3, aps: 5, evidence: ["동일 SSID의 새 BSSID 관측", "WPA2와 OPEN 보안 방식 불일치", "미등록 OUI와 비정상적으로 강한 RSSI"], states: { client: "normal", "real-ap": "normal", attacker: "danger", sensor: "warning" }, links: [link("real-ap", "client", "normal", "기존 연결"), link("attacker", "client", "warning", "동일 SSID Beacon"), link("attacker", "sensor", "warning", "중복 식별")], packet: packet("attacker", "client", "BEACON", "warning"), event: event("Rogue Beacon", "warning", "AA:11:22:33:44:99", "Campus_WiFi · OPEN · -32 dBm", "의심"), packetFields: { "SSID": "Campus_WiFi", "BSSID": "AA:11:22:33:44:99", "Security": "OPEN" } },
-        { label: "공격 진행", kicker: "FORCED ROAMING", title: "사용자가 진짜 AP에서 강제로 떨어집니다", description: "가짜 AP 측에서 Deauth 프레임을 보내 정상 연결을 끊고 재검색을 유도합니다.", plain: "사용자의 연결을 끊어서 더 강해 보이는 가짜 와이파이를 다시 선택하게 만듭니다.", severity: "high", rate: 392, alerts: 27, aps: 5, evidence: ["가짜 AP 등장 직후 Deauth 급증", "진짜 AP BSSID를 도용한 발신자", "클라이언트 재검색 Probe 반복"], states: { client: "warning", "real-ap": "warning", attacker: "danger", sensor: "warning" }, links: [link("attacker", "client", "attack", "위조 Deauth"), link("real-ap", "client", "inactive", "연결 해제"), link("client", "sensor", "warning", "재검색")], packet: packet("attacker", "client", "DEAUTH", "attack"), event: event("Deauth", "attack", "AA:11:22:33:44:99", "정상 AP 연결 해제 유도", "위험"), packetFields: { "Subtype": "Deauthentication", "Reason": "7", "Target": "8C:F5:A3:11:02:44" } },
-        { label: "영향 발생", kicker: "ROGUE ASSOCIATION", title: "사용자 기기가 가짜 AP로 연결됩니다", description: "사용자가 같은 SSID의 개방형 네트워크를 선택하자 가짜 AP가 연결 요청을 수락합니다.", plain: "사용자가 선택한 와이파이는 이름이 같지만 다른 장비가 제공하고 있습니다.", severity: "critical", rate: 218, alerts: 41, aps: 5, evidence: ["클라이언트가 미등록 BSSID에 Association", "암호화가 WPA2에서 OPEN으로 변경", "DHCP 응답 출처가 Rogue AP로 이동"], states: { client: "danger", "real-ap": "offline", attacker: "danger", sensor: "danger" }, links: [link("attacker", "client", "attack", "가짜 AP 연결"), link("real-ap", "client", "inactive", "정상 경로 단절"), link("sensor", "attacker", "warning", "Rogue 확인")], packet: packet("client", "attacker", "ASSOC", "attack"), event: event("Rogue Association", "attack", "8C:F5:A3:11:02:44", "OPEN AP로 연결 변경", "심각"), packetFields: { "Association": "AA:11:22:33:44:99", "Encryption": "OPEN", "Gateway": "192.168.2.1" } },
-        { label: "탐지·대응", kicker: "TRUST RESTORED", title: "BSSID·암호화 불일치로 이블 트윈을 차단합니다", description: "센서는 SSID만 보지 않고 등록 BSSID와 보안 방식, 연결 순서를 함께 비교합니다.", plain: "와이파이 이름이 같아도 주소와 잠금 방식이 다르면 같은 네트워크가 아니라는 점을 확인했습니다.", severity: "resolved", rate: 74, alerts: 1, aps: 5, evidence: ["SSID 동일·BSSID 불일치", "WPA2 대비 OPEN 보안 하향", "Deauth 후 Rogue Association 시퀀스 확인"], states: { client: "defense", "real-ap": "defense", attacker: "danger", sensor: "defense" }, links: [link("real-ap", "client", "defense", "신뢰 AP 재연결"), link("sensor", "attacker", "defense", "Rogue 차단")], packet: packet("real-ap", "client", "802.1X", "defense"), event: event("Evil Twin Detected", "defense", "WFSAT", "SSID/BSSID/보안 불일치", "대응 완료"), packetFields: { "Detection": "Evil Twin", "Confidence": "98%", "Action": "Rogue BSSID block" } }
+        { label: "정상 상태", kicker: "TRUSTED NETWORK", title: "사용자는 암호화된 정상 AP에 연결되어 있습니다", description: "등록된 BSSID와 WPA2 보안 설정이 기준 정보와 일치합니다.", plain: "한 개의 신뢰할 수 있는 AP만 같은 이름을 사용하고 있습니다.", focus: "공격 전 정상 AP의 등록 BSSID(AA:11:22:33:44:01)와 WPA2 보안 설정을 먼저 기억하세요.", severity: "neutral", rate: 46, alerts: 0, evidence: ["등록 BSSID와 일치", "WPA2 암호화 사용", "동일 SSID 중복 없음"], states: { client: "normal", "real-ap": "normal", attacker: "idle", sensor: "normal" }, links: [link("real-ap", "client", "normal", "WPA2 연결"), link("real-ap", "sensor", "normal", "기준 정보")], packet: packet("real-ap", "client", "DATA", "normal"), event: event("Association", "normal", "AA:11:22:33:44:01", "등록 AP 연결 유지", "정상"), packetFields: { "SSID": "Campus_WiFi", "BSSID": "AA:11:22:33:44:01", "Security": "WPA2-PSK" } },
+        { label: "공격 준비", kicker: "ROGUE AP ONLINE", title: "같은 이름의 가짜 AP가 등장합니다", description: "공격자는 정상 AP의 SSID를 복제하고 더 강한 신호로 개방형(OPEN) AP를 송출합니다.", plain: "겉으로는 이름이 같지만 주소(BSSID)와 잠금 방식이 다른 가짜 와이파이가 생겼습니다.", focus: "SSID는 같지만 BSSID가 다르고 보안이 WPA2에서 OPEN으로 낮아진 점(S2·S3)을 확인하세요.", severity: "medium", rate: 78, alerts: 3, aps: 5, evidence: ["동일 SSID의 새 BSSID 관측 (S2)", "WPA2와 OPEN 보안 방식 불일치 (S3)", "미등록 OUI와 비정상적으로 강한 RSSI"], states: { client: "normal", "real-ap": "normal", attacker: "danger", sensor: "warning" }, links: [link("real-ap", "client", "normal", "기존 연결"), link("attacker", "client", "warning", "동일 SSID Beacon"), link("attacker", "sensor", "warning", "중복 식별")], packet: packet("attacker", "client", "BEACON", "warning"), event: event("Rogue Beacon", "warning", "AA:11:22:33:44:99", "Campus_WiFi · OPEN · -32 dBm", "의심"), packetFields: { "SSID": "Campus_WiFi", "BSSID": "AA:11:22:33:44:99", "Security": "OPEN" } },
+        { label: "공격 진행", kicker: "FORCED ROAMING", title: "비보호 Deauth로 정상 AP 연결이 끊깁니다", description: "공격자가 정상 AP BSSID를 사칭한 비보호 Deauthentication 프레임을 보내 재검색을 유도합니다.", plain: "사용자의 기존 연결을 끊어서 더 강해 보이는 가짜 와이파이로 옮겨 가게 만듭니다.", focus: "정상 AP 주소를 도용한 비보호 Deauth 프레임이 클라이언트 연결을 끊는 흐름을 확인하세요.", severity: "high", rate: 392, alerts: 27, aps: 5, evidence: ["가짜 AP 등장 직후 비보호 Deauth 급증", "정상 AP BSSID를 도용한 발신 주소", "클라이언트 재검색 Probe 반복"], states: { client: "warning", "real-ap": "warning", attacker: "danger", sensor: "warning" }, links: [link("attacker", "client", "attack", "위조 Deauth"), link("real-ap", "client", "inactive", "연결 해제"), link("client", "sensor", "warning", "재검색")], packet: packet("attacker", "client", "DEAUTH", "attack"), event: event("Deauth", "attack", "AA:11:22:33:44:01 (위조)", "정상 AP 연결 해제 유도", "위험"), packetFields: { "Subtype": "Deauthentication", "Protected": "False (비보호)", "Reason": "7", "Target": "8C:F5:A3:11:02:44" } },
+        { label: "영향 발생", kicker: "ROGUE ASSOCIATION", title: "사용자 기기가 가짜 OPEN AP로 연결됩니다", description: "기기가 같은 SSID의 개방형 네트워크에 접속하자 가짜 AP가 연결 요청을 수락하고 자체 IP를 할당합니다.", plain: "연결된 와이파이는 이름이 같지만 공격자가 운영하는 다른 장비입니다.", focus: "연결된 BSSID가 가짜 AP(:44:99)로 바뀌고 암호화가 사라진 상태(OPEN)를 확인하세요.", severity: "critical", rate: 218, alerts: 41, aps: 5, evidence: ["클라이언트가 미등록 BSSID에 Association", "암호화가 WPA2에서 OPEN으로 변경", "DHCP 응답 출처가 가짜 AP로 이동"], states: { client: "danger", "real-ap": "offline", attacker: "danger", sensor: "danger" }, links: [link("attacker", "client", "attack", "가짜 AP 연결"), link("real-ap", "client", "inactive", "정상 경로 단절"), link("sensor", "attacker", "warning", "Rogue 확인")], packet: packet("client", "attacker", "ASSOC", "attack"), event: event("Rogue Association", "attack", "8C:F5:A3:11:02:44", "OPEN 가짜 AP로 연결 변경", "심각"), packetFields: { "Association": "AA:11:22:33:44:99", "Encryption": "OPEN", "Gateway": "192.168.60.1" } },
+        { label: "탐지·대응", kicker: "TRUST RESTORED", title: "PMF·WPA3와 Open 로밍 차단으로 정상 연결을 지킵니다", description: "센서는 SSID·BSSID·보안 하향을 탐지하고, PMF(802.11w) 필수 설정과 Open 자동 로밍 차단으로 강제 해제와 가짜 AP 접속을 막습니다.", plain: "관리 프레임을 보호해 위조 연결 해제를 무시하고, 잠금 없는 같은 이름 와이파이로는 자동 이동하지 않게 막습니다.", focus: "탐지 단서(BSSID 불일치·보안 하향)가 PMF(802.11w)·WPA3·Open 로밍 차단 방어로 어떻게 이어지는지 확인하세요.", severity: "resolved", rate: 74, alerts: 1, aps: 5, evidence: ["SSID 동일·BSSID 불일치 및 보안 하향(S2·S3) 탐지", "PMF(802.11w) MFPR=1 적용으로 비보호 Deauth 무시", "Open 로밍 차단 후 정상 AP 연결 유지"], states: { client: "defense", "real-ap": "defense", attacker: "danger", sensor: "defense" }, links: [link("real-ap", "client", "defense", "PMF 보호 연결"), link("sensor", "attacker", "defense", "Rogue 격리")], packet: packet("real-ap", "client", "PMF/WPA3", "defense"), event: event("Defense Active", "defense", "WFSAT", "PMF(MFPR=1) · Open 로밍 차단", "대응 완료"), packetFields: { "Detection": "Evil Twin (S2/S3)", "PMF (802.11w)": "Required (MFPR=1)", "Action": "Open 로밍 차단 · 정상 AP 유지" } }
       ]
     },
     {
@@ -195,16 +196,16 @@
           packetFields: { "프레임 종류": "Beacon", "수신 주소": "브로드캐스트" }
         },
         {
-          label: "탐지 근거 정리", kicker: "의심 그룹 기록", title: "세 지표를 대조해 Beacon Flood 의심 근거를 기록합니다",
-          description: "기준선 대비 Beacon 증가, 3–5초 구간의 신규 BSSID 집중, 여러 BSSID에서 반복된 Beacon 설정을 함께 확인합니다.",
-          plain: "Beacon이 많은 이유를 판단하려면 평소와 비교해 어떤 주소가 처음 보였고 어떤 설정이 반복됐는지 확인합니다.",
-          focus: "세 지표가 함께 달라진 구간을 찾아 판단 근거를 정리하세요.", beaconBin: 5, severity: "high", severityLabel: "의심", alerts: 1,
-          evidence: ["센서 · Beacon 수가 정상 기준선 대비 증가", "센서 · 3–5초에 신규 BSSID 38개 집중", "센서 · 서로 다른 BSSID의 지원 전송률과 보안 정보 반복"],
-          states: { client: "warning", "real-ap": "normal", attacker: "danger", sensor: "warning" },
-          links: [link("real-ap", "sensor", "normal", "기준선 비교"), link("attacker", "sensor", "warning", "의심 프레임 비교")],
-          packet: packet("attacker", "sensor", "BEACON", "warning"),
-          event: event("의심 그룹 기록", "warning", "학습 분석", "Beacon 수·신규 BSSID·IE 비교", "검토 대상"),
-          eventTime: "관측 후"
+          label: "탐지·방어", kicker: "WIDS/WIPS & RRM 대응", title: "복합 지표(S4)로 탐지하고 허용 목록·Rate-Limit·채널 전환으로 대응합니다",
+          description: "기준선 대비 Beacon 급증, 단시간 신규 BSSID 집중, 동일 IE 지문 반복으로 S4를 판정하고 인가 BSSID 허용 목록·WIPS 억제·깨끗한 채널(CH 11) 대피를 적용합니다.",
+          plain: "가짜 와이파이 신호를 탐지해 목록에서 걸러내고, 정상 네트워크는 혼잡 없는 채널로 옮겨 통신을 유지합니다.",
+          focus: "세 탐지 지표(PPS·신규 BSSID·IE 일치율)가 허용 목록·WIPS Rate-Limit·RRM 채널 전환 방어로 어떻게 이어지는지 확인하세요.", beaconBin: 7, severity: "resolved", alerts: 0,
+          evidence: ["WIDS S4 판정 · PPS 급증 + 3–5초 신규 BSSID 38개 + IE 설정 일치", "인가 BSSID/OUI 허용 목록 적용 및 비인가 BSSID 격리", "WIPS Rate-Limit 억제 및 RRM 회피 채널 전환으로 정상 통신 복구"],
+          states: { client: "defense", "real-ap": "defense", attacker: "danger", sensor: "defense" },
+          links: [link("real-ap", "client", "defense", "깨끗한 채널 유지"), link("sensor", "attacker", "defense", "비인가 격리·억제")],
+          packet: packet("real-ap", "client", "CH 11", "defense"),
+          event: event("S4 탐지 · 방어 적용", "defense", "WIDS/WIPS", "허용 목록 · Rate-Limit · RRM 대피", "대응 완료"),
+          packetFields: { "Detection": "S4 / S4-burst", "Allowlist": "인가 BSSID 고정", "RRM Channel": "CH 6 → CH 11" }
         }
       ]
     },
@@ -214,11 +215,11 @@
       shortName: "KARMA",
       title: "KARMA 공격",
       english: "KARMA Attack",
-      layer: "Probe Response",
-      summary: "클라이언트가 예전에 사용한 와이파이를 찾는 Probe Request에 공격자의 AP가 모두 응답해 자동 연결을 유도하는 과정을 확인합니다.",
+      layer: "802.11 관리 프레임 · Probe 위장",
+      summary: "클라이언트가 예전에 사용한 와이파이를 찾는 Directed Probe Request에 공격자의 AP가 모두 응답해 자동 연결을 유도하는 과정을 확인합니다.",
       learning: {
         estimatedMinutes: 4,
-        objectives: ["Probe Request가 노출하는 정보 이해하기", "모든 SSID에 응답하는 AP 찾기", "자동 연결을 줄이는 습관 익히기"],
+        objectives: ["Directed Probe Request가 노출하는 저장 네트워크(PNL) 이해하기", "사전 Beacon 없이 여러 SSID에 응답하는 KARMA AP(S5) 찾기", "Open 자동 연결 해제와 MAC 랜덤화로 방어하기"],
         checkpoint: {
           prompt: "KARMA AP를 의심할 수 있는 행동은 무엇인가요?",
           options: [
@@ -323,11 +324,11 @@
         ]
       },
       phases: [
-        { label: "정상 상태", kicker: "PASSIVE DISCOVERY", title: "기기는 주변 AP의 Beacon을 기다립니다", description: "저장된 네트워크가 실제로 있을 때만 연결을 시도합니다.", plain: "기기가 먼저 와이파이 이름을 공개하지 않고 주변의 안내 신호를 기다리는 안전한 상태입니다.", severity: "neutral", rate: 22, alerts: 0, evidence: ["Directed Probe 거의 없음", "등록 AP에만 연결", "MAC 랜덤화 활성"], states: { client: "normal", "real-ap": "normal", attacker: "idle", sensor: "normal" }, links: [link("real-ap", "client", "normal", "Beacon"), link("client", "sensor", "normal", "수동 탐색")], packet: packet("real-ap", "client", "BEACON", "normal"), event: event("Passive Scan", "normal", "사용자 기기", "Beacon 기반 네트워크 탐색", "정상"), packetFields: { "Probe": "Wildcard only", "MAC": "Randomized", "Auto Join": "Disabled" } },
-        { label: "공격 준비", kicker: "PNL DISCLOSURE", title: "기기가 저장된 네트워크 이름을 질문합니다", description: "자동 연결 설정 때문에 주변에 Cafe_Free_WiFi가 있는지 Probe Request로 묻습니다.", plain: "기기가 예전에 연결했던 와이파이 이름을 주변에 소리 내어 물어봅니다.", severity: "medium", rate: 47, alerts: 2, evidence: ["특정 SSID가 포함된 Directed Probe", "동일 기기에서 여러 저장 SSID 노출", "Open 네트워크 자동 연결 설정"], states: { client: "warning", "real-ap": "idle", attacker: "warning", sensor: "warning" }, links: [link("client", "attacker", "warning", "Cafe_Free_WiFi?"), link("client", "sensor", "warning", "PNL 노출")], packet: packet("client", "attacker", "PROBE?", "warning"), event: event("Directed Probe", "warning", "DA:7A:xx:xx:12:34", "Cafe_Free_WiFi 탐색", "의심"), packetFields: { "SSID": "Cafe_Free_WiFi", "Probe Type": "Directed", "Privacy": "PNL exposed" } },
-        { label: "공격 진행", kicker: "ANY SSID RESPONSE", title: "KARMA AP가 모든 질문에 ‘여기 있다’고 답합니다", description: "실제로 광고하지 않던 여러 SSID 요청에 동일 BSSID가 즉시 Probe Response를 전송합니다.", plain: "공격자의 AP가 어떤 와이파이 이름을 물어봐도 자기 자신이 그 와이파이라고 거짓말합니다.", severity: "high", rate: 188, alerts: 18, aps: 7, evidence: ["한 BSSID가 7개 SSID에 응답", "Probe 후 평균 4ms 안에 응답", "응답 SSID가 사전 Beacon 목록에 없음"], states: { client: "warning", "real-ap": "idle", attacker: "danger", sensor: "warning" }, links: [link("client", "attacker", "warning", "여러 Probe"), link("attacker", "client", "attack", "모든 SSID 응답"), link("attacker", "sensor", "attack", "응답 상관관계")], packet: packet("attacker", "client", "YES!", "attack"), event: event("KARMA Response", "attack", "DE:AD:BE:EF:00:01", "7개 SSID에 동일 BSSID 응답", "위험"), packetFields: { "Responded SSID": "7", "BSSID": "DE:AD:BE:EF:00:01", "Latency": "4ms" } },
-        { label: "영향 발생", kicker: "AUTO ASSOCIATION", title: "기기가 공격자의 AP에 자동 연결됩니다", description: "저장된 Open 네트워크와 이름이 같다고 판단한 기기가 인증 없이 연결됩니다.", plain: "기기는 익숙한 와이파이라고 착각해 사용자의 확인 없이 공격자에게 연결됩니다.", severity: "critical", rate: 126, alerts: 29, aps: 7, evidence: ["미등록 BSSID에 Association", "Open 네트워크 자동 연결", "Gateway와 DNS가 공격자 주소로 변경"], states: { client: "danger", "real-ap": "idle", attacker: "danger", sensor: "danger" }, links: [link("client", "attacker", "attack", "자동 연결"), link("attacker", "sensor", "warning", "Rogue Gateway")], packet: packet("client", "attacker", "ASSOC", "attack"), event: event("Auto Association", "attack", "사용자 기기", "KARMA AP 연결 완료", "심각"), packetFields: { "Association": "DE:AD:BE:EF:00:01", "Security": "OPEN", "Gateway": "10.0.0.1" } },
-        { label: "탐지·대응", kicker: "ACTIVE PROBE TEST", title: "통제 Probe로 모든 이름에 응답하는 AP를 확인합니다", description: "센서는 존재하지 않는 테스트 SSID를 질문해 Rogue AP가 거짓 응답하는지 검증합니다.", plain: "센서가 가짜 질문을 던졌는데도 공격 AP가 ‘내가 그 와이파이야’라고 답해 정체가 드러났습니다.", severity: "resolved", rate: 35, alerts: 1, aps: 4, evidence: ["무작위 테스트 SSID 3개 모두 응답", "동일 BSSID·응답 타이밍 일치", "자동 연결 해제 후 재접속 차단"], states: { client: "defense", "real-ap": "normal", attacker: "danger", sensor: "defense" }, links: [link("sensor", "attacker", "defense", "통제 Probe"), link("client", "sensor", "defense", "자동 연결 해제")], packet: packet("sensor", "attacker", "TEST", "defense"), event: event("KARMA Detected", "defense", "WFSAT", "무작위 SSID 응답 검증", "대응 완료"), packetFields: { "Detection": "KARMA", "Test SSID": "3 / 3 responded", "Action": "Auto Join disabled" } }
+        { label: "정상 상태", kicker: "PASSIVE DISCOVERY", title: "기기는 주변 AP의 Beacon을 기다립니다", description: "저장된 네트워크 이름을 먼저 방송하지 않고 실제 존재하는 AP만 확인합니다.", plain: "기기가 먼저 와이파이 이름을 공개하지 않고 주변의 안내 신호를 기다리는 안전한 상태입니다.", focus: "기기가 저장된 SSID를 소리 내어 묻지 않는 수동/Wildcard 탐색 기준 상태를 기억하세요.", severity: "neutral", rate: 22, alerts: 0, evidence: ["Directed Probe 없음 (Wildcard 탐색)", "등록 AP에만 연결", "MAC 랜덤화 활성"], states: { client: "normal", "real-ap": "normal", attacker: "idle", sensor: "normal" }, links: [link("real-ap", "client", "normal", "Beacon"), link("client", "sensor", "normal", "수동 탐색")], packet: packet("real-ap", "client", "BEACON", "normal"), event: event("Passive Scan", "normal", "사용자 기기", "Beacon 기반 네트워크 탐색", "정상"), packetFields: { "Probe": "Wildcard only", "MAC": "Randomized", "Auto Join": "Disabled" } },
+        { label: "공격 준비", kicker: "PNL DISCLOSURE", title: "기기가 저장된 네트워크 이름을 질문합니다", description: "자동 연결 설정 때문에 주변에 Cafe_Free_WiFi·Library_Guest 등이 있는지 Directed Probe Request로 묻습니다.", plain: "기기가 예전에 연결했던 와이파이 이름을 주변에 소리 내어 물어봅니다.", focus: "클라이언트의 Directed Probe Request로 과거 접속한 Wi-Fi 목록(PNL)이 주변에 노출되는 점을 보세요.", severity: "medium", rate: 47, alerts: 2, evidence: ["특정 SSID가 포함된 Directed Probe 3건", "동일 기기에서 여러 저장 SSID(PNL) 노출", "Open 네트워크 자동 연결 설정 활성"], states: { client: "warning", "real-ap": "idle", attacker: "warning", sensor: "warning" }, links: [link("client", "attacker", "warning", "Cafe_Free_WiFi?"), link("client", "sensor", "warning", "PNL 노출")], packet: packet("client", "attacker", "PROBE?", "warning"), event: event("Directed Probe", "warning", "DA:7A:xx:xx:12:34", "Cafe_Free_WiFi 외 2개 탐색", "의심"), packetFields: { "SSID": "Cafe_Free_WiFi 외 2개", "Probe Type": "Directed", "Privacy": "PNL exposed" } },
+        { label: "공격 진행", kicker: "ANY SSID RESPONSE · S5", title: "KARMA AP가 모든 질문에 ‘여기 있다’고 답합니다", description: "사전 Beacon 광고도 없던 서로 다른 3개 이상의 SSID 요청에 단일 BSSID가 즉시 Probe Response를 전송합니다.", plain: "공격자의 AP가 어떤 와이파이 이름을 물어봐도 자기 자신이 그 와이파이라고 거짓말합니다.", focus: "서로 무관한 3개 SSID 요청에 같은 BSSID(DE:AD:BE:EF:00:01)가 모두 응답하는 S5 패턴을 주목하세요.", severity: "high", rate: 188, alerts: 18, aps: 5, evidence: ["단일 BSSID가 서로 다른 3개 이상 SSID에 응답 (S5)", "Probe 후 평균 4ms 안에 즉시 응답", "응답 SSID가 사전 Beacon 목록에 없음"], states: { client: "warning", "real-ap": "idle", attacker: "danger", sensor: "warning" }, links: [link("client", "attacker", "warning", "여러 Probe"), link("attacker", "client", "attack", "모든 SSID 응답"), link("attacker", "sensor", "attack", "S5 다중 응답")], packet: packet("attacker", "client", "YES!", "attack"), event: event("KARMA Response (S5)", "attack", "DE:AD:BE:EF:00:01", "3개 이상 저장 SSID에 동일 BSSID 응답", "위험"), packetFields: { "Responded SSID": "3+ (Cafe / Library / Station)", "BSSID": "DE:AD:BE:EF:00:01", "Latency": "4ms" } },
+        { label: "영향 발생", kicker: "AUTO ASSOCIATION", title: "기기가 공격자의 AP에 자동 연결됩니다", description: "저장된 Open 네트워크와 이름이 같다고 판단한 기기가 인증 없이 접속해 공격자 DHCP(at0)에서 IP를 받습니다.", plain: "기기는 익숙한 와이파이라고 착각해 사용자의 확인 없이 공격자에게 연결됩니다.", focus: "사용자 개입 없이 Association과 DHCP 할당(10.0.0.x)까지 자동으로 이어지는 위험을 확인하세요.", severity: "critical", rate: 126, alerts: 29, aps: 5, evidence: ["미등록 BSSID에 자동 Association", "Open 네트워크 인증 없이 연결 수락", "Gateway와 DNS가 공격자(10.0.0.1)로 변경"], states: { client: "danger", "real-ap": "idle", attacker: "danger", sensor: "danger" }, links: [link("client", "attacker", "attack", "자동 연결"), link("attacker", "sensor", "warning", "Rogue Gateway")], packet: packet("client", "attacker", "ASSOC", "attack"), event: event("Auto Association", "attack", "사용자 기기", "KARMA AP(at0) 연결 및 DHCP 할당", "심각"), packetFields: { "Association": "DE:AD:BE:EF:00:01", "Security": "OPEN", "Gateway": "10.0.0.1 (at0)" } },
+        { label: "탐지·대응", kicker: "ACTIVE PROBE & DEFENSE", title: "통제 Probe로 정체를 확정하고 자동 연결 해제·MAC 랜덤화로 차단합니다", description: "센서는 존재하지 않는 테스트 SSID(WFSAT_ProbeTest_*)로 거짓 응답을 검증하고, 단말은 Open 자동 연결 해제와 MAC 랜덤화를 적용합니다.", plain: "없는 와이파이 이름을 물어봐서 거짓말쟁이 AP를 잡아내고, 기기가 더 이상 이름을 먼저 부르거나 자동 연결하지 않게 막습니다.", focus: "통제 Probe 능동 검증과 단말 방어(Open 자동 연결 해제 · MAC 랜덤화)의 효과를 연결해 보세요.", severity: "resolved", rate: 35, alerts: 1, aps: 4, evidence: ["무작위 통제 Probe SSID 3개 모두 거짓 응답 확인", "Open 자동 연결 해제로 Wildcard 탐색 전환 (PNL 미노출)", "MAC 랜덤화(임시 LAA)로 고유 기기 식별 차단"], states: { client: "defense", "real-ap": "normal", attacker: "danger", sensor: "defense" }, links: [link("sensor", "attacker", "defense", "통제 Probe 검증"), link("client", "sensor", "defense", "자동연결 해제·LAA")], packet: packet("sensor", "attacker", "TEST", "defense"), event: event("KARMA Blocked", "defense", "WFSAT", "통제 Probe 확정 · 자동연결 해제", "대응 완료"), packetFields: { "Detection": "S5 + Controlled Probe (3/3)", "Auto Join": "Disabled (Wildcard)", "MAC": "Randomized (LAA)" } }
       ]
     },
     {
@@ -749,11 +750,11 @@
         const bin = scenario.beaconLearning.bins[phase.beaconBin];
         phase.rate = bin.count;
         phase.aps = bin.bssids;
-        phase.sensor = phase.alerts ? "의심" : "관측 중";
-        phase.apsDelta = `이 구간에서 처음 관측 ${bin.newBssids}개`;
-        phase.alertsDelta = phase.alerts ? "의심 그룹 관측" : "의심 그룹 관측 전";
-        phase.rateDelta = `${phase.beaconBin}–${phase.beaconBin + 1}초 관측`;
-        phase.sensorDelta = "고정 채널 · 학습용 예시";
+        phase.sensor = phase.severity === "resolved" ? "방어 적용" : phase.alerts ? "의심 (S4)" : "관측 중";
+        phase.apsDelta = phase.severity === "resolved" ? "비인가 격리 · CH 11 대피" : `이 구간에서 처음 관측 ${bin.newBssids}개`;
+        phase.alertsDelta = phase.severity === "resolved" ? "WIPS 억제 · 채널 전환 완료" : phase.alerts ? "S4 의심 그룹 관측" : "의심 그룹 관측 전";
+        phase.rateDelta = phase.severity === "resolved" ? "방어 적용 후 안정화" : `${phase.beaconBin}–${phase.beaconBin + 1}초 관측`;
+        phase.sensorDelta = phase.severity === "resolved" ? "허용 목록 · Rate-Limit · RRM" : "고정 채널 · 학습용 예시";
         return;
       }
       if (scenario.arpLearning) {

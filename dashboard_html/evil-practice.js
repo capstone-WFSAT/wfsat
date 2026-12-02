@@ -112,6 +112,20 @@
     const runningAttack = ["starting", "running"].includes(session?.attack_status);
     const canControl = enabled && !busy && !isCli;
     const radioReceiving = session?.capture?.radio?.status === "receiving";
+    const evilSrcBadge = $("evilSourceBadge");
+    if (evilSrcBadge) {
+      if (!session || !isEvilSession) {
+        evilSrcBadge.textContent = "대기 중";
+        evilSrcBadge.dataset.state = "idle";
+      } else if (isCli) {
+        evilSrcBadge.textContent = active ? "Kali CLI 가상 랩 연동" : "Kali CLI 최종 기록";
+        evilSrcBadge.dataset.state = active ? "running" : "stopped";
+      } else {
+        const tag = isVirtual ? "가상 랩(hwsim)" : "실기 세션";
+        evilSrcBadge.textContent = active ? `${tag} 실행 중` : `${tag} ${session.status || "종료"}`;
+        evilSrcBadge.dataset.state = active ? "running" : "stopped";
+      }
+    }
     if ($("practiceStart")) $("practiceStart").disabled = busy || !enabled || active;
     if ($("practiceStop")) $("practiceStop").disabled = busy || !enabled || !active || stopping || isCli;
     for (const id of ["evilApReset", "evilResetBtn"]) if ($(id)) $(id).disabled = busy || !enabled || stopping;
@@ -214,9 +228,9 @@
         : v.openRoamResisted
           ? "방어 정상 작동 확인 · 가짜 OPEN AP 관측에도 피해자 단말의 OPEN 자동 로밍 이동 없음"
           : v.wpa3Enabled
-            ? (runningAttack ? "WPA3-SAE + PMF 적용됨 · 공격 중 비보호 Deauth 차단 패킷 검증 대기 중" : "WPA3-SAE + PMF(802.11w) Required 적용 · '2. Evil Twin 공격' 실행 시 차단 효과를 실시간 검증합니다")
+            ? (runningAttack ? "WPA3-SAE + PMF 적용됨 · 공격 중 비보호 Deauth 차단 패킷 검증 대기 중" : "WPA3-SAE + PMF(802.11w) Required 적용 · '2. Evil Twin 공격 실행' 시 차단 효과를 실시간 검증합니다")
             : v.pmfRequired
-              ? (runningAttack ? "PMF(802.11w) Required 적용됨 · 공격 중 비보호 Deauth 차단 패킷 검증 대기 중" : "WPA2-PSK-SHA256 + PMF(802.11w) Required 적용 · '2. Evil Twin 공격' 실행 시 차단 효과를 실시간 검증합니다")
+              ? (runningAttack ? "PMF(802.11w) Required 적용됨 · 공격 중 비보호 Deauth 차단 패킷 검증 대기 중" : "WPA2-PSK-SHA256 + PMF(802.11w) Required 적용 · '2. Evil Twin 공격 실행' 시 차단 효과를 실시간 검증합니다")
               : v.openRoamBlocked
                 ? "단말 Open 자동 로밍 차단 활성 · 가짜 OPEN AP 이동 방지 (Deauth 차단은 PMF/WPA3 추가 적용)"
                 : "기본 WPA2-PSK · PMF 미적용 (위조 비보호 Deauth 및 개방형 자동 로밍 취약)";
@@ -249,7 +263,7 @@
       : (v.pmfRequired && runningAttack)
         ? { cls: "state-normal", title: "차단 검증 진행 중", detail: `방어 후 비보호 Deauth ${postDeauth}건 · 정상 AP Data 대기` }
         : v.pmfRequired
-          ? { cls: "state-normal", title: "공격 실행 대기", detail: "PMF 활성 · '2. Evil Twin 공격' 실행 시 자동 검증" }
+          ? { cls: "state-normal", title: "공격 실행 대기", detail: "PMF 활성 · '2. Evil Twin 공격 실행' 시 자동 검증" }
           : totalDeauth > 0
             ? { cls: "state-poisoned", title: "취약 (미차단)", detail: `비보호 Deauth ${totalDeauth}건 노출 · PMF 미적용` }
             : { cls: "state-idle", title: "공격 대기", detail: "비보호 Deauth 프레임 미관측" };

@@ -504,7 +504,8 @@
       if (stopping) {
         guide = { title: "가상망 정리 · S7 자동 분석 중", command: "", description: "캡처와 ping을 종료하고 gateway.pcapng S7 오프라인 분석과 4개 네임스페이스 정리를 진행 중입니다.", observe: "정리 완료 상태와 보존된 PCAP·S7 분석 결과를 확인하세요." };
       } else if (!baseline) {
-        guide = { title: "정상 ARP·TTL 기준 자동 확보 중", command: "", description: "2초 주기 ping이 단말에서 서버로 전송되고 있습니다. 잠시 기다리면 정상 기준이 자동 기록됩니다.", observe: "단말 ARP 테이블(192.0.2.1 → br-lan MAC)과 ICMP TTL 63을 확인하세요." };
+        const gwRefIp = devices.gateway?.ip || "192.0.2.1";
+        guide = { title: "정상 ARP·TTL 기준 자동 확보 중", command: "", description: "2초 주기 ping이 단말에서 서버로 전송되고 있습니다. 잠시 기다리면 정상 기준이 자동 기록됩니다.", observe: `단말 ARP 테이블(${gwRefIp} → 게이트웨이 MAC)과 ICMP TTL 63을 확인하세요.` };
       } else if (!runningAttack && !v.hadAttack) {
         guide = { title: "ARP 스푸핑 공격 실행", command: "session attack", description: "공격자(wfsat-attacker)에서 et_arp_spoof.sh를 실행해 단말과 게이트웨이 양쪽 ARP 테이블을 오염시킵니다.", observe: "양쪽 MAC이 atk0 MAC으로 바뀌고, ping은 유지된 채 TTL 63 → 62 감소와 atk0 가로채기가 잡힙니다." };
       } else if (runningAttack && !anyDefense) {

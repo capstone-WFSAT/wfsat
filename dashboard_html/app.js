@@ -17,6 +17,7 @@
   const $ = (id) => document.getElementById(id);
   const elements = {
     scenarioList: $("scenarioList"),
+    scenarioCountBadge: $("scenarioCountBadge"),
     scenarioLayer: $("scenarioLayer"),
     scenarioEnglish: $("scenarioEnglish"),
     scenarioTitle: $("scenarioTitle"),
@@ -209,6 +210,7 @@
   }
 
   function renderScenarioNavigation() {
+    if (elements.scenarioCountBadge) elements.scenarioCountBadge.textContent = String(scenarios.length);
     const history = safeHistoryRead();
     elements.scenarioList.innerHTML = scenarios.map((scenario) => {
       const entry = history.find((item) => item && item.scenarioId === scenario.id);
@@ -547,7 +549,7 @@
       context.restore();
     }
 
-    const observedColor = !beaconLearning && state.phaseIndex === 4 ? "#3ed6a1" : state.phaseIndex >= 2 ? "#ff5d73" : "#34c8ff";
+    const observedColor = phase.severity === "resolved" ? "#3ed6a1" : state.phaseIndex >= 2 ? "#ff5d73" : "#34c8ff";
     const lastPoint = point(observedSeries.length - 1, observedSeries[observedSeries.length - 1]);
     if (state.phaseIndex >= 2) {
       const gradient = context.createLinearGradient(0, padding.top, 0, height - padding.bottom);
@@ -983,6 +985,13 @@
     $("liveStatusNote").textContent = scenario.id === "evil-twin"
       ? "실행 여부·인터페이스·오류를 확인합니다. 피해자의 연결 변화는 정상 AP 상태와 패킷 근거에서 확인하세요."
       : "실습 호스트에 기록된 실행 여부·인터페이스·오류를 표시합니다.";
+    const frameNotes = {
+      "evil-twin": "파일 내 프레임 번호와 무선 Sequence Number는 다릅니다. radio는 무선 원본, normal/fake는 AP 측 데이터 캡처이며, 지원되지 않거나 암호화된 필드는 미확인으로 남습니다.",
+      "beacon-flood": "파일 내 프레임 번호와 무선 Sequence Number는 다릅니다. radio는 무선 모니터 원본, normal은 정상 AP 측 데이터 캡처이며, 지원되지 않는 필드는 미확인으로 남습니다.",
+      "karma": "파일 내 프레임 번호와 무선 Sequence Number는 다릅니다. radio는 무선 모니터 원본, karma_ap(at0)는 KARMA AP 측 DHCP·데이터 캡처입니다.",
+      "wps": "파일 내 프레임 번호와 무선 Sequence Number는 다릅니다. radio는 무선 모니터 원본 캡처이며, EAP-WSC(wps.* · eap.*) 원본 필드를 함께 표시합니다."
+    };
+    if ($("evilFrameNote") && frameNotes[scenario.id]) $("evilFrameNote").textContent = frameNotes[scenario.id];
     updatePlaybackUi();
   }
 
@@ -1469,6 +1478,7 @@
       };
 
       if (active) {
+        const isCli = bfSession.source === "cli";
         if (stopping) {
           guide = {
             title: "세션 종료 · 최종 PCAP 자동 분석 중",
@@ -1480,8 +1490,8 @@
         } else if (hasErrors) {
           guide = {
             title: "세션 오류 확인 및 전체 종료",
-            command: "session stop",
-            description: "상단 오류 메시지를 확인한 뒤 세션을 종료해 배정 장치를 안전하게 복원하세요.",
+            command: isCli ? "" : "session stop",
+            description: isCli ? "가상 랩을 실행한 터미널에서 Ctrl+C로 종료하고 상단 오류 메시지를 확인하세요." : "상단 오류 메시지를 확인한 뒤 세션을 종료해 배정 장치를 안전하게 복원하세요.",
             condition: bfSession.errors[bfSession.errors.length - 1] || "오류가 발생했습니다.",
             observe: "장치 복원 상태와 보존된 로그 파일을 확인하세요."
           };
@@ -1491,8 +1501,24 @@
             command: "",
             description: "센서(radio)가 정상 AP의 Beacon을 수신해 기준 PPS와 인가 BSSID/OUI를 자동 등록하고 있습니다.",
             condition: radioCount > 0 ? `센서 캡처 수신 중 · 누적 ${radioCount}프레임` : "센서 캡처 패킷 수신 대기 중…",
-            observe: "잠시 후 기준선이 확보되면 Beacon Flood 공격과 방어 버튼이 활성화됩니다."
+            observe: "잠시 후 기준선이 확보되면 Beacon Flood 공격과 방어 단계로 넘어갑니다."
           };
+        } else if (isCli) {
+          guide = attackRunning
+            ? {
+                title: "Kali CLI Beacon Flood 진행 중 — 방어 옵션 비교 또는 중지",
+                command: "sudo python3 -m practice.beacon_lab --defend-allowlist --defend-ratelimit",
+                description: "실시간 S4 경보와 가상 단말 영향(RTT·스캔 오염)을 확인하세요. 공격 터미널에서 Ctrl+C를 누르면 송출만 중지되며, 첫 번째 터미널을 방어 옵션과 함께 실행해 효과를 비교할 수 있습니다.",
+                condition: `CLI 가상 랩 연동 중 · 센서 누적 ${radioCount}프레임`,
+                observe: "초당 Beacon 수(PPS), 비인가 OUI/LAA, 단말 스캔 목록 가짜 AP 수를 확인하세요."
+              }
+            : {
+                title: "Kali CLI 가상 랩 연동됨 — Beacon Flood 송출 실행",
+                command: "sudo python3 -m practice.beacon_lab --attack",
+                description: "정상 AP 기준선과 인가 BSSID 화이트리스트가 확보되었습니다. 다른 터미널에서 위 명령을 실행해 가짜 SSID 송출을 시작하세요.",
+                condition: `CLI 가상 랩 연동 중 · 기준선 확보 완료 (${radioCount}프레임)`,
+                observe: "실행 직후 실시간 PPS 급증, S4 경보, 단말 Wi-Fi 스캔 목록 오염을 확인하세요."
+              };
         } else if (!attackRunning && !attackStopped && !ev?.attack_at) {
           guide = {
             title: "Beacon Flood 공격 실행 (실시간 S4 · 단말 영향 관측)",
@@ -2058,10 +2084,10 @@
     // 신호가 없는 단계(AP 띄우기 등)는 사용자가 그 명령을 실제로 실행했는지로 판단한다.
     // ── 트랙 1: Evil Twin (스니핑) ─────────────────────────
     const STEPS_EVIL = [
-      {key: "ap", stage: "setup", name: "AP 광고", title: "① 정상 AP와 캡처 시작", desc: "오른쪽 안내의 session start를 입력하고 실행해 정상 AP와 연속 캡처를 시작하세요.", status: () => "프로세스 상태가 아닌 Beacon 패킷을 확인합니다.", done: () => !!evilPractice.view(practiceSession).normal},
-      {key: "client", stage: "setup", name: "피해자 연결", title: "② 피해자 연결 관측", desc: "피해자를 정상 AP에 연결하세요. Authentication·Association·EAPOL 프레임을 확인합니다.", status: () => "이용자 입력 없이 캡처에서 추적합니다.", done: () => !!practiceSession?.evidence?.victim},
-      {key: "baseline", stage: "setup", name: "정상 기준", title: "③ 패킷 기준 자동 확보", desc: "AP 광고와 연결 수락, 키 교환 또는 데이터 관측이 모이면 정상 기준을 자동 확보합니다.", status: () => "DHCP/IP 통신은 AP 측 별도 캡처에서 확인합니다.", done: () => !!practiceSession?.evidence?.baseline},
-      {key: "attack", stage: "attack", name: "공격", title: "④ 직접 공격 시작", desc: "기준 확보 후 session attack을 입력하거나 'Evil Twin 공격' 버튼을 누르세요. 정상 AP와 무선 캡처는 유지됩니다.", status: () => "가짜 AP 등장과 실제 피해자 데이터 경로는 별도 증거입니다.", actions: [{cmd: "session attack", desc: "Evil Twin 세션 공격 시작"}], done: () => !!practiceSession?.evidence?.attack_at},
+      {key: "ap", stage: "setup", name: "AP 광고", title: "① 정상 AP와 캡처 시작", desc: "오른쪽 안내의 session start를 실행해 정상 AP와 연속 캡처를 시작하세요. (유휴 어댑터가 3개 미만이면 mac80211_hwsim 가상 랩이 자동 구성됩니다.)", actions: [{cmd: "session start", desc: "정상 AP + 무선 연속 캡처 시작"}], status: () => "프로세스 상태가 아닌 실제 Beacon 패킷을 확인합니다.", done: () => !!evilPractice.view(practiceSession).normal},
+      {key: "client", stage: "setup", name: "피해자 연결", title: "② 피해자 연결 관측", desc: "가상 랩에서는 격리 가상 단말이 자동 연결되며, 실기에서는 피해자 기기를 정상 AP에 연결하세요. Authentication·Association·EAPOL 프레임을 확인합니다.", status: () => "이용자 수동 입력 없이 캡처 패킷에서 추적합니다.", done: () => !!practiceSession?.evidence?.victim},
+      {key: "baseline", stage: "setup", name: "정상 기준", title: "③ 패킷 기준 자동 확보", desc: "AP 광고와 연결 수락, 키 교환(EAPOL 1–4) 또는 데이터 관측이 모이면 정상 기준을 자동 확보합니다.", status: () => "DHCP/IP 통신은 AP 측 별도 캡처에서 확인합니다.", done: () => !!practiceSession?.evidence?.baseline},
+      {key: "attack", stage: "attack", name: "공격 실행", title: "④ Evil Twin 공격 실행", desc: "기준 확보 후 session attack을 입력하거나 '2. Evil Twin 공격 실행' 버튼을 누르세요. 정상 AP와 무선 캡처는 유지됩니다.", status: () => "가짜 AP 등장과 실제 피해자 데이터 경로는 별도 증거로 구분합니다.", actions: [{cmd: "session attack", desc: "Evil Twin 세션 공격 시작"}], done: () => !!practiceSession?.evidence?.attack_at},
       {key: "defend", stage: "defense", name: "방어 검증", title: "⑤ PMF(802.11w) · WPA3 · Open 로밍 차단 방어 체험", desc: "정상 AP에 PMF 필수(ieee80211w=2)나 WPA3-SAE를 적용하고, 가상 단말의 Open 로밍 프로필을 차단해 위조 비보호 Deauth가 무시되고 정상 AP 연결이 유지되는지 검증하세요.", status: () => {
         const def = practiceSession?.evidence?.defense;
         if (def?.deauth_resisted) return "PMF(802.11w) 비보호 Deauth 차단 및 정상 연결 유지가 패킷으로 확인되었습니다.";
@@ -2071,8 +2097,15 @@
         {cmd: "session defend-pmf", desc: "PMF(802.11w) 필수 방어 토글 (WPA2-PSK-SHA256)"},
         {cmd: "session defend-wpa3", desc: "WPA3-SAE + PMF 필수 방어 토글"},
         {cmd: "session block-open", desc: "가상 단말 Open 로밍 차단 토글"},
-        {cmd: "session stop-attack", desc: "공격만 중지"},
+        {cmd: "session stop-attack", desc: "공격만 중지 (복구 확인)"},
         {cmd: "session stop", desc: "전체 종료·장치 복원"}
+      ], done: () => {
+        const def = practiceSession?.evidence?.defense;
+        return !!(def && (def.deauth_resisted || def.open_roam_resisted));
+      }},
+      {key: "cleanup", stage: "defense", name: "종료·복원", title: "⑥ 공격 중지 및 세션 전체 종료", desc: "방어 검증과 전후 비교를 마쳤다면 공격만 중지해 복구를 확인하거나 session stop으로 장치를 복원하세요.", status: () => practiceSession?.attack_status === "stopped" ? "공격이 중지되었습니다. session stop 으로 장치를 복원하세요." : "방어 검증이 확인되었습니다. session stop-attack 또는 session stop 으로 정리하세요.", actions: [
+        {cmd: "session stop-attack", desc: "공격만 중지 (정상 AP·캡처 유지)"},
+        {cmd: "session stop", desc: "전체 종료 · 장치/가상 랩 복원"}
       ], done: () => false}
     ];
 
@@ -2410,13 +2443,17 @@
 
       const p = document.createElement("p");
       p.className = "exec-help-next";
-      p.textContent = "아래에서 첫 명령을 고르면 그 공격 흐름으로 안내합니다. (또는 help evil / help beacon)";
+      p.textContent = "아래에서 실습할 공격을 고르면 단계별 흐름으로 안내합니다. (또는 help evil / help beacon / help karma / help arp / help wps)";
       now.appendChild(p);
 
       const row = document.createElement("div");
       row.className = "exec-help-actions";
-      row.appendChild(makeCmdButton("ap", "Evil Twin — ① 피해 AP 띄우기"));
-      row.appendChild(makeCmdButton("beacon", "Beacon Flood — ① 가짜 SSID 대량 송출"));
+      row.appendChild(makeCmdButton("session start", "현재 선택한 시나리오 — ① 실습 세션 시작"));
+      row.appendChild(makeCmdButton("ap", "Evil Twin — 정상 AP + 캡처 시작"));
+      row.appendChild(makeCmdButton("beacon", "Beacon Flood — 세션 / 송출 시작"));
+      row.appendChild(makeCmdButton("karma", "KARMA — 세션 / 공격 시작"));
+      row.appendChild(makeCmdButton("arp", "ARP 스푸핑 — 격리 가상망 시작"));
+      row.appendChild(makeCmdButton("wps", "WPS 공격 — 가상 WPS AP 세션 시작"));
       now.appendChild(row);
 
       wrap.appendChild(now);

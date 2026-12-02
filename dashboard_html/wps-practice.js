@@ -101,7 +101,7 @@
       const lockedAp = wpsAps.find((ap) => ap.wps_locked);
       findings.push({
         ref: lockedAp?.ref || "",
-        tone: "normal",
+        tone: "defense",
         text: `WPS 잠금(AP Setup Locked = 1) 적용 관측 · ${lockedAp ? `${lockedAp.ssid || lockedAp.bssid}` : "대상 AP"}`,
         interpretation: "Beacon의 WPS 정보 요소(또는 Config Error 15)에서 잠금 전환이 확인되었습니다. 추가 PIN 시도가 차단되는 방어 상태입니다.",
       });
@@ -178,6 +178,7 @@
     if ($("wpsLockBtn")) {
       $("wpsLockBtn").disabled = !canControl || !active || !isVirtual || stopping;
       $("wpsLockBtn").textContent = currentLocked ? "4. WPS 잠금 해제" : "4. WPS 잠금 적용";
+      $("wpsLockBtn").classList.toggle("is-active-defense", currentLocked);
     }
     if ($("wpsStopAttackBtn")) $("wpsStopAttackBtn").disabled = !canControl || !active || !runningAttack || stopping;
     if ($("wpsStopBtn")) $("wpsStopBtn").disabled = !canControl || !active || stopping;
@@ -308,7 +309,7 @@
         ? { cls: "state-poisoned", badge: "앞 4자리 통과", text: `M5~M8 진입 · 시도 ${totalAttempts}회` }
         : totalAttempts > 0
           ? { cls: "state-warning", badge: "공격 진행 중", text: `PIN 시도 ${totalAttempts}회 · 최고 ${maxStage}` }
-          : attackActive
+          : runningAttack
             ? { cls: "state-warning", badge: "공격 시작됨", text: "EAP-WSC 프레임 송신 대기" }
             : { cls: "state-normal", badge: "공격 시작 전", text: "관측된 PIN 시도 없음" };
     const defSummary = currentLocked
@@ -401,7 +402,7 @@
     // 7. Findings
     html("wpsFindings", v.findings.length
       ? v.findings.map((f) => `
-          <article>
+          <article class="${f.tone === "defense" ? "evil-finding-defense" : ""}">
             ${f.ref ? `<button type="button" class="exec-chip" data-packet-ref="${escape(f.ref)}">${escape(f.text)}</button>` : `<strong>${escape(f.text)}</strong>`}
             <p>${escape(f.interpretation)}</p>
           </article>`).join("")
