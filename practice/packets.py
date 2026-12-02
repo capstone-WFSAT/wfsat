@@ -26,7 +26,7 @@ FIELDS = (
     "arp.opcode", "arp.src.proto_ipv4", "arp.src.hw_mac", "arp.dst.proto_ipv4",
     "arp.dst.hw_mac", "ip.ttl", "icmp.type", "icmp.seq", "wps.message_type",
     "eap.code", "eap.type", "wps.wifi_protected_setup_state",
-    "wps.ap_setup_locked", "wps.config_error", "wps.response_type",
+    "wps.ap_setup_locked", "wps.configuration_error", "wps.response_type",
 )
 REQUIRED = {"frame.number", "frame.time_epoch", "wlan.fc.type", "wlan.fc.subtype",
             "wlan.bssid", "wlan.ssid", "wlan.seq", "wlan.fc.retry"}
@@ -164,7 +164,7 @@ def decode(fields, line, source, filename):
     wps_state = number(raw.get("wps.wifi_protected_setup_state"))
     wps_locked_raw = raw.get("wps.ap_setup_locked", "")
     wps_locked = wps_locked_raw.lower() in ("1", "true", "0x01") if wps_locked_raw else None
-    wps_config_error = number(raw.get("wps.config_error"))
+    wps_config_error = number(raw.get("wps.configuration_error") if raw.get("wps.configuration_error") is not None else raw.get("wps.config_error"))
     if wps_msg_name:
         label = f"WPS {wps_msg_name}"
     elif eap_code is not None and not eapol:
