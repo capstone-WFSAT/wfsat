@@ -573,7 +573,7 @@ class Session:
             script = (
                 "import sys; from pathlib import Path; "
                 "from practice.wps_lab import WpsVirtualLab; "
-                "lab = WpsVirtualLab({'target_ap': {'name': sys.argv[1], 'mac': sys.argv[2]}}, channel=int(sys.argv[3])); "
+                "lab = WpsVirtualLab(channel=int(sys.argv[3])); "
                 "pins = ['00000000', '11111110', '22222220', '33333330', '44444440']; "
                 "[lab.run_pin_enrollment(sys.argv[4], Path(sys.argv[5]) / f'try_{i}', target_bssid=sys.argv[2], pin=p, timeout=8) for i, p in enumerate(pins)]"
             )
