@@ -1531,8 +1531,8 @@
       } else if (bfSession && bfSession.cleanup_complete === false) {
         guide = {
           title: "이전 세션의 정리 결과 확인",
-          command: "",
-          description: "이전 세션의 장치 정리가 완료되지 않아 새 세션을 자동 시작할 수 없습니다.",
+          command: "session reset",
+          description: "이전 세션의 장치 정리가 완료되지 않아 새 세션을 시작할 수 없습니다. '초기화' 버튼을 누르거나 session reset을 실행해 잔여 프로세스와 잠금을 정리하세요.",
           condition: "하단 세션 오류와 어댑터 상태를 먼저 확인하세요.",
           observe: "배정되었던 무선 인터페이스의 모드와 연결 상태를 확인하세요."
         };
@@ -1702,6 +1702,10 @@
     document.addEventListener("wfsat:scenariochange", () => {
       stopLivePolling();
       renderLive(null);
+      if (!live.liveView.hidden && !document.hidden) startLivePolling();
+    });
+
+    document.addEventListener("wfsat:forcepoll", () => {
       if (!live.liveView.hidden && !document.hidden) startLivePolling();
     });
 
@@ -1925,6 +1929,11 @@
       if (wpsAnalyzeBtn) {
         wpsAnalyzeBtn.disabled = practiceBusy || !practiceEnabled || !!commandInfo?.report_only;
       }
+      const resetDisabled = practiceBusy || !practiceEnabled || !!commandInfo?.report_only || practiceSession?.status === "stopping";
+      for (const resetId of ["evilApReset", "evilResetBtn", "arpResetBtn", "beaconResetBtn", "karmaResetBtn", "wpsResetBtn"]) {
+        const btn = $(resetId);
+        if (btn) btn.disabled = resetDisabled;
+      }
     }
     document.addEventListener("wfsat:practicestate", updateNormalApControls);
     $("arpAnalyzeBtn")?.addEventListener("click", () => {
@@ -1944,7 +1953,7 @@
       runCommand("detect");
     });
     for (const [id, action] of [
-      ["evilApReset", "stop"],
+      ["evilApReset", "reset"], ["evilResetBtn", "reset"], ["arpResetBtn", "reset"], ["beaconResetBtn", "reset"], ["karmaResetBtn", "reset"], ["wpsResetBtn", "reset"],
       ["evilStartBtn", "start"], ["evilAttackBtn", "attack"], ["evilPmfBtn", "defend-pmf"], ["evilWpa3Btn", "defend-wpa3"], ["evilBlockOpenBtn", "block-open"], ["evilStopAttackBtn", "stop-attack"], ["evilStopBtn", "stop"],
       ["arpStartBtn", "start"], ["arpAttackBtn", "attack"], ["arpStaticBtn", "defend-static"], ["arpDaiBtn", "defend-dai"], ["arpStopAttackBtn", "stop-attack"], ["arpStopBtn", "stop"],
       ["beaconStartBtn", "start"], ["beaconAttackBtn", "attack"], ["beaconAllowlistBtn", "defend-allowlist"], ["beaconRatelimitBtn", "defend-ratelimit"], ["beaconChannelBtn", "defend-channel"], ["beaconStopAttackBtn", "stop-attack"], ["beaconStopBtn", "stop"],
@@ -1976,9 +1985,15 @@
       try {
         const response = await fetch(EXEC_ENDPOINT, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({command: cmd, scenario: ref.entry.dataset.consoleScenario}) });
         const data = await response.json();
-        if (data.session) data.stdout = `실습 세션 ${data.session} · ${data.queued || "시작 요청 접수"}${data.console ? ` · 새 콘솔 창(${data.console})` : ""} · 실제 상태는 패킷 관측에서 확인합니다.`;
+        if (data.session && !data.reset) data.stdout = `실습 세션 ${data.session} · ${data.queued || "시작 요청 접수"}${data.console ? ` · 새 콘솔 창(${data.console})` : ""} · 실제 상태는 패킷 관측에서 확인합니다.`;
         if (data.ok && data.job) streamJob(ref, data); else fillEntry(ref, data);
-        if (data.ok) markRan(cmd, ref.entry.dataset.consoleScenario);
+        if (data.ok && (data.reset || cmd === "session reset" || cmd === "reset")) {
+          ranStepsByScenario.delete(ref.entry.dataset.consoleScenario);
+          showToast("실습 환경 및 잔여 공격 프로세스를 모두 정리했습니다.");
+          document.dispatchEvent(new Event("wfsat:forcepoll"));
+        } else if (data.ok) {
+          markRan(cmd, ref.entry.dataset.consoleScenario);
+        }
         if (normalApActionStatus) normalApActionStatus.textContent = data.ok ? (data.stdout || "요청 접수") : (data.error || "실행 실패");
       } catch (_) {
         fillEntry(ref, {ok: false, error: "브리지 서버에 연결할 수 없습니다."});
@@ -2521,7 +2536,11 @@
       }
       if (low === "reset" || low === "처음" || low === "초기화") {
         input.value = "";
-        resetProgress();
+        if (practiceEnabled && !commandInfo?.report_only) {
+          runCommand("session reset");
+        } else {
+          resetProgress();
+        }
         input.focus();
         return;
       }

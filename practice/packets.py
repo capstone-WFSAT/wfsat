@@ -2852,9 +2852,10 @@ class BeaconEvidence:
                         frame=p,
                     )
 
-        # Update AP inventory (bounded to 512)
+        # Update AP inventory (bounded to 512, always allow authorized / normal AP)
         is_new_ap = bssid not in self.aps
-        if not is_new_ap or len(self.aps) < 512:
+        is_normal_ap = bool(self.normal_bssid and bssid == self.normal_bssid)
+        if not is_new_ap or is_authorized or is_normal_ap or len(self.aps) < 512:
             old = self.aps.get(bssid, {})
             self.aps[bssid] = {
                 "bssid": bssid,

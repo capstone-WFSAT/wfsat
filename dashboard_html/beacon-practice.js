@@ -193,6 +193,10 @@
     }
     if ($("beaconStopAttackBtn")) $("beaconStopAttackBtn").disabled = !canControl || !v.active || !v.runningAttack || v.stopping;
     if ($("beaconStopBtn")) $("beaconStopBtn").disabled = !canControl || !v.active || v.stopping;
+    if ($("beaconResetBtn")) {
+      $("beaconResetBtn").disabled = !enabled || busy || v.stopping;
+      $("beaconResetBtn").textContent = v.stopping ? "초기화 중…" : "↺ 초기화";
+    }
 
     // 3. Stepper & top guide
     $("beaconPhaseSteps")?.querySelectorAll("li").forEach((li, index) => {

@@ -182,6 +182,10 @@
     if ($("wpsStopAttackBtn")) $("wpsStopAttackBtn").disabled = !canControl || !active || !runningAttack || stopping;
     if ($("wpsStopBtn")) $("wpsStopBtn").disabled = !canControl || !active || stopping;
     if ($("wpsAnalyzeBtn")) $("wpsAnalyzeBtn").disabled = !enabled || busy;
+    if ($("wpsResetBtn")) {
+      $("wpsResetBtn").disabled = !enabled || busy || stopping;
+      $("wpsResetBtn").textContent = stopping ? "초기화 중…" : "↺ 초기화";
+    }
 
     // 2. Stepper & top guide
     $("wpsPhaseSteps")?.querySelectorAll("li").forEach((li, index) => {

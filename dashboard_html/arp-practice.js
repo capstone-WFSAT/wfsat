@@ -229,6 +229,10 @@
     if ($("arpStopAttackBtn")) $("arpStopAttackBtn").disabled = !canControl || !active || (!runningAttack && arpSession?.attack_status !== "running") || stopping;
     if ($("arpStopBtn")) $("arpStopBtn").disabled = !canControl || !active || stopping;
     if ($("arpAnalyzeBtn")) $("arpAnalyzeBtn").disabled = !enabled || busy;
+    if ($("arpResetBtn")) {
+      $("arpResetBtn").disabled = !enabled || busy || stopping;
+      $("arpResetBtn").textContent = stopping ? "초기화 중…" : "↺ 초기화";
+    }
 
     // 2. Stepper & top guide
     $("arpPhaseSteps")?.querySelectorAll("li").forEach((li, index) => {

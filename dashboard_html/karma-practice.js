@@ -222,6 +222,10 @@
     if ($("karmaStopAttackBtn")) $("karmaStopAttackBtn").disabled = !canControl || !active || !runningAttack || stopping;
     if ($("karmaStopBtn")) $("karmaStopBtn").disabled = !canControl || !active || stopping;
     if ($("karmaAnalyzeBtn")) $("karmaAnalyzeBtn").disabled = !enabled || busy;
+    if ($("karmaResetBtn")) {
+      $("karmaResetBtn").disabled = !enabled || busy || stopping;
+      $("karmaResetBtn").textContent = stopping ? "초기화 중…" : "↺ 초기화";
+    }
 
     // 2. Stepper & top guide
     $("karmaPhaseSteps")?.querySelectorAll("li").forEach((li, index) => {

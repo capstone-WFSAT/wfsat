@@ -113,7 +113,8 @@
     const canControl = enabled && !busy && !isCli;
     const radioReceiving = session?.capture?.radio?.status === "receiving";
     if ($("practiceStart")) $("practiceStart").disabled = busy || !enabled || active;
-    for (const id of ["evilApReset", "practiceStop"]) if ($(id)) $(id).disabled = busy || !enabled || !active || stopping || isCli;
+    if ($("practiceStop")) $("practiceStop").disabled = busy || !enabled || !active || stopping || isCli;
+    for (const id of ["evilApReset", "evilResetBtn"]) if ($(id)) $(id).disabled = busy || !enabled || stopping;
     if ($("evilStartBtn")) $("evilStartBtn").disabled = busy || !enabled || active;
     if ($("evilAttackBtn")) $("evilAttackBtn").disabled = !canControl || !active || !isEvilSession || !baseline || runningAttack || stopping || !radioReceiving;
     if ($("evilPmfBtn")) {
@@ -136,6 +137,7 @@
     if ($("evilStopAttackBtn")) $("evilStopAttackBtn").disabled = !canControl || !active || !isEvilSession || !runningAttack || stopping;
     if ($("evilStopBtn")) $("evilStopBtn").disabled = !canControl || !active || !isEvilSession || stopping;
     put("evilApReset", stopping ? "초기화 중…" : "초기화");
+    put("evilResetBtn", stopping ? "초기화 중…" : "↺ 초기화");
     const modeTag = isCli ? " · CLI 가상 랩 연동" : isVirtual ? " · 가상 랩 (hwsim)" : "";
     put("practiceSessionStatus", session ? `${session.id} · ${session.status}${modeTag}${!active ? " · 최종 관측" : ""}` : "실습 세션 대기");
     html("practiceRoles", (session?.roles || []).map((d) => `<tr><td>${d.slot}</td><td>${escape(d.role)}</td><td>${escape(d.name)}</td><td>${escape(d.phy)}</td><td>${escape(d.path)}</td></tr>`).join(""));
@@ -163,7 +165,7 @@
       else guide = isCli
         ? {title: "비교를 마친 뒤 실습망 콘솔 종료", description: "가상 랩을 실행한 첫 번째 터미널에서 Ctrl+C를 누르면 모든 프로세스와 가상 무선 장치가 자동 정리됩니다.", observe: "공격 중지 후 재연결 프레임을 확인하고 정상 구간과 비교하세요."}
         : {title: "방어 적용 후 재공격 검증 또는 전체 종료", command: v.pmfRequired ? "session stop" : "session defend-pmf", description: v.pmfRequired ? "방어 검증과 비교를 마쳤다면 session stop으로 종료하거나, session attack으로 방어 상태에서 재공격을 검증해 보세요." : "session defend-pmf / session defend-wpa3 / session block-open 적용 후 session attack으로 재검증하거나 session stop으로 전체 종료하세요.", observe: "공격 전·공격 중·방어 적용 후의 RSN MFPR, AKM, 피해자 데이터 BSSID 변화를 비교하세요."};
-    } else if (session && session.cleanup_complete === false) guide = {title: "이전 세션의 정리 결과 확인", description: "정리가 완료되지 않아 새 세션을 시작할 수 없습니다.", observe: "상단 오류와 장치 상태를 확인하세요."};
+    } else if (session && session.cleanup_complete === false) guide = {title: "이전 세션의 정리 결과 확인", command: "session reset", description: "정리가 완료되지 않아 새 세션을 시작할 수 없습니다. '초기화' 버튼을 누르거나 session reset을 실행해 잔여 프로세스와 잠금을 정리하세요.", observe: "상단 오류와 장치 상태를 확인하세요."};
     put("practiceGuideTitle", guide.title);
     put("practiceGuideDescription", guide.description);
     put("practiceGuideCommand", guide.command || "");

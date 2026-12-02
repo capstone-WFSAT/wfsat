@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="무선 네트워크 공격의 흐름과 탐지 근거를 단계별로 살펴보는 WFSAT 교육용 시뮬레이션 대시보드">
   <title>WFSAT | 무선 공격 시각화 실험실</title>
-  <link rel="stylesheet" href="styles.css?v=25">
+  <link rel="stylesheet" href="styles.css?v=26">
 </head>
 <body>
   <a class="skip-link" href="#mainContent">본문으로 바로가기</a>
@@ -459,6 +459,7 @@
             <button id="evilBlockOpenBtn" class="exec-chip evil-btn-defense" type="button" disabled>5. Open 로밍 차단</button>
             <button id="evilStopAttackBtn" class="exec-chip" type="button" disabled>6. 공격 중지</button>
             <button id="evilStopBtn" class="exec-chip" type="button" disabled>7. 전체 종료</button>
+            <button id="evilResetBtn" class="exec-chip exec-reset" type="button" title="활성 세션·잔여 공격 프로세스·가상망 일괄 정리 (PCAP 보존)" disabled>↺ 초기화</button>
           </div>
           <div id="evilDefenseBanner" class="evil-defense-bar" aria-label="실시간 패킷 기반 방어 상태">
             <div class="evil-defense-head">
@@ -561,6 +562,7 @@
             <button id="arpStopAttackBtn" class="exec-chip" type="button" disabled>5. 공격 중지 (복구 확인)</button>
             <button id="arpStopBtn" class="exec-chip" type="button" disabled>6. 전체 종료</button>
             <button id="arpAnalyzeBtn" class="exec-chip" type="button" disabled>세션 PCAP 분석 (S7)</button>
+            <button id="arpResetBtn" class="exec-chip exec-reset" type="button" title="활성 세션·잔여 공격 프로세스·가상망 일괄 정리 (PCAP 보존)" disabled>↺ 초기화</button>
           </div>
           <div id="arpDefenseBanner" class="evil-defense-bar" aria-label="실시간 패킷·커널 기반 ARP 방어 상태">
             <div class="evil-defense-head">
@@ -644,6 +646,7 @@
             <button id="karmaStopAttackBtn" class="exec-chip" type="button" disabled>6. 공격 중지 (복구 확인)</button>
             <button id="karmaStopBtn" class="exec-chip" type="button" disabled>7. 전체 종료</button>
             <button id="karmaAnalyzeBtn" class="exec-chip" type="button" disabled>세션 PCAP 분석 (S5)</button>
+            <button id="karmaResetBtn" class="exec-chip exec-reset" type="button" title="활성 세션·잔여 공격 프로세스·가상망 일괄 정리 (PCAP 보존)" disabled>↺ 초기화</button>
           </div>
           <div id="karmaDefenseBanner" class="evil-defense-bar" aria-label="실시간 패킷 기반 KARMA 단말 방어 상태">
             <div class="evil-defense-head">
@@ -716,6 +719,7 @@
             <button id="wpsStopAttackBtn" class="exec-chip" type="button" disabled>5. 공격 중지</button>
             <button id="wpsStopBtn" class="exec-chip" type="button" disabled>6. 전체 종료</button>
             <button id="wpsAnalyzeBtn" class="exec-chip" type="button" disabled>세션 PCAP 분석 (S6)</button>
+            <button id="wpsResetBtn" class="exec-chip exec-reset" type="button" title="활성 세션·잔여 공격 프로세스·가상망 일괄 정리 (PCAP 보존)" disabled>↺ 초기화</button>
           </div>
           <div id="wpsLiveHosts" class="arp-live-hosts" aria-label="WPS 실습 장치 현황"></div>
           <div id="wpsActorCards" class="arp-live-tables karma-responder-grid" aria-label="WPS 활성 AP 및 송신원별 M1–M8 진행 현황"></div>
@@ -777,6 +781,7 @@
             <button id="beaconChannelBtn" class="exec-chip evil-btn-defense" type="button" disabled>5. RRM 회피 채널 전환 (CH 11)</button>
             <button id="beaconStopAttackBtn" class="exec-chip" type="button" disabled>6. 공격 중지</button>
             <button id="beaconStopBtn" class="exec-chip" type="button" disabled>7. 전체 종료</button>
+            <button id="beaconResetBtn" class="exec-chip exec-reset" type="button" title="활성 세션·잔여 공격 프로세스·가상망 일괄 정리 (PCAP 보존)" disabled>↺ 초기화</button>
           </div>
           <div id="beaconDefenseBanner" class="evil-defense-bar" aria-label="실시간 WIDS/WIPS 방어 상태">
             <div class="evil-defense-head">
@@ -1117,7 +1122,7 @@ python3 detector/et_detector.py /tmp/wps_sample.pcap --scenario wps</code></pre>
           <input id="execInput" class="exec-input" type="text" spellcheck="false"
                  placeholder="안내된 명령 입력 (예: session start)" aria-label="실행할 명령" disabled>
           <button id="execSend" class="exec-send" type="submit" disabled>실행</button>
-          <button id="evilApReset" class="exec-send exec-reset" type="button" title="세션 전체 종료 및 장치 복원 · 캡처 파일은 보존됩니다" disabled>초기화</button>
+          <button id="evilApReset" class="exec-send exec-reset" type="button" title="활성 세션·잔여 공격 프로세스·가상망 일괄 정리 (보존된 PCAP은 유지됩니다)" disabled>초기화</button>
         </form>
       </section>
 
@@ -1130,11 +1135,11 @@ python3 detector/et_detector.py /tmp/wps_sample.pcap --scenario wps</code></pre>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="scenarios.js?v=8" defer></script>
-  <script src="evil-practice.js?v=6" defer></script>
-  <script src="arp-practice.js?v=3" defer></script>
-  <script src="beacon-practice.js?v=1" defer></script>
-  <script src="karma-practice.js?v=1" defer></script>
-  <script src="wps-practice.js?v=1" defer></script>
-  <script src="app.js?v=24" defer></script>
+  <script src="evil-practice.js?v=7" defer></script>
+  <script src="arp-practice.js?v=4" defer></script>
+  <script src="beacon-practice.js?v=2" defer></script>
+  <script src="karma-practice.js?v=2" defer></script>
+  <script src="wps-practice.js?v=2" defer></script>
+  <script src="app.js?v=25" defer></script>
 </body>
 </html>

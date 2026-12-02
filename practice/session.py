@@ -433,11 +433,11 @@ class Session:
             self.evidence.defense["clean_channel"] = clean_ch
             self.evidence.defense["normal_channel"] = self.channel
             if self.beacon_lab is not None:
+                self.beacon_lab.start_normal_ap(self.output / "private" / "normal_ap", channel=self.channel)
                 self.evidence.normal_bssid = self.beacon_lab.normal_ap_mac
                 self.evidence.authorized_bssids.add(self.beacon_lab.normal_ap_mac)
                 self.evidence.require_normal_ap = True
                 self.evidence.devices = self.beacon_lab.device_info()
-                self.beacon_lab.start_normal_ap(self.output / "private" / "normal_ap", channel=self.channel)
                 self.capture("normal", self.beacon_lab.roles["normal_ap"]["name"], allow_rotate=True)
                 self.beacon_lab.start_victim(self.output / "private" / "victim")
                 self.commands.append({

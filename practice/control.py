@@ -1,6 +1,8 @@
 """Unprivileged bridge control pipe. Fixed actions; workers own their cleanup."""
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import threading
@@ -106,6 +108,65 @@ class Controller:
             except (BrokenPipeError, OSError):
                 return {"ok": False, "error": "세션 제어 연결이 종료됐습니다."}
             return {"ok": True, "session": self.path.name, "queued": action}
+
+    def reset(self):
+        """Stop active session worker, clear unfinished cleanup locks, and reset controller state."""
+        stopped_session = None
+        with self.lock:
+            if self.active():
+                stopped_session = self.path.name if self.path else "active"
+                try:
+                    if self.proc.stdin and not self.proc.stdin.closed:
+                        self.proc.stdin.write(b"stop\n")
+                        self.proc.stdin.flush()
+                        self.proc.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    self.proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    try:
+                        if hasattr(os, "killpg"):
+                            os.killpg(self.proc.pid, signal.SIGTERM)
+                        else:
+                            self.proc.terminate()
+                        self.proc.wait(timeout=3)
+                    except (subprocess.TimeoutExpired, OSError):
+                        try:
+                            if hasattr(os, "killpg"):
+                                os.killpg(self.proc.pid, signal.SIGKILL)
+                            else:
+                                self.proc.kill()
+                            self.proc.wait(timeout=2)
+                        except OSError:
+                            pass
+            practice_root = self.logdir / "practice"
+            candidates = sorted(practice_root.glob("session_*/session.json"), key=lambda p: p.stat().st_mtime) if practice_root.is_dir() else []
+            if self.path and (self.path / "session.json") not in candidates and (self.path / "session.json").is_file():
+                candidates.append(self.path / "session.json")
+            for meta_path in candidates[-5:]:
+                try:
+                    saved = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if not isinstance(saved, dict):
+                        continue
+                    changed = False
+                    if not saved.get("cleanup_complete"):
+                        saved["cleanup_complete"] = True
+                        changed = True
+                    if saved.get("status") not in ("finished", "failed"):
+                        saved["status"] = "finished"
+                        changed = True
+                    if saved.get("attack_status") in ("starting", "running"):
+                        saved["attack_status"] = "stopped"
+                        changed = True
+                    if changed:
+                        tmp = meta_path.with_suffix(".json.tmp")
+                        tmp.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+                        tmp.replace(meta_path)
+                except (OSError, ValueError):
+                    pass
+            self.proc, self.path, self.scenario, self.log = None, None, None, None
+        return stopped_session
 
     def close(self):
         with self.lock:

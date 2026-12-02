@@ -38,6 +38,7 @@ import mimetypes
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -130,7 +131,9 @@ ALLOWED_COMMANDS = [
     {"label": "오프라인 PCAP 탐지", "alias": "detect", "prefix": "python3 detector/et_detector.py", "group": "탐지",
      "allow_args": True, "root": True, "desc": "pcap 분석으로 Evil Twin·Beacon Flood·KARMA(S5)·WPS(S6)·ARP 스푸핑(S7) 탐지 (최신 세션 자동 분석 지원)"},
     {"label": "공격 중지", "alias": "stop", "prefix": "bash et_stop.sh", "group": "조회",
-     "allow_args": True, "root": True, "desc": "실행 중인 공격 중지 (stop all = 피해 AP까지)"},
+     "allow_args": True, "root": True, "desc": "실행 중인 공격 중지 (stop all = 피해 AP까지, stop reset = 전체 초기화)"},
+    {"label": "실습 전체 초기화", "alias": "reset", "prefix": "bash et_stop.sh reset", "group": "조회",
+     "allow_args": False, "root": True, "desc": "활성 세션·잔여 공격 프로세스·가상망 일괄 정리 (PCAP 보존)"},
     {"label": "무선 인터페이스", "alias": "iface", "prefix": "iw dev", "group": "조회",
      "desc": "무선 인터페이스 목록"},
     {"label": "인터페이스 상태", "alias": "wifi", "prefix": "iwconfig", "group": "조회",
@@ -239,9 +242,105 @@ def practice_controller():
         return _PRACTICE
 
 
+def reset_practice_environment(scenario=None):
+    """활성 세션, 백그라운드 잡, 잔여 공격 프로세스·가상망 및 정체 상태 파일을 일괄 정리한다."""
+    if REPORT_ONLY or not EXEC_ENABLED:
+        return {"ok": False, "error": "실습 실행이 비활성화되어 있습니다."}
+    notes = []
+    stopped_session = practice_controller().reset()
+    if stopped_session:
+        notes.append(f"[*] 실습 세션 종료 및 복원: {stopped_session}")
+
+    stopped_jobs = 0
+    with _EXEC_JOBS_LOCK:
+        jobs = list(_EXEC_JOBS.values())
+        _EXEC_JOBS.clear()
+    for job in jobs:
+        proc = job.get("proc")
+        if proc is not None and proc.poll() is None:
+            stopped_jobs += 1
+            try:
+                if hasattr(os, "killpg"):
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+                proc.wait(timeout=3)
+            except (subprocess.TimeoutExpired, OSError):
+                try:
+                    if hasattr(os, "killpg"):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+                except OSError:
+                    pass
+    if stopped_jobs:
+        notes.append(f"[*] 백그라운드 콘솔 작업 {stopped_jobs}건 종료")
+
+    stop_tokens = ["bash", "et_stop.sh", "reset"]
+    stop_argv = shlex.split(SUDO_CMD) + stop_tokens if (SUDO_CMD and not _is_root()) else stop_tokens
+    stop_res = _run_foreground(stop_argv, "bash et_stop.sh reset", ok_codes=(0,))
+
+    live_names = (
+        "evil_live.json",
+        "beacon_live.json",
+        "karma_live.json",
+        "wps_live.json",
+        "arp_live.json",
+        "lab_state.json",
+    )
+    for sc in LAB_SCENARIOS:
+        sc_dir = os.path.join(LOG_DIR, "scenarios", sc)
+        for fname in live_names:
+            try:
+                os.remove(os.path.join(sc_dir, fname))
+            except OSError:
+                pass
+        sum_path = os.path.join(sc_dir, "et_summary.json")
+        summary = _read_json_file(sum_path)
+        if isinstance(summary, dict) and summary.get("status") == "running":
+            summary["status"] = "stopped"
+            try:
+                with open(sum_path, "w", encoding="utf-8") as fh:
+                    json.dump(summary, fh, ensure_ascii=False)
+            except OSError:
+                pass
+    root_sum_path = os.path.join(LOG_DIR, "et_summary.json")
+    root_sum = _read_json_file(root_sum_path)
+    if isinstance(root_sum, dict) and root_sum.get("status") == "running":
+        root_sum["status"] = "stopped"
+        try:
+            with open(root_sum_path, "w", encoding="utf-8") as fh:
+                json.dump(root_sum, fh, ensure_ascii=False)
+        except OSError:
+            pass
+    with _EVENTS_LOCK:
+        if scenario in _EVENTS:
+            _EVENTS[scenario].clear()
+        _EVENTS[None].clear()
+
+    if stop_res.get("stdout"):
+        notes.append(stop_res["stdout"].strip())
+    ok = bool(stop_res.get("ok"))
+    if ok:
+        notes.append("[+] 초기화 완료 (보존된 세션 PCAP 및 오프라인 탐지 결과는 유지됩니다)")
+    out_text = "\n".join(n for n in notes if n)
+    err_text = (stop_res.get("stderr") or stop_res.get("error") or "").strip()
+    return {
+        "ok": ok,
+        "reset": True,
+        "command": "session reset",
+        "returncode": stop_res.get("returncode"),
+        "stdout": _clip_output(out_text),
+        "stderr": _clip_output(err_text) if not ok else "",
+        **({"error": err_text} if not ok and err_text else {}),
+    }
+
+
 def practice_command(action, scenario):
     if REPORT_ONLY or not EXEC_ENABLED:
         return {"ok": False, "error": "실습 실행이 비활성화되어 있습니다."}
+    if action == "reset":
+        return reset_practice_environment(scenario)
     if scenario not in LAB_SCENARIOS:
         return {"ok": False, "error": "실습 시나리오를 선택하세요."}
     if action == "start":
@@ -434,8 +533,8 @@ def run_command(cmd, *, scenario=None):
         return {"ok": False, "command": cmd, "error": "빈 명령입니다."}
     if cmd.startswith("session "):
         tokens = cmd.split()
-        if len(tokens) != 2 or tokens[1] not in ("start", "attack", "stop-attack", "probe-test", "defend-autojoin", "defend-macrand", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "defend-static", "defend-dai", "stop"):
-            return {"ok": False, "error": "session start|attack|stop-attack|probe-test|defend-autojoin|defend-macrand|pin-test|lock-wps|defend-pmf|defend-wpa3|block-open|defend-allowlist|defend-ratelimit|defend-channel|defend-static|defend-dai|stop 만 지원합니다."}
+        if len(tokens) != 2 or tokens[1] not in ("start", "attack", "stop-attack", "probe-test", "defend-autojoin", "defend-macrand", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "defend-static", "defend-dai", "stop", "reset"):
+            return {"ok": False, "error": "session start|attack|stop-attack|probe-test|defend-autojoin|defend-macrand|pin-test|lock-wps|defend-pmf|defend-wpa3|block-open|defend-allowlist|defend-ratelimit|defend-channel|defend-static|defend-dai|stop|reset 만 지원합니다."}
         return practice_command(tokens[1], scenario)
     cmd = _resolve_alias(cmd)  # 별칭(scan/attack/…)을 실제 명령으로 변환
     for ch in _FORBIDDEN_CHARS:
@@ -470,6 +569,8 @@ def run_command(cmd, *, scenario=None):
         return practice_command("start", scenario)
     if scenario == "evil-twin" and tokens == ["bash", "evil_twin/et_sniffing_attack.sh"]:
         return practice_command("attack", scenario)
+    if tokens == ["bash", "et_stop.sh", "reset"]:
+        return reset_practice_environment(scenario)
     if _PRACTICE is not None and _PRACTICE.active():
         if tokens == ["bash", "et_stop.sh"]:
             return practice_command("stop-attack", scenario)
@@ -1504,7 +1605,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < length <= 1024:
                     raise ValueError("invalid request size")
                 payload = json.loads(self.rfile.read(length))
-                if not isinstance(payload, dict) or payload.get("action") not in ("start", "attack", "stop-attack", "probe-test", "defend-autojoin", "defend-macrand", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "defend-static", "defend-dai", "stop"):
+                if not isinstance(payload, dict) or payload.get("action") not in ("start", "attack", "stop-attack", "probe-test", "defend-autojoin", "defend-macrand", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "defend-static", "defend-dai", "stop", "reset"):
                     raise ValueError("invalid action")
                 self._send_json(practice_command(payload["action"], payload.get("scenario")))
             except (ValueError, TypeError, OSError) as exc:

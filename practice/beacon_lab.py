@@ -112,6 +112,19 @@ class BeaconVirtualLab:
         ap = self.roles.get("normal_ap")
         return (ap.get("mac") or "").lower() if ap else ""
 
+    def _refresh_role_mac(self, role):
+        info = self.roles.get(role)
+        if not info or not info.get("name"):
+            return
+        addr_path = Path("/sys/class/net") / info["name"] / "address"
+        try:
+            if addr_path.is_file():
+                mac = addr_path.read_text(encoding="utf-8").strip().lower()
+                if mac:
+                    info["mac"] = mac
+        except OSError:
+            pass
+
     def create(self):
         if not hasattr(os, "geteuid") or os.geteuid() != 0:
             raise RuntimeError("가상 Beacon Flood 실습은 root 권한이 필요합니다.")
@@ -156,6 +169,13 @@ class BeaconVirtualLab:
                 res = _run(["nmcli", "dev", "set", r["name"], "managed", "no"], check=False)
                 if res.returncode == 0:
                     self._nm_detached.append(r["name"])
+            for r in (transmitter, radio, normal_ap, victim):
+                for _ in range(30):
+                    if not (Path("/run/wpa_supplicant") / r["name"]).exists():
+                        break
+                    time.sleep(0.1)
+        for role_name in ("transmitter", "radio", "normal_ap", "victim"):
+            self._refresh_role_mac(role_name)
 
         _run(["ip", "netns", "add", self.victim_ns])
         self.created_ns = True
@@ -297,6 +317,7 @@ class BeaconVirtualLab:
         _run(["ip", "addr", "flush", "dev", ap_iface], check=False)
         _run(["ip", "addr", "add", f"{DEFAULT_AP_IP}/24", "dev", ap_iface], check=False)
         _run(["ip", "link", "set", ap_iface, "up"], check=False)
+        self._refresh_role_mac("normal_ap")
 
     def start_victim(self, workdir):
         if not self.victim_iface:
@@ -614,6 +635,9 @@ class BeaconCliMonitor:
         self._prepare_radio_monitor(self.lab.roles["radio"]["name"])
         self.start_capture("radio", self.lab.roles["radio"]["name"])
         self.lab.start_normal_ap(self.output / "private" / "normal_ap", channel=self.channel)
+        self.evidence.normal_bssid = self.lab.normal_ap_mac
+        self.evidence.authorized_bssids.add(self.lab.normal_ap_mac)
+        self.evidence.devices = self.lab.device_info()
         self.start_capture("normal", self.lab.roles["normal_ap"]["name"])
         self.lab.start_victim(self.output / "private" / "victim")
 
