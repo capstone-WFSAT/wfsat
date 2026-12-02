@@ -86,6 +86,10 @@ class Session:
         self.cleanup_complete = False
         self._capture_seq = {}
         self._pending_wpa3_fallback = False
+        self._logged_events = set()
+        self._logged_warnings = 0
+        self._logged_errors = 0
+        self._logged_baseline = False
         raw_pmf = os.environ.get("LAB_PMF", "0").strip()
         raw_wpa3 = os.environ.get("LAB_WPA3", "0").strip().lower()
         self.evil_wpa3_mode = raw_wpa3 if raw_wpa3 in ("0", "1", "transition") else "0"
@@ -93,6 +97,35 @@ class Session:
         self.evil_allow_open_roam = os.environ.get("LAB_ALLOW_OPEN_ROAM", "1").strip().lower() not in ("0", "false", "no", "off")
         if scenario == "evil-twin":
             self._sync_evil_defense_state()
+
+    def log(self, message, level="INFO"):
+        ts = time.strftime("%H:%M:%S")
+        try:
+            print(f"[{ts}] [{level}] {message}", flush=True)
+        except OSError:
+            pass
+
+    def _flush_console_logs(self):
+        while self._logged_warnings < len(self.warnings):
+            self.log(self.warnings[self._logged_warnings], "WARN")
+            self._logged_warnings += 1
+        while self._logged_errors < len(self.errors):
+            self.log(self.errors[self._logged_errors], "ERROR")
+            self._logged_errors += 1
+        if not self._logged_baseline and getattr(self.evidence, "baseline", None):
+            self._logged_baseline = True
+            self.log("정상 패킷 기준 자동 확보 완료 (이제 공격/방어 단계를 진행할 수 있습니다)", "OK")
+        for ev in list(getattr(self.evidence, "events", ())):
+            key = (ev.get("time"), ev.get("ref"), ev.get("text"))
+            if key in self._logged_events:
+                continue
+            self._logged_events.add(key)
+            if len(self._logged_events) > 600:
+                self._logged_events = set(list(self._logged_events)[-300:])
+            text = ev.get("text") or ""
+            if text:
+                ref = f" ({ev['ref']})" if ev.get("ref") else ""
+                self.log(f"{text}{ref}", "EVENT")
 
     def _sync_evil_defense_state(self):
         if self.scenario != "evil-twin":
@@ -125,6 +158,7 @@ class Session:
             log.close()
         self.processes[name] = proc
         self.commands.append({"name": name, "time": now(), "command": shlex.join([str(arg) for arg in argv])})
+        self.log(f"프로세스 시작: {name} (PID {proc.pid})")
         return proc
 
     def _read_capture(self, proc, name, filename):
@@ -206,8 +240,10 @@ class Session:
         self.launch("arp-ping", ["ip", "netns", "exec", self.arp_net.client, "ping", "-i", "2", "-W", "1", SERVER_IP])
         self.evidence.update_neighbors(self.arp_net.neighbor_snapshot(), timestamp=now())
         self.status = "running"
+        self.log("ARP 격리 가상망(netns 4개) 및 tshark 캡처 준비 완료", "OK")
 
     def setup(self):
+        self.log(f"세션 초기화 시작 · 시나리오={self.scenario} · 경로={self.output}")
         if not hasattr(os, "geteuid") or os.geteuid() != 0:
             raise RuntimeError("실습 세션은 root 권한이 필요합니다.")
         self.output.mkdir(parents=True, exist_ok=True)
@@ -366,6 +402,9 @@ class Session:
             if self.wps_lab is not None else None
         )
         self.roles = self.pool.allocate(SCENARIOS[self.scenario], only_names=only_names)
+        role_summary = ", ".join(f"{r}={d.name}({d.mac})" for r, d in self.roles.items())
+        mode_txt = "가상 랩(mac80211_hwsim)" if self.virtual else "물리 어댑터"
+        self.log(f"장치 배정 완료 [{mode_txt} · CH {self.channel}]: {role_summary}", "OK")
         for role in self.roles:
             self.pool.prepare(role, "monitor" if role == "radio" else "managed", self.channel)
         self.capture("radio", self.roles["radio"].name)
@@ -983,6 +1022,7 @@ class Session:
             self.evidence.ingest(value)
             journal.write(json.dumps(value, ensure_ascii=False) + "\n")
         elif kind == "command":
+            self.log(f"대시보드 명령 수신: session {value}", "CMD")
             try:
                 self.action(value)
             except RuntimeError as exc:
@@ -992,6 +1032,7 @@ class Session:
             if role not in self.processes or self.processes[role].poll() is not None:
                 return
             self.ready[role] = bssid
+            self.log(f"AP 준비 완료: {role} (BSSID={bssid})", "OK")
             if role == "normal_ap":
                 self._pending_wpa3_fallback = False
                 self.evidence.normal = bssid.lower()
@@ -1036,10 +1077,12 @@ class Session:
         temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         temp.chmod(0o644)
         temp.replace(self.output / "session.json")
+        self._flush_console_logs()
 
     def run(self):
         try:
             self.setup()
+            self.log(f"실습 세션 실행 중 ({self.scenario}) — 대시보드에서 공격·방어·종료를 제어하세요.", "OK")
             self.publish()
             def controls():
                 for line in sys.stdin:
@@ -1104,8 +1147,12 @@ class Session:
                     if self.scenario == "evil-twin" and "normal_ap" not in self.ready and last > self.ready_deadline:
                         raise RuntimeError("정상 AP 준비 로그 대기 시간 초과")
                     if self.attack_status == "starting" and self.ready.get("fake_ap") in self.evidence.aps:
+                        try:
+                            self.pool.hw.run("iw", "dev", self.roles["radio"].name, "set", "channel", str(self.channel), check=False)
+                        except (RuntimeError, OSError):
+                            pass
                         self.launch("deauth", ["aireplay-ng", "--deauth", "0", "-a", self.evidence.normal,
-                                               "--ignore-negative-one", self.roles["radio"].name])
+                                               "-D", "--ignore-negative-one", self.roles["radio"].name])
                         self.attack_status = "running"
                         self.attack_deadline = None
                     if self.attack_deadline and last > self.attack_deadline:
@@ -1174,6 +1221,7 @@ class Session:
             self.warnings.append(f"{label} 자동 분석 실패: {exc}")
 
     def shutdown(self):
+        self.log("세션 종료 및 장치/가상망 복원 시작...")
         self.status = "stopping"
         self.safe_publish()
         for name in ("deauth", "capture-fake", "capture-karma_ap", "fake_ap", "other-attack", "arp-ping", *list(self.processes)):
@@ -1222,6 +1270,10 @@ class Session:
             text in error for error in self.errors for text in ("강제 종료", "종료 코드", "정리 실패"))
         self.attack_status = "stopped"
         self.status = "failed" if self.errors else "finished"
+        self.log(
+            f"세션 종료 완료 · status={self.status} · cleanup_complete={self.cleanup_complete} · 보존 PCAP={[p.name for p in (self.output / 'private').glob('*.pcapng')]}",
+            "ERROR" if self.errors else "OK",
+        )
         self.safe_publish()
 
 

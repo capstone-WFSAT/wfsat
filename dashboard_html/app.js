@@ -1968,7 +1968,7 @@
       try {
         const response = await fetch(EXEC_ENDPOINT, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({command: cmd, scenario: ref.entry.dataset.consoleScenario}) });
         const data = await response.json();
-        if (data.session) data.stdout = `실습 세션 ${data.session} · ${data.queued || "시작 요청 접수"} · 실제 상태는 패킷 관측에서 확인합니다.`;
+        if (data.session) data.stdout = `실습 세션 ${data.session} · ${data.queued || "시작 요청 접수"}${data.console ? ` · 새 콘솔 창(${data.console})` : ""} · 실제 상태는 패킷 관측에서 확인합니다.`;
         if (data.ok && data.job) streamJob(ref, data); else fillEntry(ref, data);
         if (data.ok) markRan(cmd, ref.entry.dataset.consoleScenario);
         if (normalApActionStatus) normalApActionStatus.textContent = data.ok ? (data.stdout || "요청 접수") : (data.error || "실행 실패");

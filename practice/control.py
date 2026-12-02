@@ -2,9 +2,12 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 import uuid
+
+from practice.console import open_session_terminal
 
 
 class Controller:
@@ -55,13 +58,41 @@ class Controller:
                     return {"ok": False, "error": "이전 세션의 정리 실패를 확인해야 합니다. 자동 재배정하지 않습니다.", "session": self.path.name}
                 self.path = self.logdir / "practice" / f"session_{int(time.time())}_{uuid.uuid4().hex[:8]}"
                 self.path.mkdir(parents=True, mode=0o755)
+                try:
+                    self.path.chmod(0o755)
+                except OSError:
+                    pass
                 self.scenario = scenario
                 self.log = self.path / "worker.log"
                 argv = self.sudo + ["python3", "-u", "-m", "practice.session", scenario, str(self.path.resolve())]
                 with self.log.open("ab") as out:
                     self.proc = subprocess.Popen(argv, cwd=self.root, stdin=subprocess.PIPE,
                                                  stdout=out, stderr=out, start_new_session=True)
-                return {"ok": True, "session": self.path.name, "running": True}
+                try:
+                    self.log.chmod(0o644)
+                except OSError:
+                    pass
+                term_name, _, note = open_session_terminal(
+                    self.path,
+                    scenario=scenario,
+                    worker_pid=self.proc.pid,
+                    cwd=self.root,
+                )
+                if term_name:
+                    sys.stderr.write(f"  [*] 실습 세션 콘솔 창 실행: {self.path.name} ({scenario}) · {note}\n")
+                else:
+                    sys.stderr.write(
+                        f"  [*] 실습 세션 시작: {self.path.name} ({scenario}) · {note}\n"
+                        f"      수동 콘솔 확인: python3 -m practice.console {self.path.resolve()}\n"
+                    )
+                sys.stderr.flush()
+                return {
+                    "ok": True,
+                    "session": self.path.name,
+                    "running": True,
+                    "console": term_name,
+                    "console_note": note,
+                }
             if not self.active() or scenario != self.scenario:
                 return {"ok": False, "error": "실행 중인 해당 실습 세션이 없습니다."}
             if action not in ("attack", "stop-attack", "probe-test", "defend-autojoin", "defend-macrand", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "defend-static", "defend-dai", "stop"):
