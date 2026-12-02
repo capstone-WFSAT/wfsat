@@ -52,7 +52,8 @@
     const laaCount = metrics.laa_bssid_count ?? e.laa_bssid_count ?? 0;
     const hadAttack = !!(e.attack_at || liveFindings.length > 0 || peakPps >= 30);
     const anyDefense = allowlistOn || ratelimitOn || channelHopOn;
-    const defenseVerified = wipsMitigated || channelHopVerified || (allowlistOn && suppressedBeacons > 0);
+    const activeWipsMitigated = ratelimitOn && wipsMitigated;
+    const defenseVerified = activeWipsMitigated || (channelHopOn && channelHopVerified) || (allowlistOn && suppressedBeacons > 0);
 
     let stage = 0;
     if (active || session) {
@@ -129,7 +130,7 @@
       e, metrics, defense, impact, baseline, active, isCli, isVirtual, stopping, runningAttack,
       liveFindings, s4Groups, unauthorizedOuis, authorizedBssids, authorizedOuis, aps, normalAp,
       allowlistOn, clientPinned, ratelimitOn, ratelimitPps, channelHopOn,
-      attackChannel, cleanChannel, normalChannel, channelHopVerified, wipsMitigated,
+      attackChannel, cleanChannel, normalChannel, channelHopVerified, wipsMitigated, activeWipsMitigated,
       suppressedBeacons, quarantinedCount, peakPps, currentPps, peakNewBssids, ieRatioPct,
       unauthBssids, unauthOuis, laaCount, hadAttack, anyDefense, defenseVerified, stage, findings,
     };
@@ -227,39 +228,40 @@
       badge.className = "arp-state-chip " + (
         v.defenseVerified ? "state-protected"
           : v.anyDefense ? "state-normal"
-            : v.liveFindings.length > 0 ? "state-poisoned" : "state-idle"
+            : v.runningAttack ? "state-poisoned" : "state-idle"
       );
-      badge.textContent = v.wipsMitigated
-        ? "WIPS 자동 억제 완료"
-        : v.channelHopVerified
+      badge.textContent = v.activeWipsMitigated
+        ? `공격 차단됨 (${v.peakPps} → ${v.currentPps} PPS)`
+        : (v.channelHopOn && v.channelHopVerified)
           ? `RRM CH ${v.cleanChannel} 대피 확인`
           : v.allowlistOn && v.suppressedBeacons > 0
-            ? `허용 목록 필터링 (${v.suppressedBeacons}건 차단)`
+            ? `허용 목록 필터링 중`
             : v.anyDefense
               ? "방어 정책 활성"
-              : v.liveFindings.length > 0
-                ? "WIDS S4 경보 (방어 미적용)"
-                : "방어 대기";
+              : v.runningAttack
+                ? `공격 진행 중 (${v.currentPps} PPS)`
+                : "방어 미적용 (대기)";
     }
-    const defSummary = v.wipsMitigated
-      ? `WIPS Rate-Limit 자동 억제 완료 · ${v.defense.wips_mitigated_reason || "임계 초과"} (비인가 ${v.quarantinedCount}개 격리 · ${v.suppressedBeacons}건 차단)`
-      : v.channelHopVerified
-        ? `RRM 회피 채널 전환 확인 · 정상 AP·단말이 CH ${v.cleanChannel}로 대피해 혼잡 채널(CH ${v.attackChannel}) 영향 해소`
+    const scanFakeNow = v.impact?.scan_fake_bss ?? 0;
+    const defSummary = v.activeWipsMitigated
+      ? `현재 공격 차단됨 · 초당 Beacon ${v.peakPps} → ${v.currentPps} PPS · 단말 스캔 가짜 AP ${scanFakeNow}개 (정상 통신 유지)`
+      : (v.channelHopOn && v.channelHopVerified)
+        ? `현재 RRM 회피 채널 대피 중 · 정상 AP·단말 CH ${v.cleanChannel} 동작 (스캔 가짜 AP ${scanFakeNow}개)`
         : v.allowlistOn
-          ? `인가 BSSID/OUI 허용 목록 활성 · 인가 AP ${v.authorizedBssids.length}개 보호, 비인가 ${v.quarantinedCount}개 격리${v.clientPinned ? " 및 가상 단말 BSSID 고정" : ""}`
+          ? `현재 인가 BSSID/OUI 허용 목록 활성 · 인가 AP ${v.authorizedBssids.length}개 보호${v.clientPinned ? " · 단말 BSSID 고정" : ""}`
           : v.ratelimitOn
-            ? `WIDS/WIPS Beacon Rate-Limit 감시 활성 (임계 ${v.ratelimitPps} PPS · 초과 시 자동 억제)`
-            : v.liveFindings.length > 0
-              ? `실시간 WIDS S4 탐지 중 (최대 ${v.peakPps} PPS · 비인가 ${v.unauthBssids}개) — 상단 방어 버튼으로 완화 효과를 체험하세요.`
+            ? `현재 WIDS/WIPS Beacon Rate-Limit 감시 중 (임계 ${v.ratelimitPps} PPS · 현재 ${v.currentPps} PPS)`
+            : v.runningAttack
+              ? `공격 송출 중 (현재 ${v.currentPps} PPS · 방어 미적용) — 상단 방어 버튼으로 즉시 차단 효과를 확인하세요.`
               : "방어 미적용 · 기본 모니터링 모드 (허용 목록 · WIPS Rate-Limit · RRM 회피 채널 전환을 실시간 토글할 수 있습니다)";
     put("beaconDefenseSummary", defSummary);
 
     html("beaconDefensePills", [
-      `<span class="evil-defense-pill ${v.liveFindings.length > 0 ? "is-warn" : v.active ? "is-on" : ""}">WIDS 실시간: ${v.liveFindings.length > 0 ? `S4 탐지 (${v.peakPps} PPS)` : v.active ? "정상 감시" : "대기"}</span>`,
-      `<span class="evil-defense-pill ${v.allowlistOn ? "is-on" : ""}">허용 목록/OUI: ${v.allowlistOn ? `활성 (격리 ${v.quarantinedCount}개)` : "비활성"}</span>`,
-      `<span class="evil-defense-pill ${v.wipsMitigated || v.ratelimitOn ? "is-on" : ""}">Rate-Limit/WIPS: ${v.wipsMitigated ? "자동 억제 완료" : v.ratelimitOn ? `≤${v.ratelimitPps} PPS 감시` : "미사용"}</span>`,
-      `<span class="evil-defense-pill ${v.channelHopVerified || v.channelHopOn ? "is-on" : ""}">RRM 채널: ${v.channelHopVerified ? `CH ${v.cleanChannel} 확인` : v.channelHopOn ? `CH ${v.cleanChannel} 전환 중` : `CH ${v.normalChannel}`}</span>`,
-      `<span class="evil-defense-pill ${v.suppressedBeacons > 0 ? "is-on" : ""}">차단·필터링 Beacon: ${v.suppressedBeacons}건</span>`,
+      `<span class="evil-defense-pill ${v.runningAttack ? "is-warn" : v.active ? "is-on" : ""}">현재 트래픽: ${v.currentPps} PPS</span>`,
+      `<span class="evil-defense-pill ${v.allowlistOn ? "is-on" : ""}">허용 목록/OUI: ${v.allowlistOn ? "활성" : "비활성"}</span>`,
+      `<span class="evil-defense-pill ${v.ratelimitOn ? "is-on" : ""}">Rate-Limit/WIPS: ${v.activeWipsMitigated ? "차단 완료" : v.ratelimitOn ? `≤${v.ratelimitPps} PPS 감시` : "비활성"}</span>`,
+      `<span class="evil-defense-pill ${v.channelHopOn ? "is-on" : ""}">RRM 채널: ${v.channelHopOn ? `CH ${v.cleanChannel}` : `CH ${v.normalChannel}`}</span>`,
+      `<span class="evil-defense-pill ${scanFakeNow === 0 && v.impact?.measured ? "is-on" : scanFakeNow > 0 ? "is-warn" : ""}">단말 스캔 가짜 AP: ${scanFakeNow}개</span>`,
     ].join(""));
 
     // 5. 4 Live host/telemetry cards
@@ -284,16 +286,16 @@
       },
       {
         title: "Flood 송신기",
-        tag: v.wipsMitigated ? "WIPS 억제됨" : v.runningAttack ? "송출 중" : (txRole ? txRole.name : "mdk4"),
+        tag: v.activeWipsMitigated ? "WIPS 차단됨" : v.runningAttack ? "송출 중" : (txRole ? txRole.name : "mdk4"),
         main: v.runningAttack
-          ? `현재 ${v.currentPps} PPS · 최대 ${v.peakPps} PPS`
-          : v.wipsMitigated
-            ? `WIPS 자동 차단 완료 (최대 ${v.peakPps} PPS)`
+          ? `현재 ${v.currentPps} PPS · 피크 ${v.peakPps} PPS`
+          : v.activeWipsMitigated
+            ? `현재 ${v.currentPps} PPS (피크 ${v.peakPps} → 차단됨)`
             : v.hadAttack
-              ? `송출 중지됨 (최대 ${v.peakPps} PPS)`
+              ? `현재 ${v.currentPps} PPS (송출 중지 · 피크 ${v.peakPps})`
               : "공격 시작 전",
         sub: `신규 BSSID 최대 ${v.peakNewBssids}개/초 · IE 일치율 ${v.ieRatioPct}%`,
-        cls: v.wipsMitigated ? "is-ready" : (v.runningAttack || v.liveFindings.length > 0) ? "is-attack" : txRole ? "is-ready" : "",
+        cls: v.activeWipsMitigated ? "is-ready" : v.runningAttack ? "is-attack" : txRole ? "is-ready" : "",
       },
       {
         title: "WIDS / WIPS 센서",
