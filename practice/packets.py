@@ -2764,7 +2764,24 @@ class BeaconEvidence:
             return
         if self.require_normal_ap and self.normal_bssid:
             if self.normal_bssid not in self.aps:
-                return
+                expected_ssid = (self.devices.get("normal_ap") or {}).get("ssid", "")
+                matched_bssid = None
+                if expected_ssid:
+                    for bssid, ap in self.aps.items():
+                        if ap.get("ssid") == expected_ssid:
+                            matched_bssid = bssid
+                            break
+                if matched_bssid:
+                    self.authorized_bssids.discard(self.normal_bssid)
+                    self.normal_bssid = matched_bssid
+                    self.authorized_bssids.add(matched_bssid)
+                    oui = _mac_oui(matched_bssid)
+                    if oui:
+                        self.authorized_ouis.add(oui)
+                    if matched_bssid in self.aps:
+                        self.aps[matched_bssid]["authorized"] = True
+                else:
+                    return
         else:
             radio = self.sources.get("radio", {})
             if radio.get("count", 0) < 2 and (packet["time"] - self.started) < 2000:

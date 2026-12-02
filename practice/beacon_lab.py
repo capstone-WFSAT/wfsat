@@ -116,7 +116,23 @@ class BeaconVirtualLab:
         info = self.roles.get(role)
         if not info or not info.get("name"):
             return
-        addr_path = Path("/sys/class/net") / info["name"] / "address"
+        iface = info["name"]
+        if role == "normal_ap" and self._ap_ctrl_dir and shutil.which("hostapd_cli"):
+            res = _run(["hostapd_cli", "-p", str(self._ap_ctrl_dir), "status"], check=False)
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    if line.startswith("bssid[0]="):
+                        mac = line.split("=", 1)[1].strip().lower()
+                        if mac:
+                            info["mac"] = mac
+                            return
+        iw_res = _run(["iw", "dev", iface, "info"], check=False)
+        if iw_res.returncode == 0:
+            m = re.search(r"^\s*addr\s+([0-9a-fA-F:]{17})\b", iw_res.stdout, re.M)
+            if m:
+                info["mac"] = m.group(1).lower()
+                return
+        addr_path = Path("/sys/class/net") / iface / "address"
         try:
             if addr_path.is_file():
                 mac = addr_path.read_text(encoding="utf-8").strip().lower()
