@@ -12,7 +12,7 @@ from practice.session import Session
 
 
 class TestSessionConsoleLauncher(unittest.TestCase):
-    def test_build_terminal_argv_prefers_qterminal_on_desktop(self):
+    def test_build_terminal_argv_prefers_standalone_xterm_over_qterminal(self):
         which = lambda name: f"/usr/bin/{name}" if name in ("qterminal", "xterm") else None
         term, argv = console.build_terminal_argv(
             "/tmp/et_logs/practice/session_1",
@@ -22,16 +22,17 @@ class TestSessionConsoleLauncher(unittest.TestCase):
             python_exe="/usr/bin/python3",
             as_root=False,
         )
-        self.assertEqual(term, "qterminal")
-        self.assertEqual(argv[:2], ["qterminal", "-e"])
+        self.assertEqual(term, "xterm")
+        self.assertEqual(argv[0], "xterm")
+        self.assertIn("-T", argv)
         self.assertTrue(any(arg.endswith("console.py") for arg in argv))
         self.assertIn("--scenario", argv)
         self.assertIn("evil-twin", argv)
         self.assertIn("--worker-pid", argv)
         self.assertIn("1234", argv)
 
-    def test_build_terminal_argv_xfce4_uses_disable_server_and_x(self):
-        which = lambda name: f"/usr/bin/{name}" if name == "xfce4-terminal" else None
+    def test_build_terminal_argv_xfce4_uses_disable_server_and_window(self):
+        which = lambda name: f"/usr/bin/{name}" if name in ("xfce4-terminal", "qterminal", "xterm") else None
         term, argv = console.build_terminal_argv(
             "/tmp/et_logs/practice/session_2",
             scenario="wps",
@@ -41,6 +42,7 @@ class TestSessionConsoleLauncher(unittest.TestCase):
         )
         self.assertEqual(term, "xfce4-terminal")
         self.assertIn("--disable-server", argv)
+        self.assertIn("--window", argv)
         self.assertIn("-x", argv)
 
     def test_build_terminal_argv_drops_privilege_for_sudo_user(self):
@@ -53,10 +55,10 @@ class TestSessionConsoleLauncher(unittest.TestCase):
             as_root=True,
             sudo_user="kali",
         )
-        self.assertEqual(term, "qterminal")
+        self.assertEqual(term, "xterm")
         self.assertEqual(argv[:3], ["sudo", "-u", "kali"])
         self.assertTrue(any(arg.startswith("--preserve-env=") for arg in argv))
-        self.assertIn("qterminal", argv)
+        self.assertIn("xterm", argv)
 
     def test_build_terminal_argv_pure_root_prefers_xterm(self):
         which = lambda name: f"/usr/bin/{name}" if name in ("qterminal", "xterm") else None

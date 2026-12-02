@@ -120,6 +120,14 @@ class TestEvilDefenseEvidence(unittest.TestCase):
         e.begin_attack(1_009_000)
         self.assertEqual(e.attack_at, 1_005_000)
 
+    def test_baseline_recovers_from_eapol_or_data_even_if_assoc_response_dropped(self):
+        e = Evidence(REAL, 1_000_000)
+        e.ingest(_pkt(1))
+        for i in range(1, 5):
+            e.ingest(_pkt(i + 1, **{"wlan.fc.type": "2", "wlan.fc.subtype": "0", "wlan_rsna_eapol.keydes.msgnr": str(i)}))
+        self.assertEqual(e.victim, VICTIM)
+        self.assertIsNotNone(e.baseline)
+
 
 class TestEvilVirtualLabConfig(unittest.TestCase):
     def test_wpa_supplicant_conf_variants(self):

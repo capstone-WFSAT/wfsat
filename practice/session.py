@@ -1031,11 +1031,12 @@ class Session:
             role, bssid = value
             if role not in self.processes or self.processes[role].poll() is not None:
                 return
+            bssid = bssid.lower()
             self.ready[role] = bssid
             self.log(f"AP 준비 완료: {role} (BSSID={bssid})", "OK")
             if role == "normal_ap":
                 self._pending_wpa3_fallback = False
-                self.evidence.normal = bssid.lower()
+                self.evidence.normal = bssid
                 self.capture("normal", self.roles[role].name, allow_rotate=True)
             elif role == "fake_ap":
                 self.capture("fake", self.roles[role].name, allow_rotate=True)

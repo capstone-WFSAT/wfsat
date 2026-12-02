@@ -375,6 +375,8 @@ class Evidence:
             self.event(p, f"연결 응답 · {mac} · 상태 {p['status']} · {bssid}")
         if p["eapol"]:
             link["messages"] = sorted(set(link["messages"]) | {p["eapol"]})
+            if not self.victim and bssid == self.normal and not self.attack_at and link["messages"] == [1, 2, 3, 4]:
+                self.victim, self.first_seen = mac, c["first"]
             self.event(p, f"{mac} · {p['label']} · {bssid}")
         if p["type"] == 2:
             if p["subtype"] in (4, 12):
@@ -383,6 +385,8 @@ class Evidence:
                 link["data"] += 1
                 link["data_at"] = p["time"]
                 link["data_ref"] = p["id"]
+                if not self.victim and bssid == self.normal and not self.attack_at and link["data"] >= 2:
+                    self.victim, self.first_seen = mac, c["first"]
                 if (
                     bssid == self.normal
                     and mac == self.victim
@@ -444,7 +448,10 @@ class Evidence:
         if self.baseline or self.attack_at or not self.victim or self.normal not in self.aps:
             return
         link = self.clients[self.victim]["aps"].get(self.normal, {})
-        if link.get("association_status") != 0 or not (link.get("messages") == [1, 2, 3, 4] or link.get("data")):
+        has_handshake = link.get("messages") == [1, 2, 3, 4]
+        has_data = (link.get("data") or 0) > 0
+        has_assoc = link.get("association_status") == 0
+        if not ((has_assoc and (has_handshake or has_data)) or has_handshake or (link.get("data") or 0) >= 2):
             return
         self.baseline = {"time": p["time"], "victim": self.victim,
                          "ap": deepcopy(self.aps[self.normal]), "client": deepcopy(self.clients[self.victim]),

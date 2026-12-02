@@ -26,7 +26,6 @@ except ImportError:  # Windows unit tests
 ROOT = Path(__file__).resolve().parents[1]
 
 TERMINAL_ORDER_DESKTOP = (
-    "qterminal",
     "xfce4-terminal",
     "xterm",
     "gnome-terminal",
@@ -36,12 +35,13 @@ TERMINAL_ORDER_DESKTOP = (
     "kitty",
     "alacritty",
     "x-terminal-emulator",
+    "qterminal",
 )
 TERMINAL_ORDER_ROOT = (
     "xterm",
     "xfce4-terminal",
-    "qterminal",
     "x-terminal-emulator",
+    "qterminal",
 )
 
 
@@ -128,24 +128,24 @@ def build_terminal_argv(session_dir, *, scenario="", worker_pid=None,
         return None, None
 
     name = Path(chosen).name
-    if name == "qterminal":
-        cmd = [chosen, "-e", *viewer]
-    elif name == "xfce4-terminal":
-        cmd = [chosen, "--title", title, "--disable-server", "-x", *viewer]
+    if name == "xfce4-terminal":
+        cmd = [chosen, "--disable-server", "--window", "--title", title, "--geometry=112x32+80+60", "-x", *viewer]
     elif name == "xterm":
-        cmd = [chosen, "-T", title, "-geometry", "112x32", "-e", *viewer]
+        cmd = [chosen, "-T", title, "-geometry", "112x32+80+60", "-e", *viewer]
     elif name == "gnome-terminal":
-        cmd = [chosen, f"--title={title}", "--", *viewer]
+        cmd = [chosen, "--window", f"--title={title}", "--", *viewer]
     elif name == "konsole":
         cmd = [chosen, "-e", *viewer]
     elif name == "mate-terminal":
-        cmd = [chosen, "--title", title, "-x", *viewer]
+        cmd = [chosen, "--disable-factory", "--window", "--title", title, "-x", *viewer]
     elif name == "lxterminal":
         cmd = [chosen, "-t", title, "-e", *viewer]
     elif name == "kitty":
         cmd = [chosen, "--title", title, *viewer]
     elif name == "alacritty":
         cmd = [chosen, "-t", title, "-e", *viewer]
+    elif name == "qterminal":
+        cmd = [chosen, "-e", *viewer]
     else:
         cmd = [chosen, "-e", *viewer]
 

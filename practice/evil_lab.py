@@ -488,6 +488,9 @@ class EvilVirtualLab:
 
     def _victim_loop(self):
         last_bssid = None
+        last_scan_nudge = 0.0
+        ctrl_dir = (self._workdir / "wpa_ctrl") if self._workdir else None
+        has_wpa_cli = bool(shutil.which("wpa_cli"))
         while not self._stop_event.is_set():
             bssid = self._current_victim_bssid()
             if bssid and bssid != last_bssid:
@@ -495,10 +498,15 @@ class EvilVirtualLab:
                 gw = self._obtain_dhcp_and_gateway()
                 if gw and not self._stop_event.is_set():
                     self._restart_ping(gw)
-            elif not bssid and last_bssid is not None:
-                last_bssid = None
-                _stop_proc(self._ping_proc, timeout=2)
-                self._ping_proc = None
+            elif not bssid:
+                if last_bssid is not None:
+                    last_bssid = None
+                    _stop_proc(self._ping_proc, timeout=2)
+                    self._ping_proc = None
+                now_m = time.monotonic()
+                if has_wpa_cli and ctrl_dir and ctrl_dir.is_dir() and (now_m - last_scan_nudge) >= 4.0:
+                    last_scan_nudge = now_m
+                    _run(["ip", "netns", "exec", self.victim_ns, "wpa_cli", "-p", str(ctrl_dir), "-i", self.victim_iface, "scan"], check=False)
             self._stop_event.wait(1.5)
 
     def stop_victim(self):
