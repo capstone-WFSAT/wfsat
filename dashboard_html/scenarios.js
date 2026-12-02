@@ -131,13 +131,13 @@
         { id: "sensor", role: "sensor", icon: "🔎", label: "관측 센서", detail: "고정 채널 · 학습 예시" }
       ],
       defense: {
-        heading: "탐지 결과 읽기",
-        name: "관측 근거로 의심 그룹 기록",
-        description: "학습 예시는 세 가지 지표를 대조합니다. 현재 WFSAT 실습 분석은 저장된 PCAP에서 숫자 접미사를 공유하는 유사 SSID가 여러 BSSID에 나타나는 패턴(S4)을 표시합니다.",
-        beforeLabel: "센서 관측",
-        before: "Beacon 수와 신규 BSSID 증가",
-        afterLabel: "분석 결과",
-        after: "의심 BSSID 그룹과 근거 기록"
+        heading: "탐지 및 방어 대책",
+        name: "WIDS/WIPS · 허용 목록/OUI · RRM 채널 전환",
+        description: "실시간 WIDS 스트리밍 탐지(S4·S4-burst·비인가 OUI/LAA)를 기반으로 인가 BSSID/OUI 허용 목록 및 단말 BSSID 고정, Beacon Rate-Limit WIPS 자동 억제, RRM 회피 채널 전환(CH 6 → CH 11)으로 채널 혼잡과 단말 영향을 차단합니다.",
+        beforeLabel: "적용 전",
+        before: "가짜 SSID 폭증 · 스캔 목록 혼잡",
+        afterLabel: "적용 후",
+        after: "비인가 격리 · WIPS 억제 · 깨끗한 채널 대피"
       },
       glossary: [
         { term: "Beacon", description: "AP가 자신의 이름과 기능을 주변에 주기적으로 알리는 관리 프레임입니다." },

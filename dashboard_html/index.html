@@ -446,18 +446,39 @@
         <div class="live-main">
         <section class="panel evil-experience" data-live-scenarios="evil-twin" hidden aria-labelledby="evilExperienceHeading">
           <p class="section-kicker">직접 진행하는 네트워크 실습</p>
-          <h3 id="evilExperienceHeading">정상 연결과 공격 이후 · 무선 패킷 증거 비교</h3>
+          <h3 id="evilExperienceHeading">정상 연결 · 공격 관측 · PMF/WPA3/로밍 차단 방어 검증</h3>
           <ol id="evilPhaseSteps" class="evil-phase-steps">
-            <li>1 · 정상 AP 생성</li><li>2 · 휴대폰 접속</li><li>3 · 정상 패킷 기준 자동 확보</li><li>4 · 공격 실행</li><li>5 · 변화 비교</li>
+            <li>1 · 정상 AP 생성</li><li>2 · 단말 접속</li><li>3 · 정상 기준 확보</li><li>4 · 공격 실행</li><li>5 · 탐지·방어 검증</li>
           </ol>
-          <p id="evilCurrentGuide" role="status">오른쪽에서 실습을 시작하세요. 장치 3개를 배정하고 정상 AP와 연속 캡처를 준비합니다.</p>
+          <p id="evilCurrentGuide" role="status">오른쪽 안내 또는 아래 버튼으로 실습을 시작하세요. 장치 3개(없으면 mac80211_hwsim 가상 랩)를 배정하고 정상 AP와 연속 캡처를 준비합니다.</p>
+          <div class="evil-ap-controls arp-live-controls">
+            <button id="evilStartBtn" class="exec-send" type="button" disabled>1. 세션 시작 (정상 AP+캡처)</button>
+            <button id="evilAttackBtn" class="exec-chip arp-btn-attack" type="button" disabled>2. Evil Twin 공격</button>
+            <button id="evilPmfBtn" class="exec-chip evil-btn-defense" type="button" disabled>3. PMF(802.11w) 방어 적용</button>
+            <button id="evilWpa3Btn" class="exec-chip evil-btn-defense" type="button" disabled>4. WPA3-SAE 적용</button>
+            <button id="evilBlockOpenBtn" class="exec-chip evil-btn-defense" type="button" disabled>5. Open 로밍 차단</button>
+            <button id="evilStopAttackBtn" class="exec-chip" type="button" disabled>6. 공격 중지</button>
+            <button id="evilStopBtn" class="exec-chip" type="button" disabled>7. 전체 종료</button>
+          </div>
+          <div id="evilDefenseBanner" class="evil-defense-bar" aria-label="실시간 패킷 기반 방어 상태">
+            <div class="evil-defense-head">
+              <span id="evilDefenseBadge" class="arp-state-chip state-idle">방어 대기</span>
+              <strong id="evilDefenseSummary">기본 WPA2-PSK · PMF 미적용 (위조 비보호 Deauth 및 Open 로밍 취약)</strong>
+            </div>
+            <div id="evilDefensePills" class="evil-defense-pills">
+              <span class="evil-defense-pill">PMF(802.11w): 미확인</span>
+              <span class="evil-defense-pill">AKM: 미확인</span>
+              <span class="evil-defense-pill">Open 로밍: 허용</span>
+              <span class="evil-defense-pill">Deauth 차단 검증: 대기</span>
+            </div>
+          </div>
           <div class="evil-network" aria-label="실제 관측에 따른 네트워크 구성">
             <article class="evil-node real"><strong>정상 AP</strong><p id="evilNetworkReal">생성 대기</p><small>Beacon/Probe Response의 실제 필드</small></article>
             <span id="evilNetworkLink" class="evil-network-arrow">연결 대기</span>
             <article class="evil-node"><strong>피해자 PC / 휴대폰</strong><p id="evilNetworkClient">접속 대기</p><small id="evilNetworkConnection">—</small></article>
             <article class="evil-node alternate"><strong>동일 이름의 다른 AP</strong><p id="evilNetworkOther">이번 실습의 센서 관측 대기</p><small>다른 AP 발견만으로 휴대폰 연결을 판정하지 않습니다.</small></article>
           </div>
-          <p class="exec-note">그림은 실제 캡처한 AP 광고·연결·데이터 프레임을 사용합니다. 프로세스 실행 여부로 연결선을 옮기지 않습니다. 미관측은 공격 없음이나 연결 실패를 뜻하지 않습니다.</p>
+          <p class="exec-note">그림과 방어 배지는 실제 캡처한 AP 광고(RSN MFPC/MFPR·AKM)·연결·데이터 프레임을 사용합니다. 프로세스 실행 여부만으로 연결 이동이나 방어 효과를 판정하지 않습니다.</p>
         </section>
         <div class="live-status-pair">
           <section class="panel evil-client-panel" aria-labelledby="evilClientHeading" data-live-scenarios="evil-twin" hidden>
@@ -466,7 +487,9 @@
               <div><dt>기준 SSID</dt><dd id="evilApSsid">—</dd></div>
               <div><dt>기준 BSSID</dt><dd id="evilApBssid">—</dd></div>
               <div><dt>채널</dt><dd id="evilApChannel">—</dd></div>
+              <div><dt>PMF(802.11w) / AKM</dt><dd id="evilApDefense">—</dd></div>
               <div><dt>기기 MAC</dt><dd id="evilClientMac">—</dd></div>
+              <div><dt>단말 Open 로밍 정책</dt><dd id="evilClientRoamPolicy">—</dd></div>
               <div><dt>피해자 첫 연결 프레임 (UTC)</dt><dd id="evilClientFirstSeen">—</dd></div>
               <div><dt>연결 상태</dt><dd id="evilClientState">—</dd></div>
               <div><dt>데이터 프레임 BSSID</dt><dd id="evilClientDataBssid">—</dd></div>
@@ -699,6 +722,61 @@
           <div id="wpsFindings"></div>
         </section>
 
+        <section id="beaconPracticePanel" class="panel evil-experience arp-live-panel" data-live-scenarios="beacon-flood" hidden aria-labelledby="beaconExperienceHeading">
+          <div class="panel-heading compact">
+            <div>
+              <p class="section-kicker">실시간 WIDS/WIPS · 가상 랩 자동 지원 Beacon Flood 실습</p>
+              <h3 id="beaconExperienceHeading">실시간 S4 스트리밍 탐지 · 허용 목록/OUI 필터 · WIPS Rate-Limit · RRM 회피 채널 전환</h3>
+            </div>
+            <span id="beaconSourceBadge" class="live-status-badge" data-state="idle">대기 중</span>
+          </div>
+          <ol id="beaconPhaseSteps" class="evil-phase-steps">
+            <li>1 · 정상 AP·캡처 준비</li><li>2 · 기준선·화이트리스트</li><li>3 · Beacon Flood 실행</li><li>4 · 실시간 S4·영향 관측</li><li>5 · WIDS/WIPS·채널 방어</li>
+          </ol>
+          <p id="beaconCurrentGuide" role="status">아래 '세션 시작'을 누르거나 콘솔에 session start (또는 beacon)을 입력하세요. 물리 어댑터가 2개 미만이면 mac80211_hwsim 가상 랩이 자동 구성됩니다.</p>
+          <div class="evil-ap-controls arp-live-controls">
+            <button id="beaconStartBtn" class="exec-send" type="button" disabled>1. 세션 시작 (정상 AP+캡처)</button>
+            <button id="beaconAttackBtn" class="exec-chip arp-btn-attack" type="button" disabled>2. Beacon Flood 공격</button>
+            <button id="beaconAllowlistBtn" class="exec-chip evil-btn-defense" type="button" disabled>3. 인가 BSSID/OUI 허용 목록</button>
+            <button id="beaconRatelimitBtn" class="exec-chip evil-btn-defense" type="button" disabled>4. WIDS/WIPS Rate-Limit 억제</button>
+            <button id="beaconChannelBtn" class="exec-chip evil-btn-defense" type="button" disabled>5. RRM 회피 채널 전환 (CH 11)</button>
+            <button id="beaconStopAttackBtn" class="exec-chip" type="button" disabled>6. 공격 중지</button>
+            <button id="beaconStopBtn" class="exec-chip" type="button" disabled>7. 전체 종료</button>
+          </div>
+          <div id="beaconDefenseBanner" class="evil-defense-bar" aria-label="실시간 WIDS/WIPS 방어 상태">
+            <div class="evil-defense-head">
+              <span id="beaconDefenseBadge" class="arp-state-chip state-idle">방어 대기</span>
+              <strong id="beaconDefenseSummary">방어 미적용 · 기본 모니터링 모드 (허용 목록 · WIPS Rate-Limit · RRM 회피 채널 전환을 실시간 토글할 수 있습니다)</strong>
+            </div>
+            <div id="beaconDefensePills" class="evil-defense-pills">
+              <span class="evil-defense-pill">WIDS 실시간: 대기</span>
+              <span class="evil-defense-pill">허용 목록/OUI: 비활성</span>
+              <span class="evil-defense-pill">Rate-Limit/WIPS: 미사용</span>
+              <span class="evil-defense-pill">RRM 채널: CH 6</span>
+              <span class="evil-defense-pill">차단·필터링 Beacon: 0건</span>
+            </div>
+          </div>
+          <div id="beaconLiveHosts" class="arp-live-hosts" aria-label="Beacon Flood 실습 장치 및 정상 이용 영향 현황"></div>
+          <div id="beaconOuiCards" class="arp-live-tables karma-responder-grid" aria-label="인가 AP 화이트리스트 및 비인가 OUI/LAA 모니터링"></div>
+          <p class="exec-note">실시간 패킷 스트림에서 초당 Beacon 수(PPS), 신규 BSSID 유입, IE 지문 일치율, 비인가 OUI/LAA, 가상 단말 Ping RTT·스캔 목록 오염을 직접 계측해 탐지·방어 효과를 검증합니다.</p>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="beacon-flood" hidden aria-labelledby="beaconCompareHeading">
+          <h3 id="beaconCompareHeading">정상 기준과 현재 관측 · 방어 효과 비교</h3>
+          <p id="beaconBaselineInfo">정상 AP Beacon이 수신되면 공격 전 기준 PPS와 인가 BSSID/OUI 화이트리스트를 자동 확보합니다.</p>
+          <div class="table-scroll" tabindex="0" aria-label="Beacon Flood 정상 기준과 현재 상태 비교">
+            <table class="live-detect-table">
+              <thead><tr><th scope="col">항목</th><th scope="col">정상 기준 (공격 전)</th><th scope="col">현재 관측 / 방어 후</th></tr></thead>
+              <tbody id="beaconCompareBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel evil-experience" data-live-scenarios="beacon-flood" hidden aria-labelledby="beaconFindingsHeading">
+          <h3 id="beaconFindingsHeading">실시간 WIDS 탐지 및 방어 검증 근거</h3>
+          <div id="beaconFindings"></div>
+        </section>
+
         <section class="panel evil-experience" data-live-scenarios="evil-twin beacon-flood karma wps" hidden aria-labelledby="evilPacketHeading">
           <h3 id="evilPacketHeading">프레임 목록 · 출처와 시퀀스</h3>
           <div class="evil-ap-controls">
@@ -791,7 +869,7 @@
               <div><dt>S4 패턴 관측</dt><dd id="beaconPatternStatus">분석 결과 없음</dd></div>
               <div><dt>최대 PPS / 신규 BSSID</dt><dd id="beaconPeakMetrics">분석 결과 없음</dd></div>
               <div><dt>IE 지문 일치율</dt><dd id="beaconIeRatio">분석 결과 없음</dd></div>
-              <div><dt>정상 이용 영향</dt><dd>미측정</dd></div>
+              <div><dt>정상 이용 영향</dt><dd id="beaconImpactStatus">세션 시작 후 자동 측정</dd></div>
             </dl>
             <p class="exec-note">S4는 번호형 SSID 다수 출현 또는 단시간 신규 BSSID 급증·동일 IE 반복 패턴입니다. 높은 Beacon 수와 S4는 의심 근거이며, DoS 피해를 판단하려면 정상 이용 저하와 그 원인을 확인해야 합니다.</p>
           </article>
@@ -929,8 +1007,17 @@ python3 detector/et_detector.py /tmp/karma_sample.pcap --scenario karma</code></
                 <li>공격 중지·복원 · <strong id="beaconStepCleanup">대기 중</strong></li>
               </ol>
               <details class="practice-command-details">
-                <summary>CLI 단독 실행 및 합성 PCAP 테스트</summary>
-                <p class="exec-note">무선 어댑터 없이 탐지기와 1초 타임라인을 검증하려면 아래 합성 PCAP 명령을 실행하세요:</p>
+                <summary>CLI 가상 랩 · 단독 실행 및 합성 PCAP 테스트</summary>
+                <p class="exec-note">물리 Wi-Fi 어댑터 없이 <code>mac80211_hwsim</code> 4라디오(송출기·센서·정상 AP·가상 단말)로 실시간 탐지·방어를 검증합니다:</p>
+                <pre><code># 1) 가상 랩 + 정상 AP + 가상 단말(RTT/스캔 측정) + WIDS 센서 시작
+sudo python3 -m practice.beacon_lab
+# 2) 다른 터미널에서 Beacon Flood 공격 실행
+sudo python3 -m practice.beacon_lab --attack
+# 3) 방어 옵션 활성화 실행 (허용 목록 · Rate-Limit · RRM CH 11)
+sudo python3 -m practice.beacon_lab --defend-allowlist --defend-ratelimit
+# 4) 잔여 상태 정리
+sudo python3 -m practice.beacon_lab --cleanup</code></pre>
+                <p class="exec-note">합성 PCAP 오프라인 탐지 테스트:</p>
                 <pre><code># 번호형 SSID 급증 (Free_WiFi_1..30)
 python3 detector/make_sample_pcap.py /tmp/bf_sample.pcap --scenario beacon-flood
 python3 detector/et_detector.py /tmp/bf_sample.pcap --scenario beacon-flood
@@ -992,11 +1079,12 @@ python3 detector/et_detector.py /tmp/wps_sample.pcap --scenario wps</code></pre>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="scenarios.js?v=7" defer></script>
+  <script src="scenarios.js?v=8" defer></script>
   <script src="evil-practice.js?v=6" defer></script>
   <script src="arp-practice.js?v=2" defer></script>
+  <script src="beacon-practice.js?v=1" defer></script>
   <script src="karma-practice.js?v=1" defer></script>
   <script src="wps-practice.js?v=1" defer></script>
-  <script src="app.js?v=22" defer></script>
+  <script src="app.js?v=23" defer></script>
 </body>
 </html>

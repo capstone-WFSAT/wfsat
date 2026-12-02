@@ -1183,6 +1183,7 @@
   let lastLiveDetections = null;
   const evilPractice = window.WFSATEvilPractice;
   const arpPractice = window.WFSATArpPractice;
+  const beaconPractice = window.WFSATBeaconPractice;
   const karmaPractice = window.WFSATKarmaPractice;
   const wpsPractice = window.WFSATWpsPractice;
 
@@ -1261,7 +1262,7 @@
       }
     }
 
-    const DETECT_TONE = { "정상": "normal", "관측": "normal", "의심 후보": "warning", "의심": "warning", "공격중": "attack" };
+    const DETECT_TONE = { "정상": "normal", "관측": "normal", "격리됨 (방어)": "normal", "의심 후보": "warning", "의심": "warning", "비인가 의심": "warning", "공격중": "attack" };
 
     function setConn(stateName, text) {
       live.connBadge.dataset.state = stateName;
@@ -1330,7 +1331,9 @@
       live.detectMeta.textContent = isBeaconFlood ? `AP ${rows.length}` : `AP ${rows.length} · 탐지 ${findings.length}`;
       live.detectBody.innerHTML = rows.map((ap) => {
         const sig = ap.signals || {};
-        const status = isBeaconFlood && sig.S4_beacon_flood ? "S4 패턴 관측" : ap.status;
+        const status = (isBeaconFlood && sig.S4_beacon_flood && !ap.quarantined && ap.status !== "격리됨 (방어)")
+          ? "S4 패턴 관측"
+          : ap.status;
         const tone = status === "S4 패턴 관측" ? "warning" : DETECT_TONE[status] || "normal";
         const flags = [
           sig.S1_zero_width ? "S1" : null,
@@ -1364,6 +1367,7 @@
       const evilSession = state.scenarioId === "arp-spoofing" ? null : practiceSession;
       evilPractice.render(document, evilSession, practiceEnabled, practiceBusy);
       arpPractice?.render(document, practiceSession, practiceEnabled, practiceBusy);
+      beaconPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       karmaPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       wpsPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
     }
@@ -1442,14 +1446,18 @@
       const hasErrors = !!(bfSession?.errors?.length);
       const radioCount = bfSession?.capture?.radio?.count || 0;
       const binCount = Array.isArray(detections?.beacon_timeline?.bins) ? detections.beacon_timeline.bins.length : 0;
-      const currentSessionAnalyzed = hasReport && (!bfSession || detections?.capture_source?.session_id === bfSession.id);
+      const ev = bfSession?.evidence?.kind === "beacon-flood" ? bfSession.evidence : null;
+      const baseline = ev?.baseline || null;
+      const def = ev?.defense || {};
+      const anyDefense = !!(def.allowlist_enabled || def.ratelimit_enabled || def.channel_hop_enabled);
+      const defenseVerified = !!(def.wips_mitigated || def.channel_hop_verified || (def.allowlist_enabled && (def.suppressed_beacons || 0) > 0));
 
       let guide = {
-        title: "Beacon Flood 송출 및 센서 캡처 시작",
-        command: "beacon",
-        description: "유휴 무선 어댑터 2개(transmitter·radio)를 배정해 가짜 SSID 송출과 radio.pcapng 연속 캡처를 동시에 시작합니다. 외부 인터넷 업링크는 필요하지 않습니다.",
-        condition: hasReport ? "이전 PCAP 분석 결과가 표시 중입니다. 새 실습을 시작하거나 합성 PCAP을 다시 분석할 수 있습니다." : "아래 콘솔에 beacon을 입력하거나 하단 '세션 시작' 버튼을 누르세요.",
-        observe: "프레임 목록과 센서 캡처 수신량을 확인한 뒤, 수 초 후 detect(또는 '세션 PCAP 분석' 버튼)로 초당 Beacon 수와 신규 BSSID 유입을 분석하세요."
+        title: "Beacon Flood 실습 세션 시작 (정상 AP · 센서 캡처)",
+        command: "session start",
+        description: "유휴 무선 어댑터 2개(없으면 mac80211_hwsim 가상 랩: 정상 AP + 가상 단말 + 센서)를 배정해 정상 기준선과 인가 BSSID/OUI 화이트리스트를 확보합니다.",
+        condition: hasReport ? "이전 PCAP 분석 결과가 표시 중입니다. 새 실습을 시작해 실시간 탐지·방어를 검증할 수 있습니다." : "아래 콘솔에 session start (또는 beacon)을 입력하거나 상단 '1. 세션 시작' 버튼을 누르세요.",
+        observe: "정상 AP Beacon 수신과 기준 PPS, 가상 단말 RTT 및 인가 BSSID/OUI 화이트리스트 등록을 확인하세요."
       };
 
       if (active) {
@@ -1469,29 +1477,47 @@
             condition: bfSession.errors[bfSession.errors.length - 1] || "오류가 발생했습니다.",
             observe: "장치 복원 상태와 보존된 로그 파일을 확인하세요."
           };
-        } else if (attackRunning && !currentSessionAnalyzed) {
+        } else if (!baseline) {
           guide = {
-            title: "수집 중인 PCAP 스냅샷 탐지 분석",
-            command: "detect",
-            description: "Beacon Flood 송출과 radio.pcapng 캡처가 진행 중입니다. 몇 초간 수집한 뒤 detect(또는 '세션 PCAP 분석' 버튼)로 중간 결과를 확인할 수 있습니다.",
+            title: "정상 Beacon 기준선 및 인가 AP 화이트리스트 확보 중",
+            command: "",
+            description: "센서(radio)가 정상 AP의 Beacon을 수신해 기준 PPS와 인가 BSSID/OUI를 자동 등록하고 있습니다.",
             condition: radioCount > 0 ? `센서 캡처 수신 중 · 누적 ${radioCount}프레임` : "센서 캡처 패킷 수신 대기 중…",
-            observe: "1초 구간별 Beacon 수(PPS), 신규 BSSID 유입, IE 지문 일치율, S4 패턴 관측 여부를 확인하세요."
+            observe: "잠시 후 기준선이 확보되면 Beacon Flood 공격과 방어 버튼이 활성화됩니다."
+          };
+        } else if (!attackRunning && !attackStopped && !ev?.attack_at) {
+          guide = {
+            title: "Beacon Flood 공격 실행 (실시간 S4 · 단말 영향 관측)",
+            command: "session attack",
+            description: "정상 기준선 확보가 완료되었습니다. session attack (또는 beacon)으로 가짜 SSID 대량 송출을 시작해 실시간 WIDS 경보와 단말 영향을 확인하세요.",
+            condition: `기준선 확보 완료 · 센서 누적 ${radioCount}프레임`,
+            observe: "실시간 PPS 급증, 1초 내 신규 BSSID 집중, 비인가 OUI/LAA, 가상 단말 스캔 목록 오염을 확인하세요."
+          };
+        } else if (attackRunning && !anyDefense) {
+          guide = {
+            title: "실시간 방어 적용 · 허용 목록 / WIPS Rate-Limit / RRM 채널 전환",
+            command: "session defend-ratelimit",
+            description: "공격 송출 중입니다! session defend-allowlist(허용 목록·단말 고정), session defend-ratelimit(WIPS 자동 억제), session defend-channel(CH 11 대피)을 적용해 방어 효과를 검증하세요.",
+            condition: `송출 진행 중 · 센서 누적 ${radioCount}프레임 · 실시간 S4 ${patternCount}건`,
+            observe: "차단·격리된 가짜 Beacon 수, WIPS 자동 억제 동작, CH 11 대피 후 단말 RTT/스캔 복구를 확인하세요."
           };
         } else if (attackRunning) {
           guide = {
-            title: "패턴 확인 후 공격 송출만 중지",
-            command: "stop",
-            description: "Beacon Flood 송출(mdk4)만 중지하고 센서 캡처는 유지해 주변 채널과 초당 Beacon 수가 정상 수준으로 돌아오는지 관찰합니다.",
-            condition: `송출 진행 중 · 센서 누적 ${radioCount}프레임`,
-            observe: "송출 중지 이후 구간에서 초당 Beacon 수와 신규 BSSID 유입이 급감하는지 비교하세요."
+            title: "방어 효과 관측 후 공격 중지 또는 추가 방어 비교",
+            command: "session defend-channel",
+            description: "적용한 방어의 패킷 근거와 정상 단말 영향 변화를 확인하세요. 다른 방어 정책을 함께 비교하거나 session stop-attack 으로 송출만 중지할 수 있습니다.",
+            condition: `방어 활성 · 차단 ${def.suppressed_beacons || 0}건 · 격리 ${def.quarantined_bssid_count || 0}개`,
+            observe: "공격 전 기준선·공격 중·방어 적용 후의 PPS, 비인가 OUI 격리, 정상 AP 채널과 단말 RTT를 비교하세요."
           };
-        } else if (attackStopped) {
+        } else {
           guide = {
-            title: "복구 확인 후 세션 전체 종료 및 복원",
+            title: "방어 검증 완료 · 재공격 시험 또는 세션 전체 종료",
             command: "session stop",
-            description: "모든 세션 프로세스를 종료하고 배정 어댑터를 원래 상태로 복원합니다. 종료 시 최종 radio.pcapng 자동 분석이 실행됩니다.",
-            condition: "송출 중지됨 · 센서 캡처 유지 중",
-            observe: "전체 구간(공격 + 복구)이 담긴 최종 1초 타임라인과 S4 결과를 확인하세요."
+            description: def.wips_mitigated
+              ? "WIPS Rate-Limit 자동 억제로 송출이 차단되었습니다. 방어 상태에서 session attack으로 재검증하거나 session stop으로 장치를 복원하세요."
+              : "송출이 중지되었습니다. 전체 구간 타임라인과 방어 결과를 확인한 뒤 session stop으로 장치를 복원하세요.",
+            condition: defenseVerified ? "방어 효과 패킷 검증 완료" : "송출 중지됨 · 센서 캡처 유지 중",
+            observe: "종료 시 radio.pcapng 최종 오프라인 분석(S4/S4-burst)이 자동으로 갱신됩니다."
           };
         }
       } else if (bfSession && bfSession.cleanup_complete === false) {
@@ -1504,11 +1530,11 @@
         };
       } else if (finished) {
         guide = {
-          title: "실습 완료 · 최종 타임라인과 지표 검토",
+          title: "실습 완료 · 최종 타임라인과 방어 결과 검토",
           command: "detect",
           description: "세션이 종료되고 어댑터가 복원되었습니다. 필요하면 detect로 최신 PCAP을 다시 분석하거나 새 세션을 시작할 수 있습니다.",
           condition: hasReport ? `최종 분석 완료 · ${binCount}초 구간 집계` : "보존된 radio.pcapng를 detect로 분석할 수 있습니다.",
-          observe: "공격 구간과 복구 구간의 PPS, 신규 BSSID 수, IE 지문 일치율 차이를 밀집 정상 환경과 비교하세요."
+          observe: "공격 구간과 방어/복구 구간의 PPS, 신규 BSSID 수, IE 지문 일치율 차이를 비교하세요."
         };
       }
 
@@ -1523,13 +1549,13 @@
       if ($("beaconGuideObserve")) $("beaconGuideObserve").textContent = guide.observe || "";
 
       const setStep = (id, text) => { if ($(id)) $(id).textContent = text; };
-      setStep("beaconStepSession", active ? (attackRunning ? `실행 중 (${radioCount}프레임)` : "송출 중지 · 캡처 유지") : finished ? "종료됨" : "대기 중");
+      setStep("beaconStepSession", active ? (attackRunning ? `송출 중 (${radioCount}프레임)` : baseline ? "기준선 확보 · 캡처 유지" : "기준선 확보 중") : finished ? "종료됨" : "대기 중");
       setStep("beaconStepAnalyze", hasReport ? `완료 (${binCount}초 구간)` : "미분석");
       setStep("beaconStepPattern", !hasReport ? "대기 중"
         : patternCount > 0
           ? `S4 관측 (${patternCount}그룹 · 최대 ${metrics?.peak_pps ?? 0} PPS)`
           : `미관측 (최대 ${metrics?.peak_pps ?? 0} PPS)`);
-      setStep("beaconStepCleanup", finished ? (bfSession?.cleanup_complete ? "복원 완료" : "확인 필요") : attackStopped ? "송출 중지됨" : "대기 중");
+      setStep("beaconStepCleanup", finished ? (bfSession?.cleanup_complete ? "복원 완료" : "확인 필요") : defenseVerified ? "방어 검증 완료" : attackStopped ? "송출 중지됨" : "대기 중");
     }
 
     function renderBeaconTimeline(timeline, hasReport) {
@@ -1552,22 +1578,24 @@
       const outside = $("beaconOutside");
       outside.hidden = !timeline.outside_window;
       outside.textContent = `표시 범위 밖 Beacon ${timeline.outside_window}개`;
-      beaconBars.innerHTML = bins.map(({ count, new_bssids }, index) => {
+      beaconBars.innerHTML = bins.map(({ count, new_bssids, suppressed_count }, index) => {
         const newPart = typeof new_bssids === "number" ? ` · 신규 BSSID ${new_bssids}개` : "";
-        const label = `${index}–${index + 1}초 · Beacon ${count}개${newPart}`;
+        const supPart = suppressed_count > 0 ? ` · 방어 차단 ${suppressed_count}건` : "";
+        const label = `${index}–${index + 1}초 · Beacon ${count}개${newPart}${supPart}`;
         return `<button type="button" aria-pressed="false" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">
           <span style="height: ${count / peak * 100}%"></span></button>`;
       }).join("");
 
       function selectBin(index) {
-        const { count, new_bssids, frames } = bins[index];
+        const { count, new_bssids, suppressed_count, frames } = bins[index];
         const start = new Date(timeline.start_ms + index * 1000).toISOString();
         for (const [i, button] of Array.from(beaconBars.children).entries()) {
           button.setAttribute("aria-pressed", String(i === index));
         }
         const newPart = typeof new_bssids === "number" ? ` · 신규 BSSID ${new_bssids}개` : "";
+        const supPart = suppressed_count > 0 ? ` · 방어 차단 ${suppressed_count}건` : "";
         const shown = count > frames.length ? ` · 처음 ${frames.length}개 표시` : "";
-        $("beaconRange").textContent = `${index}–${index + 1}초 (${start}) · Beacon ${count}개${newPart}${shown}`;
+        $("beaconRange").textContent = `${index}–${index + 1}초 (${start}) · Beacon ${count}개${newPart}${supPart}${shown}`;
         $("beaconFrames").innerHTML = frames.map((frame) => `<tr>
           <td>${escapeHtml(new Date(frame.timestamp_ms).toISOString())}</td>
           <td>${escapeHtml(frame.ssid || "숨김")}</td>
@@ -1738,7 +1766,10 @@
       "bash evil_twin/et_sniffing_attack.sh", "python3 detector/et_detector.py",
       "bash beacon_flood/et_beacon_flood.sh", "bash beacon_flood/et_capture.sh",
       "bash karma/et_karma_attack.sh", "bash wps/et_wps_attack.sh",
-      "session start", "session attack", "session probe-test", "session pin-test", "session lock-wps", "session stop-attack", "session stop"
+      "session start", "session attack", "session probe-test", "session pin-test", "session lock-wps",
+      "session defend-pmf", "session defend-wpa3", "session block-open",
+      "session defend-allowlist", "session defend-ratelimit", "session defend-channel",
+      "session stop-attack", "session stop"
     ];
     const ranStepsByScenario = new Map();
 
@@ -1865,6 +1896,7 @@
       const evilSession = state.scenarioId === "arp-spoofing" ? null : practiceSession;
       evilPractice.render(document, evilSession, practiceEnabled, practiceBusy);
       arpPractice?.render(document, practiceSession, practiceEnabled, practiceBusy);
+      beaconPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       karmaPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       wpsPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       const beaconAnalyzeBtn = $("beaconAnalyzeBtn");
@@ -1895,14 +1927,16 @@
     });
     for (const [id, action] of [
       ["evilApReset", "stop"],
+      ["evilStartBtn", "start"], ["evilAttackBtn", "attack"], ["evilPmfBtn", "defend-pmf"], ["evilWpa3Btn", "defend-wpa3"], ["evilBlockOpenBtn", "block-open"], ["evilStopAttackBtn", "stop-attack"], ["evilStopBtn", "stop"],
       ["arpStartBtn", "start"], ["arpAttackBtn", "attack"], ["arpStopAttackBtn", "stop-attack"], ["arpStopBtn", "stop"],
+      ["beaconStartBtn", "start"], ["beaconAttackBtn", "attack"], ["beaconAllowlistBtn", "defend-allowlist"], ["beaconRatelimitBtn", "defend-ratelimit"], ["beaconChannelBtn", "defend-channel"], ["beaconStopAttackBtn", "stop-attack"], ["beaconStopBtn", "stop"],
       ["karmaStartBtn", "start"], ["karmaAttackBtn", "attack"], ["karmaProbeTestBtn", "probe-test"], ["karmaStopAttackBtn", "stop-attack"], ["karmaStopBtn", "stop"],
       ["wpsStartBtn", "start"], ["wpsAttackBtn", "attack"], ["wpsPinTestBtn", "pin-test"], ["wpsLockBtn", "lock-wps"], ["wpsStopAttackBtn", "stop-attack"], ["wpsStopBtn", "stop"],
       ["practiceStart", "start"], ["practiceStop", "stop"]
     ]) {
       $(id)?.addEventListener("click", () => {
         if ($(id).disabled) return;
-        if (state.scenarioId === "evil-twin" && ["start", "attack"].includes(action)) fillCommand(`session ${action}`);
+        if (id === "practiceStart" && state.scenarioId === "evil-twin") fillCommand(`session ${action}`);
         else runCommand(`session ${action}`);
       });
     }
@@ -1992,47 +2026,71 @@
       {key: "ap", stage: "setup", name: "AP 광고", title: "① 정상 AP와 캡처 시작", desc: "오른쪽 안내의 session start를 입력하고 실행해 정상 AP와 연속 캡처를 시작하세요.", status: () => "프로세스 상태가 아닌 Beacon 패킷을 확인합니다.", done: () => !!evilPractice.view(practiceSession).normal},
       {key: "client", stage: "setup", name: "피해자 연결", title: "② 피해자 연결 관측", desc: "피해자를 정상 AP에 연결하세요. Authentication·Association·EAPOL 프레임을 확인합니다.", status: () => "이용자 입력 없이 캡처에서 추적합니다.", done: () => !!practiceSession?.evidence?.victim},
       {key: "baseline", stage: "setup", name: "정상 기준", title: "③ 패킷 기준 자동 확보", desc: "AP 광고와 연결 수락, 키 교환 또는 데이터 관측이 모이면 정상 기준을 자동 확보합니다.", status: () => "DHCP/IP 통신은 AP 측 별도 캡처에서 확인합니다.", done: () => !!practiceSession?.evidence?.baseline},
-      {key: "attack", stage: "attack", name: "공격", title: "④ 직접 공격 시작", desc: "기준 확보 후 session attack을 입력하고 실행하세요. 정상 AP와 무선 캡처는 유지됩니다.", status: () => "가짜 AP 등장과 실제 피해자 데이터 경로는 별도 증거입니다.", actions: [{cmd: "attack", desc: "Evil Twin 세션 공격 시작"}], done: () => !!practiceSession?.evidence?.attack_at},
-      {key: "compare", stage: "detect", name: "프레임 비교", title: "⑤ 근거 프레임과 전후 필드 비교", desc: "SSID 원본·BSSID·RSN·Sequence·Retry·Reason/Status Code와 EAPOL을 확인하고, 정상 로밍 등 다른 원인을 검토하세요.", status: () => "프레임 번호를 선택하면 원본 필드를 볼 수 있습니다.", actions: [{cmd: "session stop-attack", desc: "공격만 중지"}, {cmd: "session stop", desc: "전체 종료·장치 복원"}], done: () => false}
+      {key: "attack", stage: "attack", name: "공격", title: "④ 직접 공격 시작", desc: "기준 확보 후 session attack을 입력하거나 'Evil Twin 공격' 버튼을 누르세요. 정상 AP와 무선 캡처는 유지됩니다.", status: () => "가짜 AP 등장과 실제 피해자 데이터 경로는 별도 증거입니다.", actions: [{cmd: "session attack", desc: "Evil Twin 세션 공격 시작"}], done: () => !!practiceSession?.evidence?.attack_at},
+      {key: "defend", stage: "defense", name: "방어 검증", title: "⑤ PMF(802.11w) · WPA3 · Open 로밍 차단 방어 체험", desc: "정상 AP에 PMF 필수(ieee80211w=2)나 WPA3-SAE를 적용하고, 가상 단말의 Open 로밍 프로필을 차단해 위조 비보호 Deauth가 무시되고 정상 AP 연결이 유지되는지 검증하세요.", status: () => {
+        const def = practiceSession?.evidence?.defense;
+        if (def?.deauth_resisted) return "PMF(802.11w) 비보호 Deauth 차단 및 정상 연결 유지가 패킷으로 확인되었습니다.";
+        if (def?.observed_pmf_required) return "정상 AP Beacon에서 MFPR=1이 확인되었습니다. 공격 상태에서 비보호 Deauth 차단을 확인하세요.";
+        return "session defend-pmf / session defend-wpa3 / session block-open 으로 방어를 적용해 보세요.";
+      }, actions: [
+        {cmd: "session defend-pmf", desc: "PMF(802.11w) 필수 방어 토글 (WPA2-PSK-SHA256)"},
+        {cmd: "session defend-wpa3", desc: "WPA3-SAE + PMF 필수 방어 토글"},
+        {cmd: "session block-open", desc: "가상 단말 Open 로밍 차단 토글"},
+        {cmd: "session stop-attack", desc: "공격만 중지"},
+        {cmd: "session stop", desc: "전체 종료·장치 복원"}
+      ], done: () => false}
     ];
 
     // ── 트랙 2: Beacon Flood ──────────────────────────────
     const STEPS_BEACON = [
       {
-        key: "beacon", stage: "attack", name: "송출·캡처",
-        title: "① Beacon Flood 세션 시작 (송출 + 동시 캡처)",
-        desc: "유휴 무선 어댑터 2개(transmitter·radio)를 배정해 가짜 SSID(예: Free_WiFi_1..30)를 송출하면서 radio.pcapng로 동시 캡처합니다. 단독 CLI 환경에서는 et_beacon_flood.sh + et_capture.sh를 별도 실행할 수 있습니다.",
-        actions: [{ cmd: "beacon", desc: "Beacon Flood 세션 시작 (송출 + 센서 캡처)" }],
-        status: () => "아직 시작 전입니다. beacon 또는 '세션 시작' 버튼으로 송출과 캡처를 시작하세요.",
-        done: (s) => s.beaconSessionStarted || s.ranBeacon || s.dosBeacon || s.ranCapture || s.hasBeaconTimeline || s.beaconFindings > 0
+        key: "start", stage: "setup", name: "세션·기준선",
+        title: "① Beacon Flood 세션 시작 (정상 AP · 캡처 · 기준선)",
+        desc: "유휴 무선 어댑터 2개(없으면 mac80211_hwsim 4라디오 가상 랩: 정상 AP + 가상 단말 + 센서)를 배정해 기준 PPS와 인가 BSSID/OUI 화이트리스트를 자동 확보합니다.",
+        actions: [{ cmd: "session start", desc: "Beacon Flood 실습 세션 + 정상 AP + 센서 캡처 시작" }],
+        status: () => practiceSession?.scenario === "beacon-flood" && practiceSession?.active ? "무선 캡처 실행 중 · 정상 기준선 및 인가 AP 화이트리스트 확보 대기" : "아직 시작 전입니다.",
+        done: (s) => !!(practiceSession?.scenario === "beacon-flood" && practiceSession?.evidence?.baseline) || s.hasBeaconTimeline || s.beaconFindings > 0
       },
       {
-        key: "detect", stage: "detect", name: "PCAP 분석",
-        title: "② 수집된 PCAP 탐지 분석",
-        desc: "실행 중이거나 저장된 세션의 radio.pcapng를 분석해 초당 Beacon 수(PPS), 신규 BSSID 유입, IE 일치율, S4 패턴을 확인합니다. 세션 종료 시에도 자동 분석됩니다.",
-        actions: [
-          { cmd: "detect", desc: "최신 Beacon Flood 세션 PCAP 자동 분석 (또는 detect <pcap> --scenario beacon-flood)" }
-        ],
+        key: "beacon", stage: "attack", name: "공격 송출",
+        title: "② Beacon Flood 송출 실행 (실시간 S4 · 단말 영향 관측)",
+        desc: "정상 기준선 확보 후 session attack (또는 beacon)으로 가짜 SSID 대량 송출을 시작합니다. 실시간 스트리밍 WIDS가 S4·S4-burst·비인가 OUI/LAA·단말 스캔 오염을 즉시 포착합니다.",
+        actions: [{ cmd: "session attack", desc: "Beacon Flood 가짜 SSID 대량 송출 시작" }],
         status: (s) => s.beaconFindings > 0
-          ? ("Beacon Flood " + s.beaconFindings + "건 탐지됨.")
-          : s.hasBeaconTimeline
-            ? "PCAP 타임라인 분석 완료. 구간별 PPS와 신규 BSSID 유입을 확인하세요."
-            : "수 초간 송출을 관찰한 뒤 detect 명령(또는 '세션 PCAP 분석' 버튼)으로 분석하세요.",
-        done: (s) => s.ranDetect || s.hasBeaconTimeline || s.beaconFindings > 0
+          ? ("실시간 WIDS Beacon Flood " + s.beaconFindings + "건 탐지됨.")
+          : "정상 기준선 확보 완료 · session attack 으로 송출을 시작하세요.",
+        done: (s) => !!(practiceSession?.scenario === "beacon-flood" && (practiceSession?.evidence?.attack_at || s.beaconFindings > 0)) || s.ranBeacon || s.dosBeacon
       },
       {
-        key: "stop_attack", stage: "defense", name: "송출 중지",
-        title: "③ 공격만 중지하고 복구 관측",
-        desc: "Beacon Flood 송출만 중지하고 센서 캡처를 유지해 주변 채널과 초당 Beacon 수가 정상 수준으로 돌아오는지 확인합니다.",
-        actions: [{ cmd: "stop", desc: "Beacon Flood 송출만 중지 (캡처 유지)" }],
-        status: (s) => s.beaconAttackStopped ? "송출이 중지됐습니다. 전체 종료로 장치를 복원하세요." : "stop 으로 송출을 중지하고 복구 구간을 확인하세요.",
-        done: (s) => s.beaconAttackStopped
+        key: "defend", stage: "defense", name: "방어 검증",
+        title: "③ WIDS/WIPS 방어 적용 (허용 목록 · Rate-Limit · RRM 채널 전환)",
+        desc: "인가 BSSID/OUI 허용 목록(session defend-allowlist), WIDS/WIPS Beacon Rate-Limit 자동 억제(session defend-ratelimit), RRM 회피 채널 전환(session defend-channel)을 적용해 차단 건수와 정상 단말 복구를 검증합니다.",
+        actions: [
+          { cmd: "session defend-allowlist", desc: "인가 BSSID/OUI 허용 목록 & 단말 BSSID 고정 토글" },
+          { cmd: "session defend-ratelimit", desc: "WIDS/WIPS Beacon Rate-Limit 자동 억제 토글" },
+          { cmd: "session defend-channel", desc: "RRM 회피 채널 전환 (CH 6 ↔ CH 11) 토글" },
+          { cmd: "detect", desc: "최신 세션 PCAP 오프라인 S4 스냅샷 분석" }
+        ],
+        status: () => {
+          const def = practiceSession?.scenario === "beacon-flood" ? practiceSession?.evidence?.defense : null;
+          if (def?.wips_mitigated) return "WIPS Rate-Limit 자동 억제 완료 · 송출 차단 및 격리 확인.";
+          if (def?.channel_hop_verified) return `RRM 회피 채널 전환 확인 (CH ${def.clean_channel || 11} 대피).`;
+          if (def?.allowlist_enabled) return `인가 BSSID/OUI 허용 목록 활성 · 차단 ${def.suppressed_beacons || 0}건.`;
+          return "session defend-allowlist / session defend-ratelimit / session defend-channel 로 방어를 체험하세요.";
+        },
+        done: () => {
+          const def = practiceSession?.scenario === "beacon-flood" ? practiceSession?.evidence?.defense : null;
+          return !!(def && (def.wips_mitigated || def.channel_hop_verified || (def.allowlist_enabled && (def.suppressed_beacons || 0) > 0)));
+        }
       },
       {
         key: "defense", stage: "defense", name: "종료·복원",
-        title: "④ 세션 전체 종료 및 장치 복원",
-        desc: "모든 프로세스를 종료하고 배정 어댑터를 원래 상태로 복원합니다. 종료 직전 최종 radio.pcapng 자동 분석이 수행됩니다. 실무 완화책: beacon rate-limit, 비인가 OUI/IE 모니터링, WIDS/WIPS.",
-        actions: [{ cmd: "session stop", desc: "전체 종료 · 최종 자동 분석 · 장치 복원" }],
+        title: "④ 세션 전체 종료 및 최종 자동 분석",
+        desc: "방어 검증을 마쳤다면 session stop으로 모든 프로세스를 종료하고 장치를 복원합니다. 종료 시 최종 radio.pcapng 오프라인 S4 자동 분석이 수행됩니다.",
+        actions: [
+          { cmd: "session stop-attack", desc: "공격 송출만 중지 (캡처 유지)" },
+          { cmd: "session stop", desc: "전체 종료 · 최종 자동 분석 · 장치 복원" }
+        ],
         status: () => "전체 종료 후 최종 분석 타임라인과 보존된 PCAP을 확인하세요.",
         done: (s) => s.beaconSessionFinished
       }

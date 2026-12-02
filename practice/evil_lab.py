@@ -12,6 +12,8 @@ Provides:
 Usage (Linux, root):
   Terminal 1 (lab + normal AP + virtual victim + dashboard sync):
     sudo python3 -m practice.evil_lab
+    sudo python3 -m practice.evil_lab --pmf 2 --block-open   # PMF 필수 + Open 로밍 차단
+    sudo python3 -m practice.evil_lab --wpa3 --block-open    # WPA3-SAE + Open 로밍 차단
   Terminal 2 (Evil Twin attack: fake OPEN AP + Deauth, Ctrl+C stops attack only):
     sudo python3 -m practice.evil_lab --attack
   Inspect / cleanup:
@@ -221,12 +223,15 @@ class EvilVirtualLab:
     """Manages 4 mac80211_hwsim radios + an isolated virtual victim client."""
 
     def __init__(self, *, victim_ns=DEFAULT_VICTIM_NS, channel=DEFAULT_CHANNEL,
-                 essid=DEFAULT_ESSID, passphrase=DEFAULT_PASS, allow_open_roam=True):
+                 essid=DEFAULT_ESSID, passphrase=DEFAULT_PASS, allow_open_roam=True,
+                 pmf_mode=0, wpa3_mode="0"):
         self.victim_ns = victim_ns
         self.channel = int(channel)
         self.essid = essid
         self.passphrase = passphrase
-        self.allow_open_roam = allow_open_roam
+        self.allow_open_roam = bool(allow_open_roam)
+        self.pmf_mode = int(pmf_mode) if int(pmf_mode) in (0, 1, 2) else 0
+        self.wpa3_mode = str(wpa3_mode) if str(wpa3_mode) in ("0", "1", "transition") else "0"
         self.loaded_hwsim = False
         self.created_ns = False
         self.roles = {}  # normal_ap, fake_ap, radio, victim
@@ -318,15 +323,38 @@ class EvilVirtualLab:
             "mac": v["mac"],
         }
 
-    def start_victim(self, workdir):
-        """Start wpa_supplicant + DHCP/ping watcher inside the isolated victim namespace."""
-        if not shutil.which("wpa_supplicant"):
-            raise RuntimeError("가상 피해자 단말 실행에 wpa_supplicant가 필요합니다. (sudo apt install -y wpasupplicant)")
-        self._workdir = Path(workdir)
-        self._workdir.mkdir(parents=True, exist_ok=True)
-        ctrl_dir = self._workdir / "wpa_ctrl"
-        ctrl_dir.mkdir(parents=True, exist_ok=True)
+    def effective_pmf(self):
+        return 2 if self.wpa3_mode == "1" else self.pmf_mode
+
+    def defense_state(self):
+        eff_pmf = self.effective_pmf()
+        return {
+            "pmf_mode": eff_pmf,
+            "pmf_required": eff_pmf == 2,
+            "wpa3_enabled": self.wpa3_mode == "1",
+            "wpa3_mode": self.wpa3_mode,
+            "allow_open_roam": self.allow_open_roam,
+            "open_roam_blocked": not self.allow_open_roam,
+        }
+
+    def build_victim_wpa_conf(self, ctrl_dir):
+        """Generate wpa_supplicant.conf matching active PMF/WPA3/Open-roam defense policy."""
         freq = CHANNEL_FREQS.get(self.channel, 2437)
+        if self.wpa3_mode == "1":
+            key_mgmt = "SAE"
+            pmf_line = "    ieee80211w=2"
+        elif self.wpa3_mode == "transition":
+            key_mgmt = "SAE WPA-PSK-SHA256 WPA-PSK"
+            pmf_line = f"    ieee80211w={2 if self.pmf_mode == 2 else 1}"
+        elif self.pmf_mode == 2:
+            key_mgmt = "WPA-PSK-SHA256"
+            pmf_line = "    ieee80211w=2"
+        elif self.pmf_mode == 1:
+            key_mgmt = "WPA-PSK-SHA256 WPA-PSK"
+            pmf_line = "    ieee80211w=1"
+        else:
+            key_mgmt = "WPA-PSK"
+            pmf_line = None
 
         conf_lines = [
             f"ctrl_interface={ctrl_dir}",
@@ -336,10 +364,14 @@ class EvilVirtualLab:
             "network={",
             f'    ssid="{self.essid}"',
             f'    psk="{self.passphrase}"',
-            "    key_mgmt=WPA-PSK",
+            f"    key_mgmt={key_mgmt}",
+        ]
+        if pmf_line:
+            conf_lines.append(pmf_line)
+        conf_lines.extend([
             "    priority=2",
             "}",
-        ]
+        ])
         if self.allow_open_roam:
             conf_lines.extend([
                 "",
@@ -349,8 +381,19 @@ class EvilVirtualLab:
                 "    priority=1",
                 "}",
             ])
+        return "\n".join(conf_lines) + "\n"
+
+    def start_victim(self, workdir):
+        """Start wpa_supplicant + DHCP/ping watcher inside the isolated victim namespace."""
+        if not shutil.which("wpa_supplicant"):
+            raise RuntimeError("가상 피해자 단말 실행에 wpa_supplicant가 필요합니다. (sudo apt install -y wpasupplicant)")
+        self._workdir = Path(workdir)
+        self._workdir.mkdir(parents=True, exist_ok=True)
+        ctrl_dir = self._workdir / "wpa_ctrl"
+        ctrl_dir.mkdir(parents=True, exist_ok=True)
+
         conf_path = self._workdir / "victim_wpa.conf"
-        conf_path.write_text("\n".join(conf_lines) + "\n", encoding="utf-8")
+        conf_path.write_text(self.build_victim_wpa_conf(ctrl_dir), encoding="utf-8")
         conf_path.chmod(0o600)
 
         log_path = self._workdir / "victim-wpa.log"
@@ -373,6 +416,25 @@ class EvilVirtualLab:
         self._stop_event.clear()
         self._watcher_thread = threading.Thread(target=self._victim_loop, daemon=True)
         self._watcher_thread.start()
+
+    def reconfigure_victim(self, *, allow_open_roam=None, pmf_mode=None, wpa3_mode=None):
+        """Apply updated PMF/WPA3/Open-roam policy to the virtual victim client immediately."""
+        if allow_open_roam is not None:
+            self.allow_open_roam = bool(allow_open_roam)
+        if pmf_mode is not None:
+            self.pmf_mode = int(pmf_mode) if int(pmf_mode) in (0, 1, 2) else 0
+        if wpa3_mode is not None:
+            self.wpa3_mode = str(wpa3_mode) if str(wpa3_mode) in ("0", "1", "transition") else "0"
+        if not self._workdir or not self.victim_iface:
+            return False, "가상 피해자 단말이 아직 시작되지 않았습니다."
+        self.stop_victim()
+        if self.victim_ns in _existing_namespaces():
+            _run(["ip", "netns", "exec", self.victim_ns, "ip", "addr", "flush", "dev", self.victim_iface], check=False)
+        self.start_victim(self._workdir)
+        st = self.defense_state()
+        sec = "WPA3-SAE(PMF 필수)" if st["wpa3_enabled"] else ("WPA2-PSK-SHA256(PMF 필수)" if st["pmf_required"] else "WPA2-PSK")
+        roam = "Open 로밍 차단" if st["open_roam_blocked"] else "Open 로밍 허용"
+        return True, f"가상 단말 재설정 완료 · {sec} · {roam}"
 
     def _current_victim_bssid(self):
         proc = _run(["ip", "netns", "exec", self.victim_ns, "iw", "dev", self.victim_iface, "link"], check=False)
@@ -470,14 +532,17 @@ class EvilCliMonitor:
     """Console Evil Twin virtual lab runner with live Dashboard JSON sync."""
 
     def __init__(self, *, channel=DEFAULT_CHANNEL, essid=DEFAULT_ESSID, passphrase=DEFAULT_PASS,
-                 start_normal_ap=True, start_victim=True, enable_nat=True, allow_open_roam=True):
+                 start_normal_ap=True, start_victim=True, enable_nat=True, allow_open_roam=True,
+                 pmf_mode=0, wpa3_mode="0"):
         self.channel = int(channel)
         self.essid = essid
         self.passphrase = passphrase
         self.start_normal_ap = start_normal_ap
         self.start_victim = start_victim
         self.enable_nat = enable_nat
-        self.allow_open_roam = allow_open_roam
+        self.allow_open_roam = bool(allow_open_roam)
+        self.pmf_mode = int(pmf_mode) if int(pmf_mode) in (0, 1, 2) else 0
+        self.wpa3_mode = str(wpa3_mode) if str(wpa3_mode) in ("0", "1", "transition") else "0"
 
         self.session_id = f"cli_evil_{int(time.time())}"
         self.output = _log_root() / "practice" / self.session_id
@@ -488,8 +553,11 @@ class EvilCliMonitor:
             essid=self.essid,
             passphrase=self.passphrase,
             allow_open_roam=self.allow_open_roam,
+            pmf_mode=self.pmf_mode,
+            wpa3_mode=self.wpa3_mode,
         )
         self.evidence = Evidence(started=now_ms())
+        self.evidence.set_defense(**self.lab.defense_state())
         self.fields = list(FIELDS)
         self.uplink = ""
         self.nat_active = False
@@ -599,6 +667,8 @@ class EvilCliMonitor:
             LAB_ESSID=self.essid,
             LAB_PASS=self.passphrase,
             LAB_OPEN="0",
+            LAB_PMF=str(self.lab.effective_pmf()),
+            LAB_WPA3=str(self.lab.wpa3_mode),
             LAB_AP_IP="192.168.50.1",
             LAB_NET="192.168.50.0",
             LAB_DHCP_START="192.168.50.50",
@@ -639,6 +709,7 @@ class EvilCliMonitor:
             "passphrase": self.passphrase,
             "uplink": self.uplink,
             "nat": self.nat_active,
+            "defense": self.lab.defense_state(),
             "victim_ns": self.lab.victim_ns,
             "roles": {
                 role: {
@@ -815,7 +886,14 @@ class EvilCliMonitor:
         print("  WFSAT Evil Twin 가상 무선 실습망 (mac80211_hwsim) 실행 중")
         print("=" * 68)
         print(f"  세션 ID    : {self.session_id}")
-        print(f"  SSID / CH  : {self.essid} (WPA2: {self.passphrase}) / CH {self.channel}")
+        st = self.lab.defense_state()
+        sec_txt = "WPA3-SAE (PMF 필수)" if st["wpa3_enabled"] else (
+            "WPA2-PSK-SHA256 (PMF 필수)" if st["pmf_required"] else (
+                "WPA2 (PMF 지원)" if st["pmf_mode"] == 1 else "WPA2-PSK (PMF 미사용)"
+            )
+        )
+        roam_txt = "Open 로밍 차단" if st["open_roam_blocked"] else "Open 로밍 허용"
+        print(f"  SSID / CH  : {self.essid} ({sec_txt} · {roam_txt}) / CH {self.channel}")
         print(f"  normal_ap  : {r['normal_ap']['name']} ({r['normal_ap']['mac']})")
         print(f"  fake_ap    : {r['fake_ap']['name']} ({r['fake_ap']['mac']})")
         print(f"  radio(mon) : {r['radio']['name']} (monitor, tshark 캡처 중)")
@@ -1037,6 +1115,9 @@ def main(argv=None):
     parser.add_argument("--no-normal-ap", action="store_true", help="정상 AP를 자동 시작하지 않고 수동 실행")
     parser.add_argument("--no-victim", action="store_true", help="가상 피해자 단말을 자동 시작하지 않음")
     parser.add_argument("--no-nat", action="store_true", help="인터넷 NAT 없이 오프라인 가상 랩으로 실행")
+    parser.add_argument("--pmf", type=int, choices=(0, 1, 2), default=0, help="정상 AP/가상 단말 802.11w PMF 모드 (0=미사용, 1=지원, 2=필수)")
+    parser.add_argument("--wpa3", action="store_true", help="정상 AP/가상 단말을 WPA3-SAE (PMF 필수)로 실행")
+    parser.add_argument("--block-open", action="store_true", help="가상 단말의 개방형(OPEN) 자동 로밍 프로필 제거")
     args = parser.parse_args(argv)
 
     if args.status:
@@ -1053,6 +1134,9 @@ def main(argv=None):
         start_normal_ap=not args.no_normal_ap,
         start_victim=not args.no_victim,
         enable_nat=not args.no_nat,
+        allow_open_roam=not args.block_open,
+        pmf_mode=2 if args.wpa3 else args.pmf,
+        wpa3_mode="1" if args.wpa3 else "0",
     )
 
     def _stop(*_):

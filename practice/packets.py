@@ -4,7 +4,9 @@ No process/hostapd status or user-entered values establish a packet baseline.
 """
 from collections import Counter, deque
 from copy import deepcopy
+import hashlib
 import ipaddress
+import re
 
 
 FIELDS = (
@@ -84,6 +86,43 @@ def public_ip(value):
         return ipaddress.ip_address(value).is_global
     except ValueError:
         return False
+
+
+def _flag_bool(value):
+    if value is None or value == "":
+        return None
+    return str(value).strip().lower() in ("1", "true", "0x01", "yes")
+
+
+def _akm_codes(akm_raw):
+    codes = set()
+    if not akm_raw:
+        return codes
+    for token in str(akm_raw).replace(";", ",").split(","):
+        tok = token.strip()
+        if not tok:
+            continue
+        if ":" in tok or "-" in tok:
+            tok = tok.replace("-", ":").split(":")[-1]
+        val = number(tok)
+        if val is not None:
+            codes.add(val)
+    return codes
+
+
+def _akm_label(akm_raw):
+    codes = _akm_codes(akm_raw)
+    if not codes:
+        return "—"
+    names = {
+        1: "802.1X",
+        2: "WPA2-PSK",
+        5: "802.1X-SHA256",
+        6: "PSK-SHA256",
+        8: "WPA3-SAE",
+        18: "OWE",
+    }
+    return " / ".join(names.get(c, f"AKM-{c}") for c in sorted(codes))
 
 
 def decode(fields, line, source, filename):
@@ -186,8 +225,30 @@ class Evidence:
         self.post_counts = Counter()
         self.sources = {}
         self.flows = {}  # bounded short-term flow correlation, never payloads
+        self.defense = {
+            "pmf_mode": 0,
+            "pmf_required": False,
+            "wpa3_enabled": False,
+            "wpa3_mode": "0",
+            "allow_open_roam": True,
+            "open_roam_blocked": False,
+        }
+        self._last_normal_pmf_req = None
+        self._last_normal_wpa3 = False
+        self.unprotected_deauth_count = 0
+        self.protected_deauth_count = 0
+        self.last_unprotected_deauth_at = 0
+        self.last_unprotected_deauth_ref = None
+        self.deauth_resisted = False
+        self.deauth_resisted_ref = None
+        self._announced_deauth_resisted = False
         self._seen = deque(maxlen=2000)
         self._seen_set = set()
+
+    def set_defense(self, **kwargs):
+        for key in ("pmf_mode", "pmf_required", "wpa3_enabled", "wpa3_mode", "allow_open_roam", "open_roam_blocked"):
+            if key in kwargs:
+                self.defense[key] = kwargs[key]
 
     def event(self, frame, text):
         if not any(e["ref"] == frame["id"] and e["text"] == text for e in self.events):
@@ -234,19 +295,38 @@ class Evidence:
                 return  # inventory bounded; raw evidence remains in PCAP/JSONL
             old = self.aps.get(bssid, {})
             freq = number(raw.get("radiotap.channel.freq"))
+            akm_raw = raw.get("wlan.rsn.akms.type")
+            akm_codes = _akm_codes(akm_raw)
+            wpa3_sae = 8 in akm_codes
+            akm_lbl = _akm_label(akm_raw)
+            pmf_c_raw = raw.get("wlan.rsn.capabilities.mfpc")
+            pmf_r_raw = raw.get("wlan.rsn.capabilities.mfpr")
+            pmf_r_bool = _flag_bool(pmf_r_raw)
             self.aps[bssid] = {"bssid": bssid, "ssid": ssid, "ssid_raw": ssid_raw,
                 "channel": number(raw.get("wlan.ds.current_channel")), "frequency": freq,
                 "rssi": number(raw.get("radiotap.dbm_antsignal")),
                 "security": "RSN" if raw.get("wlan.rsn.version") else "Privacy" if
                     (number(raw.get("wlan.fixed.capabilities"), 0) & 0x10) else "OPEN",
-                "akm": raw.get("wlan.rsn.akms.type"), "cipher": raw.get("wlan.rsn.pcs.type"),
-                "pmf_capable": raw.get("wlan.rsn.capabilities.mfpc"),
-                "pmf_required": raw.get("wlan.rsn.capabilities.mfpr"),
+                "akm": akm_raw, "akm_label": akm_lbl, "wpa3_sae": wpa3_sae,
+                "cipher": raw.get("wlan.rsn.pcs.type"),
+                "pmf_capable": pmf_c_raw,
+                "pmf_required": pmf_r_raw,
                 "beacon_interval": raw.get("wlan.fixed.beacon"), "tsf": raw.get("wlan.fixed.timestamp"),
                 "first": old.get("first", packet["time"]), "last": packet["time"],
                 "count": old.get("count", 0) + 1, "ref": packet["id"]}
             if new:
                 self.event(packet, f"AP 광고 관측 · {ssid} · {bssid}")
+            if bssid == self.normal:
+                if pmf_r_bool is True and self._last_normal_pmf_req is not True:
+                    if self._last_normal_pmf_req is False or self.defense.get("pmf_required"):
+                        self.event(packet, f"정상 AP 방어 관측 · PMF(802.11w) Required (MFPR=1 · {akm_lbl})")
+                elif pmf_r_bool is False and self._last_normal_pmf_req is True:
+                    self.event(packet, f"정상 AP PMF(802.11w) Required 해제 관측 (MFPR=0 · {akm_lbl})")
+                if wpa3_sae and not self._last_normal_wpa3:
+                    self.event(packet, "정상 AP WPA3-SAE (AKM=8 · PMF 필수) 광고 관측")
+                if pmf_r_bool is not None:
+                    self._last_normal_pmf_req = pmf_r_bool
+                self._last_normal_wpa3 = wpa3_sae
         if packet["source"] == "radio" and bssid:
             self._wireless(packet)
         elif packet["source"] in ("normal", "fake"):
@@ -264,6 +344,13 @@ class Evidence:
             self.association_frames.append(p)
             self.association_count += 1
         if p["type"] == 0 and p["subtype"] in (10, 12):
+            if bssid == self.normal:
+                if p["protected"]:
+                    self.protected_deauth_count += 1
+                else:
+                    self.unprotected_deauth_count += 1
+                    self.last_unprotected_deauth_at = p["time"]
+                    self.last_unprotected_deauth_ref = p["id"]
             self.event(p, f"{p['label']} · DA={p['dst']} · reason={p['reason']} · 보호={p['protected']}")
         tx, rx = p.get("tx") or p["src"], p.get("rx") or p["dst"]
         mac = tx if tx != bssid else rx
@@ -296,6 +383,24 @@ class Evidence:
                 link["data"] += 1
                 link["data_at"] = p["time"]
                 link["data_ref"] = p["id"]
+                if (
+                    bssid == self.normal
+                    and mac == self.victim
+                    and self.last_unprotected_deauth_at > 0
+                    and p["time"] > self.last_unprotected_deauth_at
+                ):
+                    normal_ap = self.aps.get(self.normal) or {}
+                    if _flag_bool(normal_ap.get("pmf_required")) is True:
+                        moved_elsewhere = any(
+                            other_b != self.normal and (other_l.get("data_at") or 0) > self.last_unprotected_deauth_at
+                            for other_b, other_l in c["aps"].items()
+                        )
+                        if not moved_elsewhere:
+                            self.deauth_resisted = True
+                            self.deauth_resisted_ref = p["id"]
+                            if not self._announced_deauth_resisted:
+                                self._announced_deauth_resisted = True
+                                self.event(p, "PMF(802.11w) 방어 효과 관측 · 비보호 Deauth 수신 후에도 정상 AP 데이터 통신 유지")
         if p["type"] == 0 and p["subtype"] in (10, 12):
             link["disconnect_at"] = p["time"]
             self.event(p, f"{p['label']} · 대상 {mac} · reason={p['reason']} · 보호={p['protected']}")
@@ -343,6 +448,7 @@ class Evidence:
             return
         self.baseline = {"time": p["time"], "victim": self.victim,
                          "ap": deepcopy(self.aps[self.normal]), "client": deepcopy(self.clients[self.victim]),
+                         "open_roam_blocked": bool(self.defense.get("open_roam_blocked")),
                          "counts": dict(self.counts), "ref": p["id"],
                          "frames": [deepcopy(f) for f in self.frames if f["bssid"] == self.normal and
                                     (self.victim in (f["src"], f["dst"]) or f["label"] == "Beacon")][-24:]}
@@ -351,7 +457,8 @@ class Evidence:
     def begin_attack(self, timestamp):
         if not self.baseline:
             raise RuntimeError("정상 AP 광고와 피해자의 연결 수락·키 교환 또는 데이터 패킷을 먼저 확보하세요.")
-        self.attack_at = timestamp
+        if not self.attack_at:
+            self.attack_at = timestamp
 
     def snapshot(self):
         client = self.clients.get(self.victim)
@@ -359,9 +466,46 @@ class Evidence:
         if self.baseline and not self.attack_at:
             self.baseline["client"] = deepcopy(client)
             self.baseline["counts"] = dict(self.counts)
+        normal_ap = self.aps.get(self.normal) or {}
+        obs_pmf_c = _flag_bool(normal_ap.get("pmf_capable"))
+        obs_pmf_r = _flag_bool(normal_ap.get("pmf_required"))
+        obs_wpa3 = bool(normal_ap.get("wpa3_sae"))
+        obs_akm_label = normal_ap.get("akm_label") or "—"
+        norm_ssid = (normal_ap.get("ssid") or "").replace("\u200b", "").replace("\u200c", "").replace("\u200d", "").replace("\u2060", "").replace("\ufeff", "")
+        has_other_ap = any(
+            ap.get("bssid") != self.normal
+            and (ap.get("ssid") or "").replace("\u200b", "").replace("\u200c", "").replace("\u200d", "").replace("\u2060", "").replace("\ufeff", "") == norm_ssid
+            for ap in self.aps.values()
+        ) if normal_ap else False
+        moved_to_other = bool(
+            client and any(
+                b != self.normal and (l.get("data") or 0) > 0
+                for b, l in (client.get("aps") or {}).items()
+            )
+        )
+        open_roam_resisted = bool(
+            self.defense.get("open_roam_blocked")
+            and has_other_ap
+            and self.unprotected_deauth_count > 0
+            and not moved_to_other
+        )
+        defense_snap = {
+            **deepcopy(self.defense),
+            "observed_pmf_capable": obs_pmf_c,
+            "observed_pmf_required": obs_pmf_r,
+            "observed_wpa3_sae": obs_wpa3,
+            "observed_akm_label": obs_akm_label,
+            "unprotected_deauth_count": self.unprotected_deauth_count,
+            "protected_deauth_count": self.protected_deauth_count,
+            "last_unprotected_deauth_ref": self.last_unprotected_deauth_ref,
+            "deauth_resisted": self.deauth_resisted,
+            "deauth_resisted_ref": self.deauth_resisted_ref,
+            "open_roam_resisted": open_roam_resisted,
+        }
         return {"normal_bssid": self.normal, "victim": self.victim, "first_seen": self.first_seen,
                 "baseline": deepcopy(self.baseline), "attack_at": self.attack_at,
                 "client": deepcopy(client), "aps": list(deepcopy(self.aps).values()),
+                "defense": defense_snap,
                 "counts": dict(self.counts), "post_counts": dict(self.post_counts),
                 "sources": deepcopy(self.sources), "frames": list(self.frames), "events": list(self.events),
                 "association_frames": list(self.association_frames),
@@ -1690,5 +1834,832 @@ class WpsEvidence:
             "limits": [
                 "EAP-WSC M1~M4 및 WSC_NACK 반복은 PIN 무차별 대입의 강한 근거이며, 단일 실패는 정상 사용자의 PIN 오입력일 수 있습니다.",
                 "Pixie Dust 오프라인 계산 자체는 로컬 연산이므로 패킷에서는 M1~M3(E-S1/E-S2 수집) 교환과 이어지는 유효 PIN 등록(M5~M8)으로 관측됩니다.",
+            ],
+        }
+
+
+BEACON_FLOOD_MIN = 8
+BEACON_NEW_BSSID_PER_SEC_MIN = 10
+BEACON_BURST_PPS_MIN = 30
+BEACON_IE_SIMILARITY_MIN = 0.70
+BEACON_WINDOW_SECONDS = 120
+BEACON_FRAMES_PER_SECOND = 24
+BEACON_DEFAULT_RATELIMIT_PPS = 30
+_SSID_TRAILING_NUM = re.compile(r"^(.*?)[\s_\-]*\d+$")
+
+
+def _beacon_ssid_base(name):
+    if not name:
+        return None
+    match = _SSID_TRAILING_NUM.match(name)
+    if not match:
+        return None
+    base = match.group(1).strip()
+    return base or None
+
+
+def _mac_oui(mac):
+    parts = (mac or "").lower().split(":")
+    return ":".join(parts[:3]) if len(parts) >= 3 else ""
+
+
+def _mac_is_laa(mac):
+    parts = (mac or "").lower().split(":")
+    if not parts or not parts[0]:
+        return False
+    try:
+        return bool(int(parts[0], 16) & 0x02)
+    except ValueError:
+        return False
+
+
+def _beacon_ie_fingerprint(raw):
+    """Compute a stable Beacon IE fingerprint from TShark management fields."""
+    parts = (
+        raw.get("wlan.fixed.capabilities", ""),
+        raw.get("wlan.rsn.version", ""),
+        raw.get("wlan.rsn.akms.type", ""),
+        raw.get("wlan.rsn.pcs.type", ""),
+        raw.get("wlan.rsn.capabilities.mfpc", ""),
+        raw.get("wlan.rsn.capabilities.mfpr", ""),
+        raw.get("wlan.fixed.beacon", ""),
+    )
+    digest = hashlib.sha1("|".join(parts).encode("utf-8", "replace")).hexdigest()
+    return digest[:12]
+
+
+class BeaconEvidence:
+    """Real-time streaming Beacon Flood detection (S4/S4-burst), OUI/allowlist monitoring,
+    WIDS/WIPS rate-limit defense, RRM clean-channel verification, and normal usage impact."""
+
+    def __init__(self, started=0, devices=None, normal_bssid="", attack_channel=6,
+                 clean_channel=11, require_normal_ap=False):
+        self.started = started
+        self.devices = deepcopy(devices) if devices else {}
+        self.normal_bssid = (normal_bssid or "").lower()
+        self.require_normal_ap = bool(require_normal_ap)
+        self.attack_channel = int(attack_channel)
+        self.clean_channel = int(clean_channel)
+        self.attack_at = None
+        self.baseline = None
+        self.frames = deque(maxlen=400)
+        self.events = deque(maxlen=100)
+        self.event_frames = {}
+        self.counts = Counter()
+        self.post_counts = Counter()
+        self.sources = {}
+        self.aps = {}
+        self._seen = deque(maxlen=2000)
+        self._seen_set = set()
+
+        # Real-time 1-second streaming Beacon timeline & S4 detectors
+        self.timeline_start_ms = None
+        self.outside_window = 0
+        self.bins = []
+        self._bin_new_bssids = {}
+        self._seen_beacon_bssids = set()
+        self._numeric_groups = {}
+        self._announced_numeric = set()
+        self._announced_burst = False
+        self._burst_seconds = set()
+        self._burst_bssids = set()
+        self._announced_oui_alert = False
+        self._announced_clean_channel = False
+
+        # Authorized AP allowlist & unauthorized OUI/LAA tracking
+        self.authorized_bssids = set()
+        self.authorized_ouis = set()
+        if self.normal_bssid:
+            self.authorized_bssids.add(self.normal_bssid)
+            oui = _mac_oui(self.normal_bssid)
+            if oui:
+                self.authorized_ouis.add(oui)
+        self.unauthorized_bssids = set()
+        self._oui_bssids = {}
+        self.laa_bssids = set()
+
+        # Active defense policies & packet-verified enforcement metrics
+        self.defense = {
+            "allowlist_enabled": False,
+            "client_bssid_pinned": False,
+            "ratelimit_enabled": False,
+            "ratelimit_pps": BEACON_DEFAULT_RATELIMIT_PPS,
+            "channel_hop_enabled": False,
+            "attack_channel": self.attack_channel,
+            "clean_channel": self.clean_channel,
+            "normal_channel": self.attack_channel,
+        }
+        self.suppressed_beacons = 0
+        self.allowed_beacons = 0
+        self.quarantined_bssids = set()
+        self.wips_alerts = deque(maxlen=40)
+        self.wips_mitigated = False
+        self.wips_mitigated_at = None
+        self.wips_mitigated_ref = None
+        self.wips_mitigated_reason = ""
+        self.wips_trigger_pending = False
+        self.wips_trigger_ref = None
+        self.wips_trigger_reason = ""
+        self.observed_normal_channel = None
+        self.channel_hop_verified = False
+        self.channel_hop_ref = None
+
+        # Normal usage impact measurements (beacon jitter + virtual victim RTT/scan clutter)
+        self._normal_beacon_times = deque(maxlen=60)
+        self.normal_data_count = 0
+        self.normal_icmp_count = 0
+        self.impact = {
+            "measured": False,
+            "client_connected": False,
+            "client_bssid": "",
+            "client_channel": None,
+            "ping_rtt_ms": None,
+            "baseline_rtt_ms": None,
+            "ping_loss_pct": None,
+            "scan_total_bss": 0,
+            "scan_fake_bss": 0,
+            "scan_authorized_bss": 0,
+            "normal_ap_interval_ms": None,
+            "normal_ap_jitter_ms": None,
+            "normal_data_frames": 0,
+            "status": "측정 대기",
+        }
+
+    def _add_event(self, timestamp, text, ref=None, frame=None):
+        if any(e["ref"] == ref and e["text"] == text for e in self.events):
+            return
+        entry = {
+            "time": timestamp,
+            "text": text,
+            "ref": ref,
+            "source": frame["source"] if frame else "beacon-wids",
+            "file": frame["file"] if frame else "",
+            "frame": frame["frame"] if frame else None,
+        }
+        self.events.append(entry)
+        if ref and frame:
+            self.event_frames[ref] = frame
+            refs = {ev["ref"] for ev in self.events if ev.get("ref")}
+            self.event_frames = {r: p for r, p in self.event_frames.items() if r in refs}
+
+    def _add_wips_alert(self, timestamp, kind, severity, text, ref=None):
+        self.wips_alerts.append({
+            "time": timestamp,
+            "kind": kind,
+            "severity": severity,
+            "text": text,
+            "ref": ref or "",
+        })
+
+    def set_defense(self, **kwargs):
+        prev_allow = self.defense["allowlist_enabled"]
+        prev_rate = self.defense["ratelimit_enabled"]
+        prev_hop = self.defense["channel_hop_enabled"]
+        for key in (
+            "allowlist_enabled", "client_bssid_pinned", "ratelimit_enabled",
+            "ratelimit_pps", "channel_hop_enabled", "normal_channel",
+            "clean_channel", "attack_channel",
+        ):
+            if key in kwargs:
+                self.defense[key] = kwargs[key]
+
+        ts = int(max((s.get("last", 0) for s in self.sources.values()), default=0) or self.started)
+        if self.defense["allowlist_enabled"] and not prev_allow:
+            if not self.authorized_bssids:
+                if self.normal_bssid:
+                    self.authorized_bssids.add(self.normal_bssid)
+                elif self.baseline:
+                    for b in self.baseline.get("authorized_bssids") or []:
+                        self.authorized_bssids.add(b)
+            for b in list(self.authorized_bssids):
+                oui = _mac_oui(b)
+                if oui:
+                    self.authorized_ouis.add(oui)
+            # Retroactively quarantine already-seen unauthorized BSSIDs in WIDS inventory
+            for bssid, ap in self.aps.items():
+                if bssid not in self.authorized_bssids:
+                    self.quarantined_bssids.add(bssid)
+                    ap["quarantined"] = True
+            self._add_event(
+                ts,
+                f"방어 적용 · 인가 BSSID/OUI 허용 목록 활성 (인가 AP {len(self.authorized_bssids)}개 · 비인가 {len(self.quarantined_bssids)}개 격리)",
+            )
+        elif not self.defense["allowlist_enabled"] and prev_allow:
+            if not self.defense["ratelimit_enabled"]:
+                for ap in self.aps.values():
+                    ap["quarantined"] = False
+            self._add_event(ts, "방어 해제 · 인가 BSSID/OUI 허용 목록 필터 비활성")
+
+        if self.defense["ratelimit_enabled"] and not prev_rate:
+            self.wips_mitigated = False
+            self.wips_mitigated_at = None
+            self.wips_mitigated_ref = None
+            self.wips_mitigated_reason = ""
+            # If flood is already detected, mark WIPS containment pending immediately
+            if self._announced_numeric or self._announced_burst:
+                self.wips_trigger_pending = True
+                if not self.wips_trigger_reason:
+                    self.wips_trigger_reason = "실시간 S4 패턴 탐지 상태 · Beacon Rate-Limit 임계 초과"
+            self._add_event(
+                ts,
+                f"방어 적용 · WIDS/WIPS Beacon Rate-Limit 활성 (임계 {self.defense['ratelimit_pps']} PPS · 초과 시 자동 억제)",
+            )
+        elif not self.defense["ratelimit_enabled"] and prev_rate:
+            self.wips_trigger_pending = False
+            self._add_event(ts, "방어 해제 · WIDS/WIPS Beacon Rate-Limit 비활성")
+
+        if self.defense["channel_hop_enabled"] and not prev_hop:
+            self.channel_hop_verified = False
+            self._announced_clean_channel = False
+            self._add_event(
+                ts,
+                f"방어 적용 · RRM 회피 채널 전환 요청 (CH {self.defense['attack_channel']} → CH {self.defense['clean_channel']})",
+            )
+        elif not self.defense["channel_hop_enabled"] and prev_hop:
+            self.channel_hop_verified = False
+            self._announced_clean_channel = False
+            self._add_event(
+                ts,
+                f"방어 해제 · 정상 AP 기본 채널 복귀 (CH {self.defense['attack_channel']})",
+            )
+
+    def wips_should_contain(self):
+        """Return (should_contain, ref, reason) when WIPS auto-mitigation should execute."""
+        if (
+            self.defense["ratelimit_enabled"]
+            and self.wips_trigger_pending
+            and not self.wips_mitigated
+        ):
+            return True, self.wips_trigger_ref, self.wips_trigger_reason
+        return False, None, ""
+
+    def record_wips_mitigation(self, timestamp, reason="", ref=None):
+        """Record actual WIPS containment action taken after packet-verified threshold breach."""
+        self.wips_mitigated = True
+        self.wips_mitigated_at = timestamp
+        self.wips_mitigated_ref = ref or self.wips_trigger_ref
+        self.wips_mitigated_reason = reason or self.wips_trigger_reason or "Beacon Rate-Limit / S4 임계 초과"
+        self.wips_trigger_pending = False
+        msg = f"WIPS 자동 억제 완료 · {self.wips_mitigated_reason} (가짜 Beacon 송출 차단 및 격리 {len(self.quarantined_bssids)}개)"
+        self._add_wips_alert(timestamp, "wips-mitigation", "DEFENSE", msg, ref=self.wips_mitigated_ref)
+        self._add_event(timestamp, msg, ref=self.wips_mitigated_ref)
+
+    def update_impact(self, info):
+        """Update normal usage impact telemetry from virtual client ping & scan_results."""
+        if not isinstance(info, dict):
+            return
+        self.impact["measured"] = True
+        for key in ("client_connected", "client_bssid", "client_channel", "ping_rtt_ms",
+                    "ping_loss_pct", "scan_total_bss", "scan_authorized_bss"):
+            if key in info and info[key] is not None:
+                self.impact[key] = info[key]
+        if self.impact["client_bssid"]:
+            self.impact["client_bssid"] = str(self.impact["client_bssid"]).lower()
+        total_bss = int(self.impact.get("scan_total_bss") or 0)
+        auth_bss = int(self.impact.get("scan_authorized_bss") or 0)
+        if "scan_fake_bss" in info and info["scan_fake_bss"] is not None:
+            self.impact["scan_fake_bss"] = int(info["scan_fake_bss"])
+        else:
+            self.impact["scan_fake_bss"] = max(0, total_bss - auth_bss)
+
+        if not self.attack_at and self.impact["ping_rtt_ms"] is not None and self.impact["baseline_rtt_ms"] is None:
+            self.impact["baseline_rtt_ms"] = self.impact["ping_rtt_ms"]
+
+        # Verify clean channel via client association on clean_channel as well as Beacon observation
+        if self.impact.get("client_connected") and self.impact.get("client_channel") is not None:
+            self.observed_normal_channel = self.impact["client_channel"]
+        if (
+            self.defense["channel_hop_enabled"]
+            and self.impact.get("client_connected")
+            and self.impact.get("client_channel") == self.defense["clean_channel"]
+            and not self.channel_hop_verified
+        ):
+            self.channel_hop_verified = True
+            if not self._announced_clean_channel:
+                self._announced_clean_channel = True
+                ts = int(max((s.get("last", 0) for s in self.sources.values()), default=0) or self.started)
+                self._add_event(
+                    ts,
+                    f"RRM 회피 채널 전환 검증 · 정상 AP·단말 CH {self.defense['clean_channel']} 정상 통신 확인 (RTT {self.impact.get('ping_rtt_ms') or '—'}ms)",
+                )
+        self._refresh_impact_status()
+
+    def _refresh_impact_status(self):
+        fake_scan = int(self.impact.get("scan_fake_bss") or 0)
+        loss = self.impact.get("ping_loss_pct")
+        rtt = self.impact.get("ping_rtt_ms")
+        base_rtt = self.impact.get("baseline_rtt_ms")
+        jitter = self.impact.get("normal_ap_jitter_ms")
+        if self.channel_hop_verified:
+            self.impact["status"] = f"채널 대피 완료 (CH {self.defense['clean_channel']} · 정상 통신 유지)"
+        elif self.wips_mitigated:
+            self.impact["status"] = "WIPS 억제 완료 · 채널 혼잡 해소"
+        elif self.defense["allowlist_enabled"] and self.defense["client_bssid_pinned"]:
+            self.impact["status"] = f"허용 목록·단말 BSSID 고정 (가짜 {len(self.quarantined_bssids)}개 필터링)"
+        elif (loss is not None and loss >= 10) or (rtt is not None and base_rtt and rtt >= base_rtt * 2.5 and rtt >= 5.0):
+            self.impact["status"] = f"통신 지연·손실 관측 (RTT {rtt}ms · 손실 {loss or 0}%)"
+        elif fake_scan >= 5 or len(self.unauthorized_bssids) >= BEACON_FLOOD_MIN:
+            extra = f" · RTT {rtt}ms" if rtt is not None else ""
+            clutter = fake_scan if fake_scan > 0 else len(self.unauthorized_bssids)
+            self.impact["status"] = f"스캔 목록 혼잡 (+{clutter} 가짜 SSID{extra})"
+        elif self.impact["measured"]:
+            if rtt is not None:
+                self.impact["status"] = f"정상 (RTT {rtt}ms · 손실 {loss or 0}%)"
+            elif jitter is not None:
+                self.impact["status"] = f"정상 AP 안정 (Beacon 간격 {self.impact.get('normal_ap_interval_ms')}ms)"
+            else:
+                self.impact["status"] = "정상 통신 관측"
+        else:
+            self.impact["status"] = "측정 대기"
+
+    def _is_authorized(self, bssid):
+        if bssid in self.authorized_bssids:
+            return True
+        if not self.attack_at and not self.defense["allowlist_enabled"]:
+            if not self.normal_bssid or bssid == self.normal_bssid:
+                return True
+        return False
+
+    def _maybe_baseline(self, packet):
+        if self.baseline or self.attack_at:
+            return
+        if self.require_normal_ap and self.normal_bssid:
+            if self.normal_bssid not in self.aps:
+                return
+        else:
+            radio = self.sources.get("radio", {})
+            if radio.get("count", 0) < 2 and (packet["time"] - self.started) < 2000:
+                return
+        normal_ap = self.aps.get(self.normal_bssid) if self.normal_bssid else (next(iter(self.aps.values()), None))
+        if not self.authorized_bssids:
+            for b in self.aps:
+                self.authorized_bssids.add(b)
+                oui = _mac_oui(b)
+                if oui:
+                    self.authorized_ouis.add(oui)
+        baseline_pps = self.bins[-1]["count"] if self.bins else 0
+        self.baseline = {
+            "time": packet["time"],
+            "ref": packet["id"],
+            "normal_bssid": self.normal_bssid or (normal_ap["bssid"] if normal_ap else None),
+            "normal_ssid": normal_ap.get("ssid", "") if normal_ap else "",
+            "normal_channel": normal_ap.get("channel") if normal_ap else self.attack_channel,
+            "ap_count": len(self.aps),
+            "authorized_bssids": sorted(self.authorized_bssids),
+            "authorized_ouis": sorted(self.authorized_ouis),
+            "pps": baseline_pps,
+            "rtt_ms": self.impact.get("ping_rtt_ms"),
+            "counts": dict(self.counts),
+        }
+        ap_label = f"{self.baseline['normal_ssid'] or '<hidden>'} ({self.baseline['normal_bssid']})" if self.baseline["normal_bssid"] else f"관측 AP {len(self.aps)}개"
+        self._add_event(
+            packet["time"],
+            f"정상 Beacon 기준 및 인가 AP 화이트리스트 자동 확보 · {ap_label} · 기준 {baseline_pps} PPS",
+            ref=packet["id"],
+            frame=packet,
+        )
+
+    def _record_beacon(self, p):
+        bssid = p["bssid"]
+        if not bssid:
+            return
+        raw = p["fields"]
+        ssid = p.get("ssid") or decode_ssid(raw.get("wlan.ssid", ""))
+        channel = number(raw.get("wlan.ds.current_channel"))
+        rssi = number(raw.get("radiotap.dbm_antsignal"))
+        security = "RSN" if raw.get("wlan.rsn.version") else "Privacy" if (number(raw.get("wlan.fixed.capabilities"), 0) & 0x10) else "OPEN"
+        ie_fp = _beacon_ie_fingerprint(raw)
+        oui = _mac_oui(bssid)
+        is_laa = _mac_is_laa(bssid)
+
+        # Register pre-attack APs into authorized baseline allowlist
+        if not self.attack_at and not self.defense["allowlist_enabled"]:
+            if not self.normal_bssid or bssid == self.normal_bssid:
+                self.authorized_bssids.add(bssid)
+                if oui:
+                    self.authorized_ouis.add(oui)
+
+        is_authorized = self._is_authorized(bssid)
+
+        # Track normal AP beacon interval & channel switch verification
+        if self.normal_bssid and bssid == self.normal_bssid:
+            self.observed_normal_channel = channel if channel is not None else self.observed_normal_channel
+            self._normal_beacon_times.append(p["time"])
+            if len(self._normal_beacon_times) >= 2:
+                deltas = [
+                    self._normal_beacon_times[i] - self._normal_beacon_times[i - 1]
+                    for i in range(1, len(self._normal_beacon_times))
+                    if 0 < (self._normal_beacon_times[i] - self._normal_beacon_times[i - 1]) < 5000
+                ]
+                if deltas:
+                    avg_iv = sum(deltas) / len(deltas)
+                    jitter = sum(abs(d - avg_iv) for d in deltas) / len(deltas)
+                    self.impact["measured"] = True
+                    self.impact["normal_ap_interval_ms"] = round(avg_iv, 1)
+                    self.impact["normal_ap_jitter_ms"] = round(jitter, 1)
+            if (
+                self.defense["channel_hop_enabled"]
+                and channel == self.defense["clean_channel"]
+                and not self.channel_hop_verified
+            ):
+                self.channel_hop_verified = True
+                self.channel_hop_ref = p["id"]
+                if not self._announced_clean_channel:
+                    self._announced_clean_channel = True
+                    self._add_event(
+                        p["time"],
+                        f"RRM 회피 채널 전환 관측 · 정상 AP ({bssid}) CH {channel} Beacon 확인",
+                        ref=p["id"],
+                        frame=p,
+                    )
+
+        # Update AP inventory (bounded to 512)
+        is_new_ap = bssid not in self.aps
+        if not is_new_ap or len(self.aps) < 512:
+            old = self.aps.get(bssid, {})
+            self.aps[bssid] = {
+                "bssid": bssid,
+                "ssid": ssid or old.get("ssid", ""),
+                "channel": channel if channel is not None else old.get("channel"),
+                "rssi": rssi if rssi is not None else old.get("rssi"),
+                "security": security,
+                "ie_fingerprint": old.get("ie_fingerprint") or ie_fp,
+                "oui": oui,
+                "is_laa": is_laa,
+                "authorized": is_authorized,
+                "quarantined": bool(old.get("quarantined")),
+                "s4_beacon_flood": bool(old.get("s4_beacon_flood")),
+                "first": old.get("first", p["time"]),
+                "last": p["time"],
+                "count": old.get("count", 0) + 1,
+                "ref": p["id"],
+            }
+
+        # Unauthorized OUI / LAA monitoring
+        if not is_authorized:
+            self.unauthorized_bssids.add(bssid)
+            if oui:
+                self._oui_bssids.setdefault(oui, set()).add(bssid)
+            if is_laa:
+                self.laa_bssids.add(bssid)
+            if not self._announced_oui_alert and len(self.unauthorized_bssids) >= 5:
+                self._announced_oui_alert = True
+                msg = (
+                    f"비인가 BSSID/OUI 급증 관측 · 미등록 BSSID {len(self.unauthorized_bssids)}개 "
+                    f"(비인가 OUI {len(self._oui_bssids)}종 · LAA {len(self.laa_bssids)}개)"
+                )
+                self._add_wips_alert(p["time"], "unauthorized-oui", "MEDIUM", msg, ref=p["id"])
+                self._add_event(p["time"], msg, ref=p["id"], frame=p)
+
+        # 1-second streaming Beacon timeline
+        ts_ms = int(p["time"])
+        if self.timeline_start_ms is None:
+            self.timeline_start_ms = ts_ms
+        sec = int((ts_ms - self.timeline_start_ms) // 1000)
+        is_new_bssid = bssid not in self._seen_beacon_bssids
+        if is_new_bssid:
+            self._seen_beacon_bssids.add(bssid)
+
+        bucket = None
+        if 0 <= sec < BEACON_WINDOW_SECONDS:
+            while len(self.bins) <= sec:
+                self.bins.append({
+                    "count": 0,
+                    "new_bssids": 0,
+                    "allowed_count": 0,
+                    "suppressed_count": 0,
+                    "frames": [],
+                })
+            bucket = self.bins[sec]
+            bucket["count"] += 1
+            if is_new_bssid:
+                bucket["new_bssids"] += 1
+                self._bin_new_bssids.setdefault(sec, set()).add(bssid)
+            if len(bucket["frames"]) < BEACON_FRAMES_PER_SECOND:
+                bucket["frames"].append({
+                    "timestamp_ms": ts_ms,
+                    "ssid": ssid,
+                    "source": p.get("tx") or p.get("src") or "",
+                    "bssid": bssid,
+                    "channel": channel,
+                    "authorized": is_authorized,
+                })
+        else:
+            self.outside_window += 1
+
+        # Defense enforcement: allowlist filter + Beacon rate-limit quarantine
+        suppressed = False
+        if not is_authorized:
+            if self.defense["allowlist_enabled"]:
+                suppressed = True
+            elif self.defense["ratelimit_enabled"]:
+                cur_pps = bucket["count"] if bucket is not None else 0
+                if cur_pps > self.defense["ratelimit_pps"] or bssid in self.quarantined_bssids:
+                    suppressed = True
+
+        if suppressed:
+            self.suppressed_beacons += 1
+            self.quarantined_bssids.add(bssid)
+            if bssid in self.aps:
+                self.aps[bssid]["quarantined"] = True
+            if bucket is not None:
+                bucket["suppressed_count"] += 1
+        else:
+            self.allowed_beacons += 1
+            if bucket is not None:
+                bucket["allowed_count"] += 1
+
+        # Real-time streaming S4 (numeric-ssid-group) detection
+        base = _beacon_ssid_base(ssid)
+        if base:
+            group = self._numeric_groups.setdefault(base, set())
+            group.add(bssid)
+            if len(group) >= BEACON_FLOOD_MIN:
+                for member_b in group:
+                    if member_b in self.aps:
+                        self.aps[member_b]["s4_beacon_flood"] = True
+                    if self.defense["allowlist_enabled"] or self.defense["ratelimit_enabled"]:
+                        if member_b not in self.authorized_bssids:
+                            self.quarantined_bssids.add(member_b)
+                            if member_b in self.aps:
+                                self.aps[member_b]["quarantined"] = True
+                if base not in self._announced_numeric:
+                    self._announced_numeric.add(base)
+                    msg = f"실시간 WIDS S4 탐지 · '{base}*' 숫자형 SSID 그룹 ({len(group)}개 BSSID)"
+                    self._add_wips_alert(p["time"], "S4-numeric", "HIGH", msg, ref=p["id"])
+                    self._add_event(p["time"], msg, ref=p["id"], frame=p)
+                    if self.defense["ratelimit_enabled"] and not self.wips_mitigated:
+                        self.wips_trigger_pending = True
+                        self.wips_trigger_ref = p["id"]
+                        self.wips_trigger_reason = f"S4 숫자형 SSID 그룹 '{base}*' ({len(group)} BSSID)"
+
+        # Real-time streaming S4-burst (non-numeric/random SSID burst + IE similarity)
+        if bucket is not None and sec in self._bin_new_bssids:
+            matched_numeric = {b for grp in self._numeric_groups.values() if len(grp) >= BEACON_FLOOD_MIN for b in grp}
+            unmatched = [
+                self.aps[b] for b in self._bin_new_bssids[sec]
+                if b in self.aps and b not in matched_numeric and b not in self.authorized_bssids
+            ]
+            if len(unmatched) >= BEACON_NEW_BSSID_PER_SEC_MIN:
+                pps = bucket["count"]
+                fp_counts = Counter(ap["ie_fingerprint"] for ap in unmatched if ap.get("ie_fingerprint"))
+                dom_fp, dom_cnt = fp_counts.most_common(1)[0] if fp_counts else ("", 0)
+                ie_ratio = (dom_cnt / len(unmatched)) if unmatched else 0.0
+                if sec == 0:
+                    triggered = pps >= BEACON_BURST_PPS_MIN and ie_ratio >= BEACON_IE_SIMILARITY_MIN
+                else:
+                    triggered = pps >= BEACON_BURST_PPS_MIN or ie_ratio >= BEACON_IE_SIMILARITY_MIN
+                if triggered:
+                    self._burst_seconds.add(sec)
+                    targets = (
+                        [ap["bssid"] for ap in unmatched if ap.get("ie_fingerprint") == dom_fp]
+                        if (ie_ratio >= BEACON_IE_SIMILARITY_MIN and dom_fp)
+                        else [ap["bssid"] for ap in unmatched]
+                    )
+                    for tb in targets:
+                        self._burst_bssids.add(tb)
+                        if tb in self.aps:
+                            self.aps[tb]["s4_beacon_flood"] = True
+                        if self.defense["allowlist_enabled"] or self.defense["ratelimit_enabled"]:
+                            self.quarantined_bssids.add(tb)
+                            if tb in self.aps:
+                                self.aps[tb]["quarantined"] = True
+                    if not self._announced_burst:
+                        self._announced_burst = True
+                        msg = (
+                            f"실시간 WIDS S4-burst 탐지 · 신규 BSSID {len(unmatched)}개/초 · "
+                            f"{pps} PPS · IE 일치 {round(ie_ratio * 100)}%"
+                        )
+                        self._add_wips_alert(p["time"], "S4-burst", "HIGH", msg, ref=p["id"])
+                        self._add_event(p["time"], msg, ref=p["id"], frame=p)
+                        if self.defense["ratelimit_enabled"] and not self.wips_mitigated:
+                            self.wips_trigger_pending = True
+                            self.wips_trigger_ref = p["id"]
+                            self.wips_trigger_reason = f"S4-burst (신규 BSSID {len(unmatched)}개/초 · {pps} PPS)"
+
+        # Real-time Beacon Rate-Limit PPS violation check
+        if (
+            self.defense["ratelimit_enabled"]
+            and not self.wips_mitigated
+            and not is_authorized
+            and bucket is not None
+            and bucket["count"] > self.defense["ratelimit_pps"]
+            and len(self.unauthorized_bssids) >= 3
+        ):
+            self.wips_trigger_pending = True
+            self.wips_trigger_ref = self.wips_trigger_ref or p["id"]
+            self.wips_trigger_reason = self.wips_trigger_reason or (
+                f"Beacon Rate-Limit 초과 ({bucket['count']} PPS > {self.defense['ratelimit_pps']} PPS · 비인가 BSSID {len(self.unauthorized_bssids)}개)"
+            )
+
+        self._refresh_impact_status()
+        self._maybe_baseline(p)
+
+    def ingest(self, packet):
+        if not packet or packet["time"] < self.started or packet["id"] in self._seen_set:
+            return
+        if len(self._seen) == self._seen.maxlen:
+            self._seen_set.discard(self._seen[0])
+        self._seen.append(packet["id"])
+        self._seen_set.add(packet["id"])
+
+        self.counts[packet["label"]] += 1
+        self.counts["total"] += 1
+        if self.attack_at and packet["time"] >= self.attack_at:
+            self.post_counts[packet["label"]] += 1
+            self.post_counts["total"] += 1
+
+        source = self.sources.setdefault(packet["source"], {"count": 0, "last": 0, "file": packet["file"]})
+        source["count"] += 1
+        source["last"] = max(source["last"], packet["time"])
+        self.frames.append(packet)
+
+        if packet["source"] == "normal":
+            self.normal_data_count += 1
+            self.impact["measured"] = True
+            self.impact["normal_data_frames"] = self.normal_data_count
+            if packet.get("icmp_type") in (0, 8):
+                self.normal_icmp_count += 1
+                self.impact["client_connected"] = True
+            self._refresh_impact_status()
+            return
+
+        if packet["type"] == 0 and packet["subtype"] == 8:
+            self._record_beacon(packet)
+        elif packet["type"] == 2 and self.normal_bssid and packet.get("bssid") == self.normal_bssid:
+            self.normal_data_count += 1
+            self.impact["measured"] = True
+            self.impact["normal_data_frames"] = self.normal_data_count
+            self._refresh_impact_status()
+            self._maybe_baseline(packet)
+        else:
+            self._maybe_baseline(packet)
+
+    def begin_attack(self, timestamp):
+        if not self.baseline:
+            if self.sources.get("radio", {}).get("count", 0) > 0:
+                normal_ap = self.aps.get(self.normal_bssid) if self.normal_bssid else (next(iter(self.aps.values()), None))
+                if not self.authorized_bssids:
+                    for b in self.aps:
+                        self.authorized_bssids.add(b)
+                        oui = _mac_oui(b)
+                        if oui:
+                            self.authorized_ouis.add(oui)
+                self.baseline = {
+                    "time": timestamp,
+                    "ref": self.frames[-1]["id"] if self.frames else None,
+                    "normal_bssid": self.normal_bssid or (normal_ap["bssid"] if normal_ap else None),
+                    "normal_ssid": normal_ap.get("ssid", "") if normal_ap else "",
+                    "normal_channel": normal_ap.get("channel") if normal_ap else self.attack_channel,
+                    "ap_count": len(self.aps),
+                    "authorized_bssids": sorted(self.authorized_bssids),
+                    "authorized_ouis": sorted(self.authorized_ouis),
+                    "pps": self.bins[-1]["count"] if self.bins else 0,
+                    "rtt_ms": self.impact.get("ping_rtt_ms"),
+                    "counts": dict(self.counts),
+                }
+            else:
+                raise RuntimeError("먼저 무선 캡처 정상 기준을 확보하세요.")
+        if not self.attack_at:
+            self.attack_at = timestamp
+        self._refresh_impact_status()
+
+    def _build_live_findings(self, metrics):
+        findings = []
+        for base, members in sorted(self._numeric_groups.items(), key=lambda kv: -len(kv[1])):
+            if len(members) < BEACON_FLOOD_MIN:
+                continue
+            member_aps = [self.aps[b] for b in members if b in self.aps]
+            channels = sorted({ap["channel"] for ap in member_aps if ap.get("channel") is not None})
+            samples = sorted({ap["ssid"] for ap in member_aps if ap.get("ssid")})[:5]
+            findings.append({
+                "type": "Beacon Flood",
+                "pattern": "numeric-ssid-group",
+                "severity": "HIGH",
+                "ssid": f"{base}* ({len(members)}개)",
+                "suspect_bssid": sorted(b.upper() for b in members)[0],
+                "channel": channels[0] if channels else None,
+                "count": len(members),
+                "base": base,
+                "samples": samples,
+                "score": round(min(1.0, len(members) / 20.0 + 0.5), 3),
+                "ref": member_aps[-1]["ref"] if member_aps else "",
+            })
+        if len(self._burst_bssids) >= BEACON_FLOOD_MIN:
+            burst_aps = [self.aps[b] for b in self._burst_bssids if b in self.aps]
+            samples = sorted({ap["ssid"] or "<hidden>" for ap in burst_aps})[:5]
+            findings.append({
+                "type": "Beacon Flood",
+                "pattern": "burst-new-bssid",
+                "severity": "HIGH",
+                "ssid": f"(비숫자·랜덤 SSID {len(self._burst_bssids)}개)",
+                "suspect_bssid": sorted(b.upper() for b in self._burst_bssids)[0],
+                "channel": burst_aps[0].get("channel") if burst_aps else None,
+                "count": len(self._burst_bssids),
+                "base": "",
+                "samples": samples,
+                "peak_pps": metrics["peak_pps"],
+                "peak_new_bssids": metrics["peak_new_bssids"],
+                "ie_similarity": metrics["ie_dominant_ratio"],
+                "score": round(min(1.0, len(self._burst_bssids) / 20.0 + 0.5), 3),
+                "ref": burst_aps[-1]["ref"] if burst_aps else "",
+            })
+        return findings
+
+    def snapshot(self):
+        if self.baseline and not self.attack_at:
+            self.baseline["ap_count"] = len(self.aps)
+            self.baseline["authorized_bssids"] = sorted(self.authorized_bssids)
+            self.baseline["authorized_ouis"] = sorted(self.authorized_ouis)
+            self.baseline["counts"] = dict(self.counts)
+            if self.impact.get("ping_rtt_ms") is not None:
+                self.baseline["rtt_ms"] = self.impact["ping_rtt_ms"]
+
+        counts = [b["count"] for b in self.bins]
+        new_counts = [b["new_bssids"] for b in self.bins]
+        total_in_window = sum(counts)
+        total_beacons = total_in_window + self.outside_window
+        fp_counts = Counter(ap["ie_fingerprint"] for ap in self.aps.values() if ap.get("ie_fingerprint"))
+        dom_cnt = fp_counts.most_common(1)[0][1] if fp_counts else 0
+        dom_ratio = round(dom_cnt / len(self.aps), 3) if self.aps else 0.0
+        s4_groups = [
+            {"base": base, "count": len(members)}
+            for base, members in sorted(self._numeric_groups.items(), key=lambda kv: -len(kv[1]))
+            if len(members) >= BEACON_FLOOD_MIN
+        ]
+        metrics = {
+            "total_beacons": total_beacons,
+            "unique_bssids": len(self.aps),
+            "current_pps": counts[-1] if counts else 0,
+            "peak_pps": max(counts, default=0),
+            "avg_pps": round(total_in_window / len(self.bins), 1) if self.bins else 0.0,
+            "peak_new_bssids": max(new_counts, default=0),
+            "ie_dominant_count": dom_cnt,
+            "ie_dominant_ratio": dom_ratio,
+            "authorized_bssid_count": len(self.authorized_bssids),
+            "unauthorized_bssid_count": len(self.unauthorized_bssids),
+            "unauthorized_oui_count": len(self._oui_bssids),
+            "laa_bssid_count": len(self.laa_bssids),
+            "s4_group_count": len(s4_groups),
+            "s4_burst_detected": len(self._burst_bssids) >= BEACON_FLOOD_MIN,
+        }
+        findings = self._build_live_findings(metrics)
+        unauthorized_ouis = [
+            {
+                "oui": oui.upper(),
+                "count": len(bset),
+                "is_laa": _mac_is_laa(oui + ":00:00:00"),
+                "authorized": oui in self.authorized_ouis,
+            }
+            for oui, bset in sorted(self._oui_bssids.items(), key=lambda kv: -len(kv[1]))[:12]
+        ]
+        defense_snap = {
+            **deepcopy(self.defense),
+            "observed_normal_channel": self.observed_normal_channel,
+            "channel_hop_verified": self.channel_hop_verified,
+            "channel_hop_ref": self.channel_hop_ref,
+            "suppressed_beacons": self.suppressed_beacons,
+            "allowed_beacons": self.allowed_beacons,
+            "quarantined_bssid_count": len(self.quarantined_bssids),
+            "wips_mitigated": self.wips_mitigated,
+            "wips_mitigated_at": self.wips_mitigated_at,
+            "wips_mitigated_ref": self.wips_mitigated_ref,
+            "wips_mitigated_reason": self.wips_mitigated_reason,
+            "wips_alerts": list(self.wips_alerts),
+        }
+        self._refresh_impact_status()
+        timeline = {
+            "start_ms": self.timeline_start_ms,
+            "outside_window": self.outside_window,
+            "bins": deepcopy(self.bins),
+            "metrics": metrics,
+        } if self.bins else None
+        return {
+            "kind": "beacon-flood",
+            "devices": deepcopy(self.devices),
+            "normal_bssid": self.normal_bssid,
+            "baseline": deepcopy(self.baseline),
+            "attack_at": self.attack_at,
+            "aps": list(deepcopy(self.aps).values()),
+            "authorized_bssids": sorted(self.authorized_bssids),
+            "authorized_ouis": sorted(o.upper() for o in self.authorized_ouis),
+            "unauthorized_ouis": unauthorized_ouis,
+            "laa_bssid_count": len(self.laa_bssids),
+            "s4_groups": s4_groups,
+            "findings": findings,
+            "metrics": metrics,
+            "beacon_timeline": timeline,
+            "defense": defense_snap,
+            "impact": deepcopy(self.impact),
+            "counts": dict(self.counts),
+            "post_counts": dict(self.post_counts),
+            "sources": deepcopy(self.sources),
+            "frames": list(self.frames),
+            "events": list(self.events),
+            "reference_frames": list(self.event_frames.values()),
+            "visible_frame_limit": self.frames.maxlen,
+            "limits": [
+                "Beacon은 비인증 브로드캐스트 관리 프레임이므로 공중 송출 자체를 단말이 원격 중단시킬 수 없으며, WIDS/WIPS 탐지·허용 목록 필터링·단말 BSSID 고정·RRM 회피 채널 전환으로 피해를 완화합니다.",
+                "정상 밀집 환경에서도 높은 PPS가 관측될 수 있으므로 기준선 대비 급증·신규 BSSID 집중·IE 지문 일치율·비인가 OUI/LAA를 함께 대조합니다.",
             ],
         }

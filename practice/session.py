@@ -20,11 +20,16 @@ import threading
 import time
 
 from practice.arp_network import ARP_BPF_FILTER, ArpNetwork, CLIENT_GATEWAY, CLIENT_IP, SERVER_IP
+from practice.beacon_lab import (
+    BeaconVirtualLab,
+    DEFAULT_CLEAN_CHANNEL as DEFAULT_BEACON_CLEAN_CHANNEL,
+    DEFAULT_ESSID as DEFAULT_BEACON_ESSID,
+)
 from practice.devices import DevicePool
 from practice.evil_lab import EvilVirtualLab, hwsim_available
 from practice.karma_lab import DEFAULT_PNL_SSIDS, KarmaVirtualLab, make_probe_test_ssids, send_scapy_probe_requests
 from practice.wps_lab import DEFAULT_ESSID as DEFAULT_WPS_ESSID, DEFAULT_LAB_PIN as DEFAULT_WPS_PIN, WpsVirtualLab
-from practice.packets import ARP_FIELDS, ARP_REQUIRED, ArpEvidence, Evidence, FIELDS, KarmaEvidence, REQUIRED, WpsEvidence, decode
+from practice.packets import ARP_FIELDS, ARP_REQUIRED, ArpEvidence, BeaconEvidence, Evidence, FIELDS, KarmaEvidence, REQUIRED, WpsEvidence, decode
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENARIOS = {
@@ -49,6 +54,8 @@ class Session:
         self.queue = queue.Queue(maxsize=20000)
         if scenario == "arp-spoofing":
             self.evidence = ArpEvidence(started=now())
+        elif scenario == "beacon-flood":
+            self.evidence = BeaconEvidence(started=now())
         elif scenario == "karma":
             self.evidence = KarmaEvidence(started=now())
         elif scenario == "wps":
@@ -56,9 +63,12 @@ class Session:
         else:
             self.evidence = Evidence(started=now())
         self.arp_net = None
+        self.beacon_lab = None
         self.evil_lab = None
         self.karma_lab = None
         self.wps_lab = None
+        self._last_beacon_impact = 0.0
+        self.beacon_clean_channel = int(os.environ.get("BF_CLEAN_CHANNEL", str(DEFAULT_BEACON_CLEAN_CHANNEL)))
         self.virtual = False
         self.nat_enabled = True
         self.processes, self.logs, self.ready = {}, {}, {}
@@ -74,6 +84,28 @@ class Session:
         self.available_fields = set()
         self.saved_forward = None
         self.cleanup_complete = False
+        self._capture_seq = {}
+        self._pending_wpa3_fallback = False
+        raw_pmf = os.environ.get("LAB_PMF", "0").strip()
+        raw_wpa3 = os.environ.get("LAB_WPA3", "0").strip().lower()
+        self.evil_wpa3_mode = raw_wpa3 if raw_wpa3 in ("0", "1", "transition") else "0"
+        self.evil_pmf_mode = 2 if self.evil_wpa3_mode == "1" else (int(raw_pmf) if raw_pmf in ("0", "1", "2") else 0)
+        self.evil_allow_open_roam = os.environ.get("LAB_ALLOW_OPEN_ROAM", "1").strip().lower() not in ("0", "false", "no", "off")
+        if scenario == "evil-twin":
+            self._sync_evil_defense_state()
+
+    def _sync_evil_defense_state(self):
+        if self.scenario != "evil-twin":
+            return
+        eff_pmf = 2 if self.evil_wpa3_mode == "1" else self.evil_pmf_mode
+        self.evidence.set_defense(
+            pmf_mode=eff_pmf,
+            pmf_required=eff_pmf == 2,
+            wpa3_enabled=self.evil_wpa3_mode == "1",
+            wpa3_mode=self.evil_wpa3_mode,
+            allow_open_roam=self.evil_allow_open_roam,
+            open_roam_blocked=not self.evil_allow_open_roam,
+        )
 
     def put(self, item):
         try:
@@ -104,10 +136,16 @@ class Session:
         finally:
             proc.stdout.close()
 
-    def capture(self, source, interface, *, netns=None, bpf_filter=None):
+    def capture(self, source, interface, *, netns=None, bpf_filter=None, allow_rotate=False):
         filename = f"{source}.pcapng"
         if (self.output / "private" / filename).exists():
-            raise RuntimeError(f"기존 증거 파일을 덮어쓰지 않습니다: {filename}")
+            if not allow_rotate:
+                raise RuntimeError(f"기존 증거 파일을 덮어쓰지 않습니다: {filename}")
+            seq = self._capture_seq.get(source, 1) + 1
+            while (self.output / "private" / f"{source}-{seq}.pcapng").exists():
+                seq += 1
+            self._capture_seq[source] = seq
+            filename = f"{source}-{seq}.pcapng"
         argv = ["ip", "netns", "exec", netns] if netns else []
         argv.extend(["tshark", "-n", "-l", "-i", interface])
         if bpf_filter:
@@ -135,11 +173,14 @@ class Session:
     def ap(self, role, fake=False):
         device = self.roles[role]
         prefix = "192.168.60" if fake else "192.168.50"
+        eff_pmf = 2 if self.evil_wpa3_mode == "1" else self.evil_pmf_mode
         env = dict(os.environ, LAB_IFACE=device.name, LAB_CHANNEL=str(self.channel), LAB_UPLINK=self.uplink,
                    LAB_NAT="1" if self.nat_enabled else "0",
                    LAB_WORKDIR=str(self.output / "private" / role),
                    LAB_LOCK_FILE=f"/run/lock/wfsat-ap-{device.name}.lock",
                    LAB_ESSID=os.environ.get("LAB_ESSID", "test_lab"), LAB_OPEN="1" if fake else "0",
+                   LAB_PMF="0" if fake else str(eff_pmf),
+                   LAB_WPA3="0" if fake else str(self.evil_wpa3_mode),
                    LAB_AP_IP=f"{prefix}.1", LAB_NET=f"{prefix}.0", LAB_DHCP_START=f"{prefix}.50",
                    LAB_DHCP_END=f"{prefix}.150", LAB_WRITE_CONFIG="0")
         proc = self.launch(role, ["bash", "evil_twin/lab_victim_ap.sh", "--session", device.name], env, stream=True)
@@ -189,6 +230,7 @@ class Session:
         uplinks = self.pool.hw.uplinks()
         self.uplink = os.environ.get("LAB_UPLINK") or next(iter(sorted(uplinks)), "")
         use_virtual_evil = False
+        use_virtual_beacon = False
         use_virtual_karma = False
         use_virtual_wps = False
         if self.scenario == "evil-twin":
@@ -207,6 +249,24 @@ class Session:
                     )
                     if idle_count < len(SCENARIOS["evil-twin"]) and hwsim_available():
                         use_virtual_evil = True
+                except (RuntimeError, OSError, ValueError):
+                    pass
+        elif self.scenario == "beacon-flood":
+            mode = os.environ.get("WFSAT_BEACON_VIRTUAL", "auto").strip().lower()
+            if mode in ("1", "true", "yes", "on"):
+                use_virtual_beacon = True
+            elif mode == "auto":
+                try:
+                    existing = self.pool.hw.devices()
+                    excluded_phy = {d.phy for d in existing if d.name in uplinks}
+                    counts = {d.phy: sum(x.phy == d.phy for x in existing) for d in existing}
+                    idle_count = sum(
+                        1 for d in existing
+                        if d.phy not in excluded_phy and d.mode in ("managed", "monitor")
+                        and counts[d.phy] == 1 and not any(a.get("scope") == "global" for a in d.addresses or [])
+                    )
+                    if idle_count < len(SCENARIOS["beacon-flood"]) and hwsim_available():
+                        use_virtual_beacon = True
                 except (RuntimeError, OSError, ValueError):
                     pass
         elif self.scenario == "karma":
@@ -255,8 +315,20 @@ class Session:
                 channel=self.channel,
                 essid=os.environ.get("LAB_ESSID", "test_lab"),
                 passphrase=os.environ.get("LAB_PASS", "labpass123"),
+                allow_open_roam=self.evil_allow_open_roam,
+                pmf_mode=self.evil_pmf_mode,
+                wpa3_mode=self.evil_wpa3_mode,
             )
             self.evil_lab.create()
+        elif use_virtual_beacon:
+            self.virtual = True
+            self.nat_enabled = False
+            self.beacon_lab = BeaconVirtualLab(
+                channel=self.channel,
+                clean_channel=self.beacon_clean_channel,
+                essid=os.environ.get("BF_NORMAL_ESSID", DEFAULT_BEACON_ESSID),
+            )
+            self.beacon_lab.create()
         elif use_virtual_karma:
             self.virtual = True
             if self.uplink not in uplinks or not shutil.which("iptables"):
@@ -286,6 +358,8 @@ class Session:
         only_names = (
             [self.evil_lab.roles[r]["name"] for r in SCENARIOS["evil-twin"]]
             if self.evil_lab is not None else
+            [self.beacon_lab.roles[r]["name"] for r in SCENARIOS["beacon-flood"]]
+            if self.beacon_lab is not None else
             [self.karma_lab.roles[r]["name"] for r in SCENARIOS["karma"]]
             if self.karma_lab is not None else
             [self.wps_lab.roles[r]["name"] for r in SCENARIOS["wps"]]
@@ -310,6 +384,37 @@ class Session:
                     "command": f"ip netns exec {self.evil_lab.victim_ns} wpa_supplicant -i {self.evil_lab.victim_iface} (auto DHCP + ping)",
                 })
             self.ready_deadline = time.monotonic() + 20
+        elif self.scenario == "beacon-flood":
+            clean_ch = self.beacon_clean_channel if self.beacon_clean_channel != self.channel else (1 if self.channel == 11 else 11)
+            self.evidence.attack_channel = self.channel
+            self.evidence.clean_channel = clean_ch
+            self.evidence.defense["attack_channel"] = self.channel
+            self.evidence.defense["clean_channel"] = clean_ch
+            self.evidence.defense["normal_channel"] = self.channel
+            if self.beacon_lab is not None:
+                self.evidence.normal_bssid = self.beacon_lab.normal_ap_mac
+                self.evidence.authorized_bssids.add(self.beacon_lab.normal_ap_mac)
+                self.evidence.require_normal_ap = True
+                self.evidence.devices = self.beacon_lab.device_info()
+                self.beacon_lab.start_normal_ap(self.output / "private" / "normal_ap", channel=self.channel)
+                self.capture("normal", self.beacon_lab.roles["normal_ap"]["name"], allow_rotate=True)
+                self.beacon_lab.start_victim(self.output / "private" / "victim")
+                self.commands.append({
+                    "name": "virtual-normal-ap",
+                    "time": now(),
+                    "command": f"hostapd {self.beacon_lab.roles['normal_ap']['name']} (SSID={self.beacon_lab.essid}, CH={self.channel})",
+                })
+                self.commands.append({
+                    "name": "virtual-victim",
+                    "time": now(),
+                    "command": f"ip netns exec {self.beacon_lab.victim_ns} wpa_supplicant -i {self.beacon_lab.victim_iface} (RTT + scan clutter monitor)",
+                })
+            else:
+                self.evidence.require_normal_ap = False
+                self.evidence.devices = {
+                    role: {"iface": dev.name, "phy": dev.phy, "mac": dev.mac.lower()}
+                    for role, dev in self.roles.items()
+                }
         elif self.scenario == "karma":
             for binary in ("airbase-ng", "dnsmasq"):
                 if not shutil.which(binary):
@@ -480,6 +585,69 @@ class Session:
         if not ok:
             self.warnings.append(detail)
 
+    def _reconfigure_evil_ap_defense(self, *, pmf_mode=None, wpa3_mode=None, action_name="defend-pmf"):
+        if pmf_mode is not None:
+            self.evil_pmf_mode = int(pmf_mode) if int(pmf_mode) in (0, 1, 2) else 0
+        if wpa3_mode is not None:
+            self.evil_wpa3_mode = str(wpa3_mode) if str(wpa3_mode) in ("0", "1", "transition") else "0"
+        if self.evil_wpa3_mode == "1":
+            self.evil_pmf_mode = 2
+        self._pending_wpa3_fallback = (self.evil_wpa3_mode == "1")
+        self._sync_evil_defense_state()
+
+        self.stop_process("capture-normal")
+        self.stop_process("normal_ap")
+        self.ready.pop("normal_ap", None)
+        if "normal_ap" in self.roles:
+            self.pool.prepare("normal_ap", "managed", self.channel)
+            self.ap("normal_ap", fake=False)
+            self.ready_deadline = time.monotonic() + 25
+        if self.evil_lab is not None:
+            ok, detail = self.evil_lab.reconfigure_victim(
+                pmf_mode=self.evil_pmf_mode,
+                wpa3_mode=self.evil_wpa3_mode,
+            )
+            if not ok:
+                self.warnings.append(detail)
+        label = (
+            "WPA3-SAE + PMF(802.11w) Required"
+            if self.evil_wpa3_mode == "1"
+            else ("WPA2-PSK-SHA256 + PMF(802.11w) Required" if self.evil_pmf_mode == 2 else "WPA2-PSK (PMF 해제)")
+        )
+        self.commands.append({
+            "name": action_name,
+            "time": now(),
+            "command": f"normal_ap + victim reconfigure → {label}",
+        })
+
+    def _run_evil_defend_pmf(self):
+        currently_pmf = self.evil_pmf_mode == 2 or self.evil_wpa3_mode == "1"
+        if currently_pmf:
+            self._reconfigure_evil_ap_defense(pmf_mode=0, wpa3_mode="0", action_name="defend-pmf")
+        else:
+            self._reconfigure_evil_ap_defense(pmf_mode=2, wpa3_mode="0", action_name="defend-pmf")
+
+    def _run_evil_defend_wpa3(self):
+        if self.evil_wpa3_mode == "1":
+            self._reconfigure_evil_ap_defense(pmf_mode=0, wpa3_mode="0", action_name="defend-wpa3")
+        else:
+            self._reconfigure_evil_ap_defense(pmf_mode=2, wpa3_mode="1", action_name="defend-wpa3")
+
+    def _run_evil_block_open(self):
+        if self.evil_lab is None:
+            self.warnings.append("실기 단말의 개방형(OPEN) 자동 연결 차단은 기기 Wi-Fi 설정에서 '자동 연결 해제'로 적용하세요.")
+            return
+        self.evil_allow_open_roam = not self.evil_allow_open_roam
+        ok, detail = self.evil_lab.reconfigure_victim(allow_open_roam=self.evil_allow_open_roam)
+        self._sync_evil_defense_state()
+        self.commands.append({
+            "name": "block-open",
+            "time": now(),
+            "command": f"victim-open-roam ({'blocked' if not self.evil_allow_open_roam else 'allowed'})",
+        })
+        if not ok:
+            self.warnings.append(detail)
+
     def _run_karma_probe_test(self):
         ssids = make_probe_test_ssids(3)
         self.commands.append({
@@ -495,6 +663,89 @@ class Session:
             if not ok:
                 self.warnings.append(f"통제 Probe 송출 주의: {detail}")
         threading.Thread(target=_worker, daemon=True).start()
+
+    def start_beacon_lab_exercise(self):
+        env = dict(
+            os.environ,
+            interface=self.roles["transmitter"].name,
+            WFSAT_SESSION_ID=self.output.name,
+            WFSAT_LOG_DIR=str(self.output / "private" / "legacy"),
+            BF_CHANNEL=str(self.channel),
+        )
+        self.launch("other-attack", ["bash", SCRIPTS["beacon-flood"]], env)
+        self.attack_status = "running"
+
+    def _execute_beacon_wips_containment(self, ref=None, reason=""):
+        if self.attack_status in ("starting", "running"):
+            self.stop_process("other-attack")
+            self.attack_status = "stopped"
+        self.evidence.record_wips_mitigation(now(), reason=reason, ref=ref)
+        self.commands.append({
+            "name": "wips-mitigate",
+            "time": now(),
+            "command": f"wips-auto-contain → {reason or 'Beacon Rate-Limit / S4 임계 초과'} (송출 억제 완료)",
+        })
+
+    def _run_beacon_defend_allowlist(self):
+        new_enabled = not bool(self.evidence.defense.get("allowlist_enabled"))
+        pinned = False
+        if self.beacon_lab is not None:
+            ok, detail = self.beacon_lab.set_client_bssid_pin(new_enabled)
+            pinned = new_enabled and ok
+            self.evidence.devices = self.beacon_lab.device_info()
+            if not ok:
+                self.warnings.append(detail)
+        self.evidence.set_defense(allowlist_enabled=new_enabled, client_bssid_pinned=pinned)
+        self.commands.append({
+            "name": "defend-allowlist",
+            "time": now(),
+            "command": f"wids-allowlist + client-bssid-pin ({'enabled' if new_enabled else 'disabled'})",
+        })
+
+    def _run_beacon_defend_ratelimit(self):
+        new_enabled = not bool(self.evidence.defense.get("ratelimit_enabled"))
+        self.evidence.set_defense(ratelimit_enabled=new_enabled)
+        self.commands.append({
+            "name": "defend-ratelimit",
+            "time": now(),
+            "command": f"wips-beacon-ratelimit ({'enabled' if new_enabled else 'disabled'} · max {self.evidence.defense.get('ratelimit_pps', 30)} PPS)",
+        })
+        should, ref, reason = self.evidence.wips_should_contain()
+        if should and self.attack_status in ("starting", "running"):
+            self._execute_beacon_wips_containment(ref=ref, reason=reason)
+
+    def _run_beacon_defend_channel(self):
+        new_enabled = not bool(self.evidence.defense.get("channel_hop_enabled"))
+        attack_ch = int(self.evidence.defense.get("attack_channel", getattr(self, "channel", 6)))
+        clean_ch = int(self.evidence.defense.get("clean_channel", self.beacon_clean_channel))
+        target_ch = clean_ch if new_enabled else attack_ch
+        if self.beacon_lab is None:
+            self.evidence.set_defense(channel_hop_enabled=new_enabled, normal_channel=target_ch)
+            self.warnings.append(
+                f"실기 환경에서는 공유기/AP 관리 페이지 또는 'hostapd_cli chan_switch'로 정상 AP 채널을 CH {target_ch}로 전환하세요."
+            )
+            self.commands.append({
+                "name": "defend-channel",
+                "time": now(),
+                "command": f"rrm-channel-policy (CH {target_ch} · 실기 AP 수동 전환 안내)",
+            })
+            return
+        self.evidence.set_defense(channel_hop_enabled=new_enabled, normal_channel=target_ch)
+        ok, detail = self.beacon_lab.switch_clean_channel(target_ch)
+        self.evidence.devices = self.beacon_lab.device_info()
+        if ok:
+            self.stop_process("capture-normal")
+            try:
+                self.capture("normal", self.beacon_lab.roles["normal_ap"]["name"], allow_rotate=True)
+            except RuntimeError:
+                pass
+        else:
+            self.warnings.append(detail)
+        self.commands.append({
+            "name": "defend-channel",
+            "time": now(),
+            "command": f"rrm-channel-switch → CH {target_ch} ({detail})",
+        })
 
     def _iface_has_ipv4(self, iface):
         if not Path(f"/sys/class/net/{iface}").exists():
@@ -541,12 +792,42 @@ class Session:
             if self.scenario != "wps":
                 raise RuntimeError("WPS 잠금 방어 적용은 WPS 시나리오에서만 지원합니다.")
             self._run_wps_lock()
+        elif action == "defend-pmf":
+            if self.scenario != "evil-twin":
+                raise RuntimeError("PMF(802.11w) 방어 적용은 Evil Twin 시나리오에서만 지원합니다.")
+            self._run_evil_defend_pmf()
+        elif action == "defend-wpa3":
+            if self.scenario != "evil-twin":
+                raise RuntimeError("WPA3-SAE 방어 적용은 Evil Twin 시나리오에서만 지원합니다.")
+            self._run_evil_defend_wpa3()
+        elif action == "block-open":
+            if self.scenario != "evil-twin":
+                raise RuntimeError("Open 로밍 차단 방어는 Evil Twin 시나리오에서만 지원합니다.")
+            self._run_evil_block_open()
+        elif action == "defend-allowlist":
+            if self.scenario != "beacon-flood":
+                raise RuntimeError("인가 BSSID/OUI 허용 목록 방어는 Beacon Flood 시나리오에서만 지원합니다.")
+            self._run_beacon_defend_allowlist()
+        elif action == "defend-ratelimit":
+            if self.scenario != "beacon-flood":
+                raise RuntimeError("WIDS/WIPS Beacon Rate-Limit 방어는 Beacon Flood 시나리오에서만 지원합니다.")
+            self._run_beacon_defend_ratelimit()
+        elif action == "defend-channel":
+            if self.scenario != "beacon-flood":
+                raise RuntimeError("RRM 회피 채널 전환 방어는 Beacon Flood 시나리오에서만 지원합니다.")
+            self._run_beacon_defend_channel()
         elif action == "attack":
             if self.scenario == "arp-spoofing":
                 if self.attack_status in ("starting", "running"):
                     raise RuntimeError("이미 실습 작업이 실행 중입니다.")
                 self.evidence.begin_attack(now())
                 self.start_arp_lab_exercise()
+                return
+            if self.scenario == "beacon-flood":
+                if self.attack_status in ("starting", "running"):
+                    raise RuntimeError("이미 Beacon Flood 송출이 실행 중입니다.")
+                self.evidence.begin_attack(now())
+                self.start_beacon_lab_exercise()
                 return
             if self.scenario == "karma":
                 if self.attack_status in ("starting", "running"):
@@ -565,8 +846,6 @@ class Session:
             radio = self.evidence.sources.get("radio", {})
             if now() - radio.get("last", 0) > 10000:
                 raise RuntimeError("무선 캡처 수신이 없거나 오래됐습니다. 공격을 시작하지 않습니다.")
-            if self.evidence.attack_at:
-                raise RuntimeError("이 세션의 공격 구간은 이미 시작됐습니다. 원본 보존을 위해 전체 종료 후 새 실습을 시작하세요.")
             self.evidence.begin_attack(now())
             self.ap("fake_ap", fake=True)
             self.attack_status = "starting"
@@ -587,16 +866,24 @@ class Session:
                 return
             self.ready[role] = bssid
             if role == "normal_ap":
+                self._pending_wpa3_fallback = False
                 self.evidence.normal = bssid.lower()
-                self.capture("normal", self.roles[role].name)
+                self.capture("normal", self.roles[role].name, allow_rotate=True)
             elif role == "fake_ap":
-                self.capture("fake", self.roles[role].name)
+                self.capture("fake", self.roles[role].name, allow_rotate=True)
                 # Wait for the fake AP's actual Beacon before any deauth transmission.
 
     def publish(self):
         roles = list(self.evidence.devices.values()) if self.scenario == "arp-spoofing" else self.pool.describe()
         if self.evil_lab is not None:
             victim_role = self.evil_lab.victim_role_dict(slot=len(roles) + 1)
+            if victim_role:
+                roles = [*roles, victim_role]
+        elif self.beacon_lab is not None:
+            ap_role = self.beacon_lab.normal_ap_role_dict(slot=len(roles) + 1)
+            if ap_role:
+                roles = [*roles, ap_role]
+            victim_role = self.beacon_lab.victim_role_dict(slot=len(roles) + 1)
             if victim_role:
                 roles = [*roles, victim_role]
         elif self.karma_lab is not None:
@@ -630,7 +917,7 @@ class Session:
             def controls():
                 for line in sys.stdin:
                     action = line.strip()
-                    if action in ("attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "stop"):
+                    if action in ("attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "stop"):
                         self.put(("command", action))
                 self.put(("command", "stop"))  # bridge exit / broken control pipe
             threading.Thread(target=controls, daemon=True).start()
@@ -650,6 +937,15 @@ class Session:
                         self.pool.verify()
                     if self.scenario == "wps":
                         self._sync_wps_legacy_events()
+                    if self.scenario == "beacon-flood":
+                        if self.beacon_lab is not None and (last - self._last_beacon_impact) >= 3.0:
+                            self._last_beacon_impact = last
+                            impact = self.beacon_lab.measure_impact()
+                            if impact:
+                                self.evidence.update_impact(impact)
+                        should_wips, wips_ref, wips_reason = self.evidence.wips_should_contain()
+                        if should_wips and self.attack_status in ("starting", "running"):
+                            self._execute_beacon_wips_containment(ref=wips_ref, reason=wips_reason)
                     if (self.scenario == "karma" and self.attack_status == "running"
                             and "karma_ap" not in self.capture_started and self._iface_has_ipv4("at0")):
                         try:
@@ -658,8 +954,16 @@ class Session:
                             pass
                     for name, proc in list(self.processes.items()):
                         if proc.poll() is not None:
+                            if name == "normal_ap" and self._pending_wpa3_fallback:
+                                self._pending_wpa3_fallback = False
+                                self.processes.pop(name, None)
+                                self.warnings.append(
+                                    "현재 hostapd/드라이버가 WPA3-SAE를 지원하지 않아 WPA2-PSK-SHA256 + PMF(802.11w) Required로 자동 전환했습니다."
+                                )
+                                self._reconfigure_evil_ap_defense(pmf_mode=2, wpa3_mode="0", action_name="defend-pmf")
+                                continue
                             if name == "other-attack" and proc.returncode == 0:
-                                if self.scenario in ("arp-spoofing", "karma", "wps"):
+                                if self.scenario in ("arp-spoofing", "beacon-flood", "karma", "wps"):
                                     self.processes.pop(name, None)
                                     self.attack_status = "stopped"
                                     continue
@@ -743,6 +1047,9 @@ class Session:
         before_cleanup = len(self.errors)
         if self.evil_lab is not None:
             self.evil_lab.stop_victim()
+        if self.beacon_lab is not None:
+            self.beacon_lab.stop_victim()
+            self.beacon_lab.stop_normal_ap()
         if self.karma_lab is not None:
             self.karma_lab.stop_victim()
         if self.wps_lab is not None:
@@ -752,6 +1059,8 @@ class Session:
         self.errors.extend(self.pool.restore())
         if self.evil_lab is not None:
             self.errors.extend(self.evil_lab.close())
+        if self.beacon_lab is not None:
+            self.errors.extend(self.beacon_lab.close())
         if self.karma_lab is not None:
             self.errors.extend(self.karma_lab.close())
         if self.wps_lab is not None:

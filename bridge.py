@@ -354,7 +354,13 @@ def _latest_scenario_capture(scenario):
             files = meta.get("files") or []
             if "radio.pcapng" in files or meta.get("status") in ("running", "finished"):
                 return os.path.join(os.path.dirname(meta_path), "private", "radio.pcapng")
-    if scenario == "karma":
+    if scenario == "beacon-flood":
+        cli_live = read_cli_beacon_live()
+        if isinstance(cli_live, dict) and cli_live.get("id"):
+            cli_pcap = os.path.join(LOG_DIR, "practice", cli_live["id"], "private", "radio.pcapng")
+            if os.path.isfile(cli_pcap):
+                return cli_pcap
+    elif scenario == "karma":
         cli_live = read_cli_karma_live()
         if isinstance(cli_live, dict) and cli_live.get("id"):
             cli_pcap = os.path.join(LOG_DIR, "practice", cli_live["id"], "private", "radio.pcapng")
@@ -390,8 +396,8 @@ def run_command(cmd, *, scenario=None):
         return {"ok": False, "command": cmd, "error": "빈 명령입니다."}
     if cmd.startswith("session "):
         tokens = cmd.split()
-        if len(tokens) != 2 or tokens[1] not in ("start", "attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "stop"):
-            return {"ok": False, "error": "session start|attack|stop-attack|probe-test|pin-test|lock-wps|stop 만 지원합니다."}
+        if len(tokens) != 2 or tokens[1] not in ("start", "attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "stop"):
+            return {"ok": False, "error": "session start|attack|stop-attack|probe-test|pin-test|lock-wps|defend-pmf|defend-wpa3|block-open|defend-allowlist|defend-ratelimit|defend-channel|stop 만 지원합니다."}
         return practice_command(tokens[1], scenario)
     cmd = _resolve_alias(cmd)  # 별칭(scan/attack/…)을 실제 명령으로 변환
     for ch in _FORBIDDEN_CHARS:
@@ -419,7 +425,7 @@ def run_command(cmd, *, scenario=None):
     if tuple(tokens) in starters:
         if scenario != starters[tuple(tokens)]:
             return {"ok": False, "error": "명령과 선택한 실습이 다릅니다."}
-        if scenario in ("arp-spoofing", "karma", "wps") and _PRACTICE is not None and _PRACTICE.active() and _PRACTICE.scenario == scenario:
+        if scenario in ("arp-spoofing", "beacon-flood", "karma", "wps") and _PRACTICE is not None and _PRACTICE.active() and _PRACTICE.scenario == scenario:
             return practice_command("attack", scenario)
         return practice_command("start", scenario)
     if scenario == "evil-twin" and tokens == ["bash", "evil_twin/lab_victim_ap.sh"]:
@@ -685,6 +691,21 @@ def read_cli_wps_live():
     return data
 
 
+def read_cli_beacon_live():
+    path = os.path.join(LOG_DIR, "scenarios", "beacon-flood", "beacon_live.json")
+    data = _read_json_file(path)
+    if not isinstance(data, dict) or data.get("scenario") != "beacon-flood":
+        return None
+    if data.get("active") and not _pid_alive(data.get("pid")):
+        data = dict(data)
+        data["active"] = False
+        data["status"] = "failed"
+        errors = list(data.get("errors") or [])
+        errors.append("CLI 가상 Beacon Flood 프로세스가 정리 없이 종료됐습니다. 'sudo python3 -m practice.beacon_lab --cleanup'으로 상태를 확인하세요.")
+        data["errors"] = errors
+    return data
+
+
 def wps_practice_live_data(session):
     """Project live WPS packet session into summary, events, and S6 detections."""
     evidence = session.get("evidence") or {}
@@ -919,7 +940,7 @@ def arp_practice_live_data(session, cli_summary=None):
 
 
 def beacon_practice_live_data(session):
-    """Project live Beacon Flood session status & events while keeping offline detect.json."""
+    """Project live Beacon Flood session status, streaming S4/OUI detections, and defense telemetry."""
     evidence = session.get("evidence") or {}
     attack_status = session.get("attack_status", "idle")
     roles = session.get("roles") or []
@@ -927,17 +948,34 @@ def beacon_practice_live_data(session):
     radio_iface = next((role.get("name") for role in roles if role.get("role") == "radio"), None)
     iface_label = f"{tx_iface} / {radio_iface}" if tx_iface and radio_iface else (tx_iface or radio_iface)
     aps = evidence.get("aps") or []
-    channel = next((ap.get("channel") for ap in aps if ap.get("channel") is not None), None)
+    metrics = evidence.get("metrics") or {}
+    defense = evidence.get("defense") or {}
+    findings = evidence.get("findings") or []
+    channel = (
+        defense.get("observed_normal_channel")
+        or next((ap.get("channel") for ap in aps if ap.get("channel") is not None), None)
+    )
+    active_defense_tags = []
+    if defense.get("allowlist_enabled"):
+        active_defense_tags.append("허용목록")
+    if defense.get("ratelimit_enabled"):
+        active_defense_tags.append("WIPS 억제" if defense.get("wips_mitigated") else "Rate-Limit")
+    if defense.get("channel_hop_enabled"):
+        active_defense_tags.append(f"CH {defense.get('clean_channel', 11)} 대피")
+    dos_label = "Beacon Flood" if attack_status == "running" else ("WIPS 억제됨" if defense.get("wips_mitigated") else ("중지됨" if attack_status == "stopped" else "미시작"))
+    if active_defense_tags:
+        dos_label = f"{dos_label} · 방어({', '.join(active_defense_tags)})"
+
     summary = {
         "scenario": "beacon-flood",
         "status": session.get("status") if session.get("status") in ("failed", "finished", "stopping") else attack_status,
-        "essid": f"관측 AP {len(aps)}개" if aps else "Beacon Flood 송출",
-        "bssid": "(beacon flood · 다수)",
+        "essid": f"관측 AP {len(aps)}개 · 최대 {metrics.get('peak_pps', 0)} PPS" if aps else "Beacon Flood 관측",
+        "bssid": evidence.get("normal_bssid") or "(beacon flood · 다수)",
         "channel": channel,
         "interface": iface_label,
-        "dos_method": "Beacon Flood" if attack_status == "running" else ("중지됨" if attack_status == "stopped" else "미시작"),
+        "dos_method": dos_label,
         "elapsed_seconds": max(0, int((session.get("updated", 0) - session.get("started", 0)) / 1000)),
-        "connected_clients": None,
+        "connected_clients": 1 if (evidence.get("impact") or {}).get("client_connected") else None,
         "credentials_captured": None,
     }
     events = [
@@ -948,7 +986,52 @@ def beacon_practice_live_data(session):
         }
         for ev in evidence.get("events", [])
     ]
-    return summary, events
+
+    ap_table = []
+    for ap in sorted(aps, key=lambda x: (not x.get("authorized"), not x.get("s4_beacon_flood"), -(x.get("count") or 0)))[:150]:
+        s4 = bool(ap.get("s4_beacon_flood"))
+        quarantined = bool(ap.get("quarantined"))
+        authorized = bool(ap.get("authorized"))
+        if authorized:
+            status_label = "정상"
+            score = 0.0
+        elif quarantined:
+            status_label = "격리됨 (방어)"
+            score = 0.85 if s4 else 0.55
+        elif s4:
+            status_label = "S4 패턴 관측"
+            score = 0.8
+        else:
+            status_label = "비인가 의심" if evidence.get("attack_at") else "관측"
+            score = 0.35 if evidence.get("attack_at") else 0.0
+        ap_table.append({
+            "ssid": ap.get("ssid") or "<hidden>",
+            "bssid": (ap.get("bssid") or "").upper(),
+            "channel": ap.get("channel"),
+            "rssi": ap.get("rssi"),
+            "enc": ap.get("security") or "OPEN",
+            "status": status_label,
+            "score": score,
+            "signals": {"S4_beacon_flood": s4},
+            "authorized": authorized,
+            "quarantined": quarantined,
+            "oui": (ap.get("oui") or "").upper(),
+            "is_laa": bool(ap.get("is_laa")),
+        })
+
+    timeline = evidence.get("beacon_timeline")
+    detections = {
+        "source": "practice",
+        "ap_table": ap_table,
+        "findings": list(findings),
+        "beacon_timeline": timeline,
+    }
+    if timeline:
+        detections["capture_source"] = {
+            "filename": "radio.pcapng (실시간 스트리밍)",
+            "session_id": session.get("id"),
+        }
+    return summary, events, detections
 
 
 def build_state(scenario=None):
@@ -985,16 +1068,36 @@ def build_state(scenario=None):
             summary, events, detections = arp_practice_live_data(arp_session, cli_summary=read_summary("arp-spoofing"))
             return {"scenario": scenario, "status": arp_session.get("status"), "summary": summary,
                     "events": events, "practice": arp_session, "detections": detections}
-    if show_host and scenario == "beacon-flood" and practice:
-        summary, events = beacon_practice_live_data(practice)
-        return {
-            "scenario": scenario,
-            "status": practice.get("status"),
-            "summary": summary,
-            "events": events,
-            "practice": practice,
-            "detections": read_detections(scenario=scenario, include_association=not REPORT_ONLY),
-        }
+    if show_host and scenario == "beacon-flood":
+        cli_live = read_cli_beacon_live()
+        beacon_session = None
+        if practice and practice.get("active"):
+            beacon_session = practice
+        elif cli_live and cli_live.get("active"):
+            beacon_session = cli_live
+        elif practice and cli_live:
+            beacon_session = practice if practice.get("updated", 0) >= cli_live.get("updated", 0) else cli_live
+        else:
+            beacon_session = practice or cli_live
+        if beacon_session:
+            summary, events, detections = beacon_practice_live_data(beacon_session)
+            offline = read_detections(scenario=scenario, include_association=not REPORT_ONLY)
+            if not detections.get("beacon_timeline") and offline.get("beacon_timeline"):
+                detections["beacon_timeline"] = offline["beacon_timeline"]
+                if offline.get("capture_source"):
+                    detections["capture_source"] = offline["capture_source"]
+            if not detections.get("findings") and offline.get("findings"):
+                detections["findings"] = offline["findings"]
+            if not detections.get("ap_table") and offline.get("ap_table"):
+                detections["ap_table"] = offline["ap_table"]
+            return {
+                "scenario": scenario,
+                "status": beacon_session.get("status"),
+                "summary": summary,
+                "events": events,
+                "practice": beacon_session,
+                "detections": detections,
+            }
     if show_host and scenario == "karma":
         cli_live = read_cli_karma_live()
         karma_session = None
@@ -1137,7 +1240,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < length <= 1024:
                     raise ValueError("invalid request size")
                 payload = json.loads(self.rfile.read(length))
-                if not isinstance(payload, dict) or payload.get("action") not in ("start", "attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "stop"):
+                if not isinstance(payload, dict) or payload.get("action") not in ("start", "attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "stop"):
                     raise ValueError("invalid action")
                 self._send_json(practice_command(payload["action"], payload.get("scenario")))
             except (ValueError, TypeError, OSError) as exc:

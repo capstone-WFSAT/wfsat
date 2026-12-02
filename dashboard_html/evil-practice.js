@@ -2,14 +2,38 @@
 (function (root) {
   "use strict";
   const normalize = (s) => String(s ?? "").replace(/[\u200b\u200c\u200d\u2060\ufeff]/g, "");
+  const flagOn = (v) => ["1", "true", "0x01", "yes"].includes(String(v ?? "").trim().toLowerCase());
+  const formatPmf = (ap) => {
+    if (!ap) return "미관측";
+    const c = flagOn(ap.pmf_capable) ? "1" : ap.pmf_capable ? String(ap.pmf_capable) : "0";
+    const r = flagOn(ap.pmf_required) ? "1" : ap.pmf_required ? String(ap.pmf_required) : "0";
+    return `MFPC=${c} / MFPR=${r}`;
+  };
   function view(session) {
     const e = session?.evidence || {}, normal = e.aps?.find((ap) => ap.bssid === e.normal_bssid);
-    const baseline = e.baseline, client = e.client;
+    const baseline = e.baseline, client = e.client, defense = e.defense || {};
     const others = normal ? (e.aps || []).filter((ap) => ap.bssid !== normal.bssid && normalize(ap.ssid) === normalize(normal.ssid)) : [];
     const links = Object.entries(client?.aps || {}).sort((a, b) => (b[1].data_at || 0) - (a[1].data_at || 0));
     const latestData = links.find(([, link]) => link.data_at && link.data_at > (link.disconnect_at || 0));
     const actual = latestData?.[0];
     const connection = actual ? `데이터 프레임 관측 · ${actual}` : links.some(([, link]) => link.disconnect_at) ? "연결 해제 프레임 관측 · 이후 데이터 경로 미확인" : links.some(([, link]) => link.association_status === 0) ? "연결 수락 응답 관측 · 데이터 미확인" : "—";
+    const observedPmfReq = typeof defense.observed_pmf_required === "boolean"
+      ? defense.observed_pmf_required
+      : (normal ? flagOn(normal.pmf_required) : null);
+    const observedPmfCap = typeof defense.observed_pmf_capable === "boolean"
+      ? defense.observed_pmf_capable
+      : (normal ? flagOn(normal.pmf_capable) : null);
+    const observedWpa3 = typeof defense.observed_wpa3_sae === "boolean"
+      ? defense.observed_wpa3_sae
+      : !!normal?.wpa3_sae;
+    const pmfRequired = observedPmfReq !== null ? observedPmfReq : !!defense.pmf_required;
+    const wpa3Enabled = observedWpa3 || !!defense.wpa3_enabled;
+    const openRoamBlocked = !!defense.open_roam_blocked;
+    const deauthResisted = !!defense.deauth_resisted;
+    const openRoamResisted = !!defense.open_roam_resisted;
+    const akmLabel = defense.observed_akm_label && defense.observed_akm_label !== "—"
+      ? defense.observed_akm_label
+      : (normal?.akm_label && normal.akm_label !== "—" ? normal.akm_label : (wpa3Enabled ? "WPA3-SAE" : pmfRequired ? "PSK-SHA256" : normal?.akm || "—"));
     const findings = [];
     for (const ap of others) {
       const differences = [];
@@ -26,10 +50,37 @@
     if (disconnects.length) findings.push({text: `관련 AP의 연결 해제 프레임 관측 · 최근 ${disconnects.length}개`, ref: disconnects.at(-1).id, interpretation: "발신 주소만으로 실제 송신자를 확정하지 않습니다. 대상·Reason Code·보호 여부·후속 연결을 비교하세요."});
     if (actual && actual !== e.normal_bssid) findings.push({ text: `피해자의 다른 BSSID 데이터 경로 관측 · ${actual}`, ref: latestData[1].data_ref,
       interpretation: "피해자 주소의 Data 프레임에서 확인한 BSSID입니다. 공격자 신원은 이 정보만으로 확정하지 않습니다." });
+    if (observedPmfReq === true) {
+      findings.push({
+        ref: normal?.ref,
+        tone: "defense",
+        text: `PMF(802.11w) 필수 방어 관측 · MFPR=1 · ${akmLabel}`,
+        interpretation: "정상 AP Beacon의 RSN Capabilities에서 MFPR=1이 확인되었습니다. 위조된 비보호 Deauth/Disassoc 프레임은 단말이 무시합니다.",
+      });
+    }
+    if (deauthResisted) {
+      findings.push({
+        ref: defense.deauth_resisted_ref || defense.last_unprotected_deauth_ref,
+        tone: "defense",
+        text: `비보호 Deauth 차단 및 정상 연결 유지 확인 · 비보호 Deauth ${defense.unprotected_deauth_count || 0}건`,
+        interpretation: "공격자의 비보호 Deauth 프레임(Protected=False) 수신 이후에도 피해자 단말이 정상 AP에서 데이터 프레임을 계속 송수신했습니다.",
+      });
+    }
+    if (openRoamResisted) {
+      findings.push({
+        ref: normal?.ref,
+        tone: "defense",
+        text: "개방형(OPEN) 자동 로밍 차단 검증 · 가짜 OPEN AP 이동 없음",
+        interpretation: "가상 단말의 OPEN 네트워크 프로필(key_mgmt=NONE)이 제거되어 동일 SSID 사칭 OPEN AP로 자동 로밍되지 않았습니다.",
+      });
+    }
     const source = actual === e.normal_bssid ? "normal" : "fake";
     const lease = client?.leases?.[source], external = client?.external?.[source];
     const stage = !normal ? 0 : !e.victim ? 1 : !baseline ? 2 : !e.attack_at ? 3 : 4;
-    return { e, normal, baseline, client, others, actual, connection, findings, lease, external, stage, disconnects };
+    return {
+      e, normal, baseline, client, defense, others, actual, connection, findings, lease, external, stage, disconnects,
+      observedPmfReq, observedPmfCap, observedWpa3, pmfRequired, wpa3Enabled, openRoamBlocked, deauthResisted, openRoamResisted, akmLabel,
+    };
   }
   const escape = (value) => String(value ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const time = (value) => value ? new Date(value).toISOString() : "—";
@@ -55,9 +106,33 @@
     const html = (id, markup) => { if ($(id) && $(id).innerHTML !== markup) $(id).innerHTML = markup; };
     const active = !!session?.active, stopping = session?.status === "stopping";
     const isCli = session?.source === "cli", isVirtual = !!session?.virtual;
+    const isEvilSession = !session || session.scenario === "evil-twin";
     const runningAttack = ["starting", "running"].includes(session?.attack_status);
+    const canControl = enabled && !busy && !isCli;
+    const radioReceiving = session?.capture?.radio?.status === "receiving";
     if ($("practiceStart")) $("practiceStart").disabled = busy || !enabled || active;
     for (const id of ["evilApReset", "practiceStop"]) if ($(id)) $(id).disabled = busy || !enabled || !active || stopping || isCli;
+    if ($("evilStartBtn")) $("evilStartBtn").disabled = busy || !enabled || active;
+    if ($("evilAttackBtn")) $("evilAttackBtn").disabled = !canControl || !active || !isEvilSession || !baseline || runningAttack || stopping || !radioReceiving;
+    if ($("evilPmfBtn")) {
+      const pmfCfg = !!v.defense.pmf_required || v.pmfRequired;
+      $("evilPmfBtn").disabled = !canControl || !active || !isEvilSession || stopping;
+      $("evilPmfBtn").textContent = pmfCfg ? "3. PMF(802.11w) 방어 해제" : "3. PMF(802.11w) 방어 적용";
+      $("evilPmfBtn").classList.toggle("is-active-defense", pmfCfg);
+    }
+    if ($("evilWpa3Btn")) {
+      const wpa3Cfg = !!v.defense.wpa3_enabled || v.wpa3Enabled;
+      $("evilWpa3Btn").disabled = !canControl || !active || !isEvilSession || stopping;
+      $("evilWpa3Btn").textContent = wpa3Cfg ? "4. WPA3-SAE 해제" : "4. WPA3-SAE 적용";
+      $("evilWpa3Btn").classList.toggle("is-active-defense", wpa3Cfg);
+    }
+    if ($("evilBlockOpenBtn")) {
+      $("evilBlockOpenBtn").disabled = !canControl || !active || !isEvilSession || !isVirtual || stopping;
+      $("evilBlockOpenBtn").textContent = v.openRoamBlocked ? "5. Open 로밍 허용" : "5. Open 로밍 차단";
+      $("evilBlockOpenBtn").classList.toggle("is-active-defense", v.openRoamBlocked);
+    }
+    if ($("evilStopAttackBtn")) $("evilStopAttackBtn").disabled = !canControl || !active || !isEvilSession || !runningAttack || stopping;
+    if ($("evilStopBtn")) $("evilStopBtn").disabled = !canControl || !active || !isEvilSession || stopping;
     put("evilApReset", stopping ? "초기화 중…" : "초기화");
     const modeTag = isCli ? " · CLI 가상 랩 연동" : isVirtual ? " · 가상 랩 (hwsim)" : "";
     put("practiceSessionStatus", session ? `${session.id} · ${session.status}${modeTag}${!active ? " · 최종 관측" : ""}` : "실습 세션 대기");
@@ -77,12 +152,15 @@
       else if (!e.attack_at) guide = isCli
         ? {title: "콘솔에서 Evil Twin 공격 실행", command: "sudo python3 -m practice.evil_lab --attack", description: "다른 터미널에서 위 명령(또는 lab_victim_ap.sh + aireplay-ng 수동 실행)을 실행하면 대시보드가 가짜 AP·Deauth·재연결을 자동 감지합니다.", observe: "같은 SSID의 다른 BSSID, RSN 차이, Deauth의 Reason Code와 피해자의 후속 데이터 BSSID를 비교하세요.", condition: "CLI 가상 랩 연동 중 · 콘솔에서 직접 공격을 시작하세요."}
         : {title: "Evil Twin 공격 시작", command: "session attack", description: "정상 기준을 보존하고 같은 SSID의 가짜 AP를 생성합니다. 가짜 AP 광고가 수신되면 연결 해제를 시작합니다.", observe: "같은 SSID의 다른 BSSID, RSN 차이, Deauth의 Reason Code와 피해자의 후속 데이터 BSSID를 비교하세요.", condition: session.capture?.radio?.status === "receiving" ? "정상 기준 확보 완료 · 명령을 입력하고 실행하세요." : "최근 무선 패킷 수신이 필요합니다. 캡처 상태를 확인하세요.", blocked: session.capture?.radio?.status !== "receiving"};
+      else if (runningAttack && !v.pmfRequired) guide = isCli
+        ? {title: "공격 변화 관측 후 방어 모드 재실행 또는 공격 중지", command: "sudo python3 -m practice.evil_lab --pmf 2 --block-open", description: "공격 터미널에서 Ctrl+C로 공격을 중지해 복구를 확인하거나, --pmf 2 --block-open (또는 --wpa3) 옵션으로 방어 효과를 비교하세요.", observe: "연결 해제 전후의 Sequence·Retry·보안 필드와 피해자의 실제 데이터 경로·DHCP ACK를 비교하세요."}
+        : {title: "공격 변화 관측 후 PMF(802.11w) / Open 로밍 차단 방어 체험", command: "session defend-pmf", description: "공격 중에도 PMF(802.11w) 방어(session defend-pmf), WPA3-SAE(session defend-wpa3), Open 로밍 차단(session block-open)을 적용해 비보호 Deauth 차단과 가짜 AP 이동 방지를 직접 체험하세요.", observe: "정상 AP Beacon의 MFPR=1 전환과 비보호 Deauth 수신 후에도 정상 AP 데이터 통신이 유지되는지 확인하세요."};
       else if (runningAttack) guide = isCli
-        ? {title: "공격 변화 관측 후 콘솔에서 공격만 중지", description: "공격을 실행한 터미널에서 Ctrl+C를 누르면 가짜 AP와 Deauth만 중지되고, 정상 AP·캡처·대시보드 연동은 계속 유지됩니다.", observe: "연결 해제 전후의 Sequence·Retry·보안 필드와 피해자의 실제 데이터 경로·DHCP ACK를 비교하세요."}
-        : {title: "공격 변화 관측 후 공격만 중지", command: "session stop-attack", description: "가짜 AP와 연결 해제 작업만 중지합니다. 정상 AP와 패킷 캡처는 계속 유지됩니다.", observe: "연결 해제 전후의 Sequence·Retry·보안 필드와 피해자의 실제 데이터 경로를 비교하세요. 가짜 AP 등장만으로 피해자 이동을 판정하지 않습니다."};
+        ? {title: "PMF 방어 효과 관측 후 콘솔에서 공격만 중지", description: "비보호 Deauth 수신 중에도 정상 AP 데이터 경로가 유지되는지 확인한 뒤 공격 터미널에서 Ctrl+C를 누르세요.", observe: "RSN MFPR=1, AKM(PSK-SHA256/SAE), 비보호 Deauth 차단 검증 배지를 확인하세요."}
+        : {title: "PMF 방어 효과 관측 후 공격만 중지", command: "session stop-attack", description: "비보호 Deauth 차단과 정상 AP 연결 유지를 확인했다면 가짜 AP와 연결 해제 작업만 중지하세요. 정상 AP와 패킷 캡처는 유지됩니다.", observe: "정상 AP Beacon의 MFPR=1과 비보호 Deauth 이후 유지된 피해자 데이터 프레임을 비교하세요."};
       else guide = isCli
         ? {title: "비교를 마친 뒤 실습망 콘솔 종료", description: "가상 랩을 실행한 첫 번째 터미널에서 Ctrl+C를 누르면 모든 프로세스와 가상 무선 장치가 자동 정리됩니다.", observe: "공격 중지 후 재연결 프레임을 확인하고 정상 구간과 비교하세요."}
-        : {title: "비교를 마친 뒤 전체 종료", command: "session stop", description: "모든 세션 프로세스를 종료하고 배정 장치를 복원합니다. 원본 PCAP과 프레임 기록은 보존됩니다.", observe: "공격 중지 후 재연결 프레임을 확인하고 정상 구간과 비교하세요."};
+        : {title: "방어 적용 후 재공격 검증 또는 전체 종료", command: v.pmfRequired ? "session stop" : "session defend-pmf", description: v.pmfRequired ? "방어 검증과 비교를 마쳤다면 session stop으로 종료하거나, session attack으로 방어 상태에서 재공격을 검증해 보세요." : "session defend-pmf / session defend-wpa3 / session block-open 적용 후 session attack으로 재검증하거나 session stop으로 전체 종료하세요.", observe: "공격 전·공격 중·방어 적용 후의 RSN MFPR, AKM, 피해자 데이터 BSSID 변화를 비교하세요."};
     } else if (session && session.cleanup_complete === false) guide = {title: "이전 세션의 정리 결과 확인", description: "정리가 완료되지 않아 새 세션을 시작할 수 없습니다.", observe: "상단 오류와 장치 상태를 확인하세요."};
     put("practiceGuideTitle", guide.title);
     put("practiceGuideDescription", guide.description);
@@ -92,12 +170,46 @@
     put("practiceGuideObserve", guide.observe);
     const guideRef = v.findings.at(-1)?.ref || baseline?.ref || normal?.ref;
     html("practiceGuideEvidence", guideRef ? `<button type="button" class="exec-chip" data-packet-ref="${escape(guideRef)}">관측 근거 프레임 열기 · ${escape(guideRef)}</button>` : "");
-    const descriptions = {normal_ap: "정상 AP · hostapd/DHCP/공유 설정을 담당하는 스크립트", fake_ap: "가짜 AP · 같은 SSID로 별도 AP 생성", deauth: "정상 AP 연결 해제 프레임 송신", "virtual-victim": "가상 피해자 단말 · 격리 netns 내 wpa_supplicant + DHCP + ping", "capture-radio": "무선 관리·데이터 프레임 캡처", "capture-normal": "정상 AP 측 데이터 캡처", "capture-fake": "가짜 AP 측 데이터 캡처"};
+    const descriptions = {normal_ap: "정상 AP · hostapd/DHCP/공유 설정을 담당하는 스크립트", fake_ap: "가짜 AP · 같은 SSID로 별도 AP 생성", deauth: "정상 AP 연결 해제 프레임 송신", "virtual-victim": "가상 피해자 단말 · 격리 netns 내 wpa_supplicant + DHCP + ping", "defend-pmf": "PMF(802.11w) 방어 토글 · 정상 AP/가상 단말 ieee80211w=2 재구성", "defend-wpa3": "WPA3-SAE 방어 토글 · 정상 AP/가상 단말 SAE+PMF 재구성", "block-open": "가상 단말 Open 로밍 정책 토글 · key_mgmt=NONE 프로필 제어", "capture-radio": "무선 관리·데이터 프레임 캡처", "capture-normal": "정상 AP 측 데이터 캡처", "capture-fake": "가짜 AP 측 데이터 캡처"};
     html("practiceInternalCommands", (session?.commands || []).map((entry) => `<article><p>${escape(time(entry.time))} · ${escape(descriptions[entry.name] || entry.name)}</p><pre><code>${escape(entry.command)}</code></pre></article>`).join("") || "<p>아직 실행한 프로세스 기록이 없습니다. 세션을 시작하면 실제 배정된 인터페이스가 포함된 명령을 표시합니다.</p>");
-    const guides = ["정상 AP를 생성하고 실제 Beacon 수신을 기다립니다.", "피해자 기기를 정상 AP에 연결하세요. 캡처는 이미 진행 중입니다.", "인증·연결 수락·EAPOL 교환 또는 데이터 프레임을 수집해 정상 기준을 자동 확보합니다.", "정상 연결 기준이 패킷으로 확보됐습니다. 정상 통신을 관찰한 뒤 공격 시작을 누르세요.", "정상 구간과 공격 구간을 비교하세요. 아래 근거와 프레임을 선택해 필드 차이를 확인할 수 있습니다."];
+    const guides = ["정상 AP를 생성하고 실제 Beacon 수신을 기다립니다.", "피해자 기기를 정상 AP에 연결하세요. 캡처는 이미 진행 중입니다.", "인증·연결 수락·EAPOL 교환 또는 데이터 프레임을 수집해 정상 기준을 자동 확보합니다.", "정상 연결 기준이 패킷으로 확보됐습니다. 공격을 실행하거나 PMF(802.11w)/WPA3/Open 로밍 차단 방어를 먼저 켜고 비교해 보세요.", "정상·공격·방어 구간을 비교하세요. PMF(802.11w) 또는 Open 로밍 차단을 적용하면 비보호 Deauth 차단과 가짜 AP 이동 방지를 확인할 수 있습니다."];
     put("evilCurrentGuide", session?.errors?.length ? session.errors.at(-1) : !active && session ? "실습이 종료됐습니다. 마지막 관측과 원본 증거는 보존됩니다." : guides[v.stage]);
     $("evilPhaseSteps")?.querySelectorAll("li").forEach((li, i) => { li.classList.toggle("is-done", i < v.stage); if (i === v.stage) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current"); });
-    put("evilNetworkReal", normal ? `${normal.ssid}\n${normal.bssid}\nCH ${normal.channel ?? "미확인"} · ${normal.security}\nBeacon/Probe 수 ${normal.count}` : "정상 AP Beacon 미관측");
+    const defenseBanner = $("evilDefenseBanner"), defenseBadge = $("evilDefenseBadge");
+    const anyDefense = v.pmfRequired || v.wpa3Enabled || v.openRoamBlocked;
+    if (defenseBanner) {
+      defenseBanner.classList.toggle("is-protected", anyDefense);
+      defenseBanner.classList.toggle("is-verified", v.deauthResisted || v.openRoamResisted);
+    }
+    if (defenseBadge) {
+      defenseBadge.className = "arp-state-chip " + (v.deauthResisted || v.openRoamResisted ? "state-protected" : anyDefense ? "state-normal" : "state-idle");
+      defenseBadge.textContent = v.deauthResisted ? "Deauth 차단 확인" : v.openRoamResisted ? "Open 로밍 차단 확인" : v.wpa3Enabled ? "WPA3-SAE + PMF 활성" : v.pmfRequired ? "PMF(802.11w) 활성" : v.openRoamBlocked ? "Open 로밍 차단 활성" : "방어 미적용 (취약)";
+    }
+    const defSummary = v.deauthResisted
+      ? `PMF(802.11w) 방어 검증 완료 · 비보호 Deauth ${v.defense.unprotected_deauth_count || 0}건 수신 후에도 정상 AP 연결 유지`
+      : v.wpa3Enabled
+        ? "WPA3-SAE + PMF(802.11w) Required 적용 · 위조 비보호 Deauth 차단 및 SAE 인증 강화"
+        : v.pmfRequired
+          ? "WPA2-PSK-SHA256 + PMF(802.11w) Required 적용 · 위조 비보호 Deauth 프레임 차단"
+          : v.openRoamBlocked
+            ? "단말 개방형(OPEN) 자동 로밍 차단 활성 · 가짜 OPEN AP 자동 이동 방지 (PMF는 미적용)"
+            : "기본 WPA2-PSK · PMF 미적용 (위조 비보호 Deauth 및 개방형 자동 로밍 취약)";
+    put("evilDefenseSummary", defSummary);
+    const pmfPillText = v.observedPmfReq === true ? "PMF(802.11w): 필수 (MFPR=1 · 패킷 확인)" : v.observedPmfCap === true ? "PMF(802.11w): 지원 (MFPC=1)" : v.defense.pmf_required ? "PMF(802.11w): 적용 중 (Beacon 대기)" : "PMF(802.11w): 미사용 (MFPR=0)";
+    const akmPillText = `AKM: ${v.akmLabel}`;
+    const roamPillText = v.openRoamBlocked ? "Open 로밍: 차단됨 (NONE 프로필 제거)" : "Open 로밍: 허용 (가짜 OPEN AP 이동 가능)";
+    const deauthPillText = v.deauthResisted
+      ? `Deauth 차단 검증: 성공 (비보호 ${v.defense.unprotected_deauth_count || 0}건 무시)`
+      : (v.defense.unprotected_deauth_count || 0) > 0
+        ? `비보호 Deauth 관측: ${v.defense.unprotected_deauth_count}건`
+        : "Deauth 차단 검증: 공격 대기";
+    html("evilDefensePills", [
+      `<span class="evil-defense-pill ${v.observedPmfReq === true ? "is-on" : ""}">${escape(pmfPillText)}</span>`,
+      `<span class="evil-defense-pill ${v.observedWpa3 || v.observedPmfReq === true ? "is-on" : ""}">${escape(akmPillText)}</span>`,
+      `<span class="evil-defense-pill ${v.openRoamBlocked ? "is-on" : ""}">${escape(roamPillText)}</span>`,
+      `<span class="evil-defense-pill ${v.deauthResisted ? "is-on" : (v.defense.unprotected_deauth_count || 0) > 0 && !v.pmfRequired ? "is-warn" : ""}">${escape(deauthPillText)}</span>`,
+    ].join(""));
+    put("evilNetworkReal", normal ? `${normal.ssid}\n${normal.bssid}\nCH ${normal.channel ?? "미확인"} · ${normal.security}${v.observedPmfReq === true ? " · PMF 필수" : ""}\nBeacon/Probe 수 ${normal.count}` : "정상 AP Beacon 미관측");
     put("evilNetworkClient", e.victim ? `${e.victim}\n연결·키 교환·데이터 프레임 추적` : "피해자 인증·연결 프레임 대기");
     const alternatePath = !!v.actual && v.actual !== e.normal_bssid;
     const disconnected = !v.actual && Object.values(client?.aps || {}).some((link) => link.disconnect_at);
@@ -112,24 +224,28 @@
     const stats = e.attack_at ? e.post_counts || {} : e.counts || {};
     const rows = [
       ["SSID · 원본 bytes", baseline?.ap?.ssid_raw, normal?.ssid_raw], ["정상 AP BSSID", baseline?.ap?.bssid, normal?.bssid],
-      ["AP 보안 광고 / AKM / Cipher", baseline ? `${baseline.ap.security} / ${baseline.ap.akm ?? "—"} / ${baseline.ap.cipher ?? "—"}` : null, normal ? `${normal.security} / ${normal.akm ?? "—"} / ${normal.cipher ?? "—"}` : null],
+      ["AP 보안 광고 / AKM / Cipher", baseline ? `${baseline.ap.security} / ${baseline.ap.akm_label || baseline.ap.akm || "—"} / ${baseline.ap.cipher ?? "—"}` : null, normal ? `${normal.security} / ${v.akmLabel} / ${normal.cipher ?? "—"}` : null],
+      ["PMF (802.11w) MFPC / MFPR", baseline ? formatPmf(baseline.ap) : null, formatPmf(normal)],
+      ["단말 Open 로밍 정책 / 방어 검증", baseline ? (baseline.open_roam_blocked ? "Open 로밍 차단" : "Open 로밍 허용") : null, `${v.openRoamBlocked ? "Open 로밍 차단" : "Open 로밍 허용"}${v.deauthResisted ? " · 비보호 Deauth 차단 확인" : ""}`],
       ["피해자 데이터 BSSID", oldLink?.data ? e.normal_bssid : "데이터 미관측", v.actual || "미확인"],
       ["정상 AP EAPOL 메시지", oldLink?.messages?.join(", "), client?.aps?.[e.normal_bssid]?.messages?.join(", ")],
       ["전체 캡처 프레임 수 (주변·중복·모든 출처 포함)", baseline?.counts?.total, stats.total || 0], ["Retry 표시 프레임 수", baseline?.counts?.retry || 0, stats.retry || 0],
-      ["Deauth / Disassoc 수", baseline ? `${baseline.counts.Deauthentication || 0} / ${baseline.counts.Disassociation || 0}` : null, `${stats.Deauthentication || 0} / ${stats.Disassociation || 0}`]
+      ["Deauth / Disassoc 수 (비보호)", baseline ? `${baseline.counts.Deauthentication || 0} / ${baseline.counts.Disassociation || 0}` : null, `${stats.Deauthentication || 0} / ${stats.Disassociation || 0} (비보호 ${v.defense.unprotected_deauth_count || 0})`]
     ];
     const networkRows = Object.entries(client?.leases || {}).map(([source, lease]) => `<tr><td>${escape(source)}</td><td>${escape(lease.ip)}</td><td>${escape(lease.gateway)}</td><td><button type="button" class="exec-chip" data-packet-ref="${escape(lease.ref)}">${escape(lease.ref)}</button></td><td>${escape(time(lease.time))}</td></tr>`).join("");
     html("evilNetworkDetails", networkRows || "<tr><td colspan=5>AP 측 DHCP ACK 미관측 · 무선 연결 성공과 별개입니다.</td></tr>");
     html("evilCompareBody", rows.map(([label, before, after]) => `<tr><th>${escape(label)}</th><td>${escape(baseline ? before : "기준 확보 전")}</td><td class="${baseline && before !== after ? "is-changed" : ""}">${escape(after)}</td></tr>`).join(""));
     put("evilBaselineInfo", baseline ? `패킷 기준 자동 확보 ${time(baseline.time)} · 피해자 ${baseline.victim} · ${baseline.ref}${e.attack_at ? ` / 공격 구간 시작 ${time(e.attack_at)}` : " / 공격 시작 전까지 DHCP·통계 관측 갱신"}` : "AP 광고와 피해자의 연결 수락 + EAPOL 1–4 또는 데이터 프레임이 확보되면 정상 기준을 자동 생성합니다.");
-    put("evilBaselineHint", baseline ? "정상 기준 자동 확보 완료 · 프레임 근거를 비교할 수 있습니다." : "패킷 수신·정상 AP 광고·피해자 연결 증거를 기다리는 중");
-    for (const [id, value] of Object.entries({evilApSsid: normal?.ssid, evilApBssid: normal?.bssid, evilApChannel: normal?.channel, evilClientMac: e.victim, evilClientFirstSeen: time(e.first_seen), evilClientLastSeen: time(Math.max(0, ...Object.values(client?.aps || {}).map((l) => l.last || 0))), evilClientState: connectionValue, evilClientDataBssid: v.actual, evilDisconnectCount: v.disconnects.length, evilStepAp: normal ? "Beacon/Probe 관측" : "패킷 대기", evilStepClient: e.victim || "패킷 대기", evilStepSensor: v.others.length ? "동일 이름 다른 AP 관측" : "다른 AP 미관측", evilStepResult: v.connection, evilApNames: v.others.map((ap) => ap.bssid).join(", ") || "—", evilSensorEvidence: "출처: radio 원본 PCAP · 각 판단의 프레임 번호는 아래에서 확인"})) put(id, value ?? "—");
+    put("evilBaselineHint", baseline ? "정상 기준 자동 확보 완료 · 공격 및 PMF/WPA3/로밍 차단 방어를 비교할 수 있습니다." : "패킷 수신·정상 AP 광고·피해자 연결 증거를 기다리는 중");
+    const apDefenseText = normal ? `${v.observedPmfReq === true ? "PMF 필수 (MFPR=1)" : v.observedPmfCap === true ? "PMF 지원" : "PMF 미사용"} · ${v.akmLabel}` : "—";
+    const roamPolicyText = !session ? "—" : isVirtual ? (v.openRoamBlocked ? "차단 (WPA 프로필만)" : "허용 (OPEN 폴백)") : "실기 단말 설정 따름";
+    for (const [id, value] of Object.entries({evilApSsid: normal?.ssid, evilApBssid: normal?.bssid, evilApChannel: normal?.channel, evilApDefense: apDefenseText, evilClientRoamPolicy: roamPolicyText, evilClientMac: e.victim, evilClientFirstSeen: time(e.first_seen), evilClientLastSeen: time(Math.max(0, ...Object.values(client?.aps || {}).map((l) => l.last || 0))), evilClientState: connectionValue, evilClientDataBssid: v.actual, evilDisconnectCount: v.disconnects.length, evilStepAp: normal ? "Beacon/Probe 관측" : "패킷 대기", evilStepClient: e.victim || "패킷 대기", evilStepSensor: v.others.length ? "동일 이름 다른 AP 관측" : "다른 AP 미관측", evilStepResult: v.deauthResisted ? "PMF 방어 · 정상 AP 유지" : v.connection, evilApNames: v.others.map((ap) => ap.bssid).join(", ") || "—", evilSensorEvidence: "출처: radio 원본 PCAP · 각 판단의 프레임 번호는 아래에서 확인"})) put(id, value ?? "—");
     mark("evilClientState", alternatePath || disconnected);
     mark("evilClientDataBssid", alternatePath);
     mark("evilApNames", v.others.length > 0);
     mark("evilDisconnectCount", v.disconnects.length > 0);
     mark("evilNetworkOther", v.others.length > 0);
-    html("evilFindings", v.findings.map((f) => `<article><button type="button" class="exec-chip" ${f.ref ? `data-packet-ref="${escape(f.ref)}"` : 'data-packet-filter="disconnect"'}>${escape(f.text)}</button><p>${escape(f.interpretation)}</p></article>`).join("") || "<p>현재 캡처 범위에서 비교할 의심 근거가 아직 없습니다. 공격 없음의 확정 판정은 아닙니다.</p>");
+    html("evilFindings", v.findings.map((f) => `<article class="${f.tone === "defense" ? "evil-finding-defense" : ""}"><button type="button" class="exec-chip" ${f.ref ? `data-packet-ref="${escape(f.ref)}"` : 'data-packet-filter="disconnect"'}>${escape(f.text)}</button><p>${escape(f.interpretation)}</p></article>`).join("") || "<p>현재 캡처 범위에서 비교할 의심 근거가 아직 없습니다. 공격 없음의 확정 판정은 아닙니다.</p>");
     html("evilHistory", `<ol class="packet-history">${(e.events || []).map((ev) => `<li><button class="exec-chip" type="button" data-packet-ref="${escape(ev.ref)}">${escape(time(ev.time))} · ${escape(ev.text)}</button><small>${escape(ev.source)} / ${escape(ev.file)} #${ev.frame}</small></li>`).join("") || "<li>프레임 근거 대기 중</li>"}</ol>`);
     const byId = new Map([...(baseline?.frames || []), ...(e.reference_frames || []), ...(e.association_frames || []), ...(e.frames || [])].map((f) => [f.id, f]));
     const frames = visibleFrames(e, frameFilter);

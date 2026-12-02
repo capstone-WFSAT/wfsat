@@ -27,17 +27,35 @@
 
 ## 실행 방법
 
-### 1. 대시보드 실습 탭 콘솔 (권장 — 세션 동시 캡처)
+### 1. 대시보드 실습 탭 (권장 — 가상 랩 자동 지원 · 실시간 WIDS/WIPS 방어)
 ```text
-beacon                                              # 1) 송출 + 센서 radio.pcapng 동시 캡처 세션 시작
-detect                                              # 2) 최신 세션 PCAP 자동 분석 (S4 패턴 · PPS · IE 일치율)
-stop                                                # 3) 공격 송출만 중지 (캡처 유지 · 복구 관측)
-session stop                                        # 4) 세션 종료 · 최종 자동 분석 · 어댑터 복원
+session start                                       # 1) 정상 AP·가상 단말·센서 radio.pcapng 캡처 및 기준선 확보
+session attack  (또는 beacon)                        # 2) Beacon Flood 송출 시작 (실시간 S4·OUI·단말 영향 관측)
+session defend-allowlist                            # 3) 인가 BSSID/OUI 허용 목록 필터 + 가상 단말 BSSID 고정 토글
+session defend-ratelimit                            # 4) WIDS/WIPS Beacon Rate-Limit 자동 억제 토글 (임계 30 PPS / S4)
+session defend-channel                              # 5) RRM 회피 채널 전환 토글 (정상 AP·단말 CH 6 ↔ CH 11 대피)
+detect                                              #    최신 세션 PCAP 오프라인 S4/S4-burst 스냅샷 분석
+stop                                                # 6) 공격 송출만 중지 (캡처 유지 · 복구 관측)
+session stop                                        # 7) 세션 종료 · 최종 자동 분석 · 어댑터/가상 랩 복원
 ```
-> - 세션이 실행 중일 때는 어댑터 충돌을 막기 위해 별도의 `capture` 실행이 차단되며, 대신 세션이 연속 수집 중인 `radio.pcapng`를 `detect` 또는 **세션 PCAP 분석** 버튼으로 즉시 분석할 수 있습니다.
-> - 세션을 종료(`session stop`)하면 수집된 `radio.pcapng`에 대해 자동으로 `et_detector.py --scenario beacon-flood`가 실행되어 결과가 갱신됩니다.
+> - 물리 무선 어댑터가 2개 미만이고 `mac80211_hwsim`이 사용 가능하면 **4라디오 가상 랩(`practice/beacon_lab.py`)** 이 자동 생성되어 정상 AP(`Beacon_Lab_AP`)와 격리 가상 단말(`wfsat-bf-victim`)의 Ping RTT·손실률·Wi-Fi 스캔 목록 오염을 실시간 계측합니다.
+> - 실행 중에도 실시간 스트리밍 WIDS가 1초 단위 타임라인, S4/S4-burst, 비인가 OUI/LAA, 방어 차단 건수를 즉시 갱신하며, 세션을 종료(`session stop`)하면 `radio.pcapng`에 대해 오프라인 `et_detector.py --scenario beacon-flood` 자동 분석이 함께 수행됩니다.
 
-### 2. CLI 단독 실행
+### 2. CLI 가상 랩 실행 (`mac80211_hwsim`, 대시보드 실시간 연동)
+```bash
+# 터미널 1: 가상 랩 + 정상 AP + 가상 단말(영향 측정) + WIDS 센서
+sudo python3 -m practice.beacon_lab
+# (방어 옵션 포함 실행 예: --defend-allowlist --defend-ratelimit --defend-channel)
+
+# 터미널 2: Beacon Flood 공격 실행 (Ctrl+C로 송출만 중지)
+sudo python3 -m practice.beacon_lab --attack
+
+# 상태 조회 / 잔여 상태 정리
+sudo python3 -m practice.beacon_lab --status
+sudo python3 -m practice.beacon_lab --cleanup
+```
+
+### 3. CLI 단독 실행 (물리 어댑터 / 합성 PCAP)
 ```bash
 # 기본 실행 (Free_WiFi_1..30, 1000 pps, CH 6)
 sudo bash beacon_flood/et_beacon_flood.sh
@@ -72,7 +90,10 @@ python3 detector/et_detector.py /tmp/bf_sample.pcap --scenario beacon-flood
 
 ## 탐지 및 방어 포인트
 
-- **탐지 근거**: 높은 Beacon 수(PPS)만으로는 정상 밀집 환경과 구분하기 어렵습니다. **기준선 대비 급증 + 단시간 신규 BSSID 집중 + 동일 IE(지원 전송률·RSN) 반복 + 숫자형 SSID 패턴(S4, 기본 8개 이상)** 을 함께 대조합니다.
-- **방어 대책**: WIDS/WIPS 기반 비정상 Beacon 속도 탐지, 관리 인프라의 Beacon rate-limit 및 비인가 OUI/BSSID 모니터링.
+- **실시간 스트리밍 + 오프라인 탐지 근거**: 높은 Beacon 수(PPS)만으로는 정상 밀집 환경과 구분하기 어렵습니다. **기준선 대비 급증 + 단시간 신규 BSSID 집중 + 동일 IE 지문 반복 + 숫자형 SSID 패턴(S4, 8개 이상) + 비숫자/랜덤 SSID 급증(S4-burst) + 비인가 OUI/LAA(임의 MAC)** 을 실시간(`BeaconEvidence`)과 오프라인(`et_detector.py`)에서 함께 대조합니다.
+- **구현된 실시간 방어 대책 (3종)**:
+  1. **인가 BSSID/OUI 허용 목록 & 단말 BSSID 고정 (`session defend-allowlist`)**: 정상 기준선에서 등록한 인가 AP만 허용하고 미등록 BSSID/OUI·LAA를 WIDS에서 실시간 격리하며, 가상 단말(`wpa_supplicant`)을 인가 BSSID에 고정해 스캔 목록 혼잡과 로밍 방해를 차단합니다.
+  2. **WIDS/WIPS Beacon Rate-Limit 자동 억제 (`session defend-ratelimit`)**: 초당 비인가 Beacon 임계(기본 30 PPS) 또는 S4/S4-burst 탐지 시 실시간 경보를 발령하고, 초과 가짜 Beacon을 차단·집계하며 WIPS 자동 억제로 송출기를 격리해 채널 혼잡을 즉시 해소합니다.
+  3. **RRM 회피 채널 전환 (`session defend-channel`)**: 공격이 집중된 채널(CH 6)에서 정상 AP와 가상 단말을 깨끗한 채널(CH 11)로 전환(`hostapd_cli chan_switch` / 채널 재구성)하고, 실제 Beacon 채널과 단말 Ping RTT·스캔 목록 복구를 검증합니다.
 
 > ⚠️ 본인이 소유하거나 명시적으로 허가받은 격리된 실습 환경에서만 사용하세요.

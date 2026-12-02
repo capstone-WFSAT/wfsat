@@ -6,10 +6,12 @@
 #   Evil Twin 공격을 안전하게 재현할 수 있다.
 #
 # 사용 예:
-#   sudo ./lab_victim_ap.sh                 # 기본값(WPA2)으로 실행
-#   sudo LAB_IFACE=wlan1 ./lab_victim_ap.sh # 피해 AP 어댑터 지정
-#   sudo LAB_OPEN=1 ./lab_victim_ap.sh      # 오픈 AP(페이크 트윈과 동일 보안)
-#   sudo LAB_NAT=0 ./lab_victim_ap.sh       # 인터넷 공유(NAT) 끄기
+#   sudo ./lab_victim_ap.sh                      # 기본값(WPA2)으로 실행
+#   sudo LAB_IFACE=wlan1 ./lab_victim_ap.sh      # 피해 AP 어댑터 지정
+#   sudo LAB_OPEN=1 ./lab_victim_ap.sh           # 오픈 AP(페이크 트윈과 동일 보안)
+#   sudo LAB_PMF=2 ./lab_victim_ap.sh            # WPA2-PSK-SHA256 + PMF 필수(802.11w)
+#   sudo LAB_WPA3=1 ./lab_victim_ap.sh           # WPA3-SAE + PMF 필수(802.11w)
+#   sudo LAB_NAT=0 ./lab_victim_ap.sh            # 인터넷 공유(NAT) 끄기
 #
 # 종료: Ctrl+C  (인터페이스/방화벽/설정을 자동 복원)
 # ============================================================
@@ -29,7 +31,9 @@ LAB_DHCP_END="${LAB_DHCP_END:-192.168.50.150}"
 LAB_NET="${LAB_NET:-192.168.50.0}"       # NAT 소스 대역
 LAB_UPLINK="${LAB_UPLINK:-}"             # 인터넷 공유용 업링크(비우면 기본 라우트 자동)
 LAB_NAT="${LAB_NAT:-1}"                  # 1=인터넷 공유(NAT) 켜기, 0=끄기
-LAB_OPEN="${LAB_OPEN:-0}"                # 1=오픈 AP, 0=WPA2
+LAB_OPEN="${LAB_OPEN:-0}"                # 1=오픈 AP, 0=WPA2/WPA3
+LAB_PMF="${LAB_PMF:-0}"                  # 0=미사용, 1=PMF 지원(ieee80211w=1), 2=PMF 필수(ieee80211w=2)
+LAB_WPA3="${LAB_WPA3:-0}"                # 0=WPA2, 1=WPA3-SAE(PMF 필수), transition=WPA2/WPA3 혼용
 LAB_COUNTRY="${LAB_COUNTRY:-}"           # 국가코드(예: KR, US). 비우면 생략(2.4GHz 1~11 채널은 불필요)
                                          # 주의: '00'은 일부 hostapd 버전에서 거부됨 -> 비워두는 게 안전
 LAB_WRITE_CONFIG="${LAB_WRITE_CONFIG:-1}" # 1=et_config.conf에 대상(bssid/essid/channel) 자동 기록 -> et_scan 불필요
@@ -129,9 +133,25 @@ if [ "${LAB_IFACE}" = "${_attack_iface}" ]; then
 fi
 
 if [ "${LAB_OPEN}" != "1" ] && [ "${#LAB_PASS}" -lt 8 ]; then
-	echo "[!] WPA2 passphrase (LAB_PASS) must be at least 8 characters." >&2
+	echo "[!] WPA2/WPA3 passphrase (LAB_PASS) must be at least 8 characters." >&2
 	exit 1
 fi
+
+case "${LAB_PMF}" in
+	0|1|2) ;;
+	*)
+		echo "[!] Invalid LAB_PMF (${LAB_PMF}). Use 0 (disabled), 1 (capable), or 2 (required)." >&2
+		exit 1
+		;;
+esac
+
+case "${LAB_WPA3}" in
+	0|1|transition) ;;
+	*)
+		echo "[!] Invalid LAB_WPA3 (${LAB_WPA3}). Use 0 (WPA2), 1 (WPA3-SAE), or transition." >&2
+		exit 1
+		;;
+esac
 
 # --- 업링크(NAT) 자동 감지 ------------------------------------------
 if [ "${LAB_NAT}" = "1" ] && [ -z "${LAB_UPLINK}" ]; then
@@ -195,14 +215,31 @@ trap 'exit 0' TERM
 # ============================================================
 # 인터페이스 준비
 # ============================================================
+_security_label="WPA2"
+if [ "${LAB_OPEN}" = "1" ]; then
+	_security_label="OPEN"
+elif [ "${LAB_WPA3}" = "1" ]; then
+	_security_label="WPA3-SAE (PMF Required / 802.11w)"
+elif [ "${LAB_WPA3}" = "transition" ]; then
+	if [ "${LAB_PMF}" = "2" ]; then
+		_security_label="WPA2/WPA3 Transition (PMF Required / 802.11w)"
+	else
+		_security_label="WPA2/WPA3 Transition (PMF Capable / 802.11w)"
+	fi
+elif [ "${LAB_PMF}" = "2" ]; then
+	_security_label="WPA2-PSK-SHA256 (PMF Required / 802.11w)"
+elif [ "${LAB_PMF}" = "1" ]; then
+	_security_label="WPA2 (PMF Capable / 802.11w)"
+fi
+
 echo "[*] Victim AP configuration"
 echo "    ESSID     : ${LAB_ESSID}"
 if [ "${LAB_OPEN}" = "1" ]; then
 	echo "    Security  : OPEN"
 elif [ "${_dashboard_mode}" -eq 0 ]; then
-	echo "    Security  : WPA2 (passphrase: ${LAB_PASS})"
+	echo "    Security  : ${_security_label} (passphrase: ${LAB_PASS})"
 else
-	echo "    Security  : WPA2"
+	echo "    Security  : ${_security_label}"
 fi
 echo "    Channel   : ${LAB_CHANNEL}"
 echo "    Interface : ${LAB_IFACE}"
@@ -242,8 +279,27 @@ fi
 	if [ "${LAB_OPEN}" != "1" ]; then
 		echo "wpa=2"
 		echo "wpa_passphrase=${LAB_PASS}"
-		echo "wpa_key_mgmt=WPA-PSK"
 		echo "rsn_pairwise=CCMP"
+		if [ "${LAB_WPA3}" = "1" ]; then
+			echo "wpa_key_mgmt=SAE"
+			echo "ieee80211w=2"
+			echo "sae_require_mfp=1"
+		elif [ "${LAB_WPA3}" = "transition" ]; then
+			echo "wpa_key_mgmt=WPA-PSK WPA-PSK-SHA256 SAE"
+			if [ "${LAB_PMF}" = "2" ]; then
+				echo "ieee80211w=2"
+			else
+				echo "ieee80211w=1"
+			fi
+		elif [ "${LAB_PMF}" = "2" ]; then
+			echo "wpa_key_mgmt=WPA-PSK-SHA256"
+			echo "ieee80211w=2"
+		elif [ "${LAB_PMF}" = "1" ]; then
+			echo "wpa_key_mgmt=WPA-PSK WPA-PSK-SHA256"
+			echo "ieee80211w=1"
+		else
+			echo "wpa_key_mgmt=WPA-PSK"
+		fi
 	fi
 } > "${_hostapd_conf}"
 
@@ -328,10 +384,11 @@ fi
 echo
 echo "================================================================"
 echo " [+] Victim AP is up"
-echo "     ESSID   : ${LAB_ESSID}"
-echo "     BSSID   : ${_bssid}"
-echo "     Channel : ${LAB_CHANNEL}"
-echo "     DHCP    : ${LAB_DHCP_START} - ${LAB_DHCP_END}"
+echo "     ESSID    : ${LAB_ESSID}"
+echo "     BSSID    : ${_bssid}"
+echo "     Security : ${_security_label}"
+echo "     Channel  : ${LAB_CHANNEL}"
+echo "     DHCP     : ${LAB_DHCP_START} - ${LAB_DHCP_END}"
 echo "================================================================"
 
 _ap_open_info_window

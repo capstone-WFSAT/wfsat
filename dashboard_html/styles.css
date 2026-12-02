@@ -2984,6 +2984,100 @@ tr.detect-tone-attack { background: rgba(255, 93, 115, 0.05); }
   background: var(--red-soft);
 }
 
+.evil-btn-defense {
+  border-color: rgba(62, 214, 161, 0.42);
+  color: #c5f5e5;
+}
+
+.evil-btn-defense:not(:disabled):hover {
+  border-color: var(--green);
+  background: var(--green-soft);
+}
+
+.evil-btn-defense.is-active-defense {
+  border-color: var(--green);
+  background: var(--green-soft);
+  color: var(--green);
+  font-weight: 700;
+}
+
+.evil-defense-bar {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: rgba(6, 22, 38, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.evil-defense-bar.is-protected {
+  border-color: rgba(52, 200, 255, 0.34);
+  background: rgba(52, 200, 255, 0.06);
+}
+
+.evil-defense-bar.is-verified {
+  border-color: rgba(62, 214, 161, 0.44);
+  background: rgba(62, 214, 161, 0.08);
+}
+
+.evil-defense-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.evil-defense-head .arp-state-chip {
+  margin-left: 0;
+}
+
+.evil-defense-head strong {
+  color: var(--text);
+  font-size: 0.86rem;
+}
+
+.evil-defense-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.evil-defense-pill {
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(145, 168, 188, 0.08);
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.evil-defense-pill.is-on {
+  border-color: rgba(62, 214, 161, 0.45);
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.evil-defense-pill.is-warn {
+  border-color: rgba(255, 93, 115, 0.45);
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.evil-finding-defense {
+  border-left: 3px solid var(--green);
+  padding-left: 10px;
+}
+
+.evil-finding-defense .exec-chip {
+  border-color: rgba(62, 214, 161, 0.45);
+  color: var(--green);
+  background: var(--green-soft);
+}
+
 .arp-live-hosts {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

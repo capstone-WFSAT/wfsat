@@ -42,8 +42,12 @@
 1. `session start` — 무선 장치 3개 배정(또는 `mac80211_hwsim` 가상 랩 자동 생성), 정상 AP 생성, `radio` 연속 캡처 시작
 2. 실기: 피해자 기기를 정상 AP에 연결 / 가상 랩: 가상 단말이 자동 WPA2 접속·DHCP·ping → **정상 기준 자동 확보**
 3. `session attack` — 가짜 AP(OPEN) 생성 및 실제 Beacon 확인 후 Deauth 시작
-4. `session stop-attack` — 가짜 AP와 Deauth만 중지(정상 AP와 캡처는 유지해 복구 비교)
-5. `session stop` — 모든 프로세스 정리 및 장치/가상 랩 원래 상태 복원 (PCAP·`frames.jsonl` 보존)
+4. **방어 적용·검증** (공격 중 또는 공격 전후 언제든 토글 가능):
+   - `session defend-pmf` — 정상 AP(및 가상 단말)에 **802.11w PMF 필수**(`ieee80211w=2`, `WPA-PSK-SHA256`) 적용/해제 → 비보호 Deauth 무시 및 정상 AP 연결 유지 관측
+   - `session defend-wpa3` — 정상 AP(및 가상 단말)에 **WPA3-SAE + PMF 필수**(`wpa_key_mgmt=SAE`, `ieee80211w=2`) 적용/해제 (hostapd/드라이버가 SAE 미지원 시 WPA2-PSK-SHA256 + PMF 필수로 자동 폴백)
+   - `session block-open` — 가상 단말(`wfsat-et-victim`)의 `key_mgmt=NONE` 프로필 제거/복원 → 동일 SSID 사칭 OPEN AP 자동 로밍 차단 검증
+5. `session stop-attack` — 가짜 AP와 Deauth만 중지(정상 AP와 캡처는 유지해 복구 비교 및 방어 후 재공격 검증 가능)
+6. `session stop` — 모든 프로세스 정리 및 장치/가상 랩 원래 상태 복원 (PCAP·`frames.jsonl` 보존)
 
 ### 2. 콘솔 가상 랩 실행 + 대시보드 실시간 연동 (`practice.evil_lab`)
 물리 Wi-Fi 어댑터 없이 터미널에서 직접 실습하면서 대시보드(`http://127.0.0.1:5000`)에 실시간 패킷·증거를 연동할 수 있습니다.
@@ -51,6 +55,9 @@
 ```bash
 # 터미널 1: mac80211_hwsim 가상 랩 + 정상 AP + 가상 피해자 단말 + 대시보드 실시간 연동
 sudo python3 -m practice.evil_lab
+# 방어 모드로 바로 시작할 때:
+sudo python3 -m practice.evil_lab --pmf 2 --block-open    # WPA2-PSK-SHA256 + PMF 필수 + Open 로밍 차단
+sudo python3 -m practice.evil_lab --wpa3 --block-open     # WPA3-SAE + PMF 필수 + Open 로밍 차단
 
 # 터미널 2: 가짜 OPEN AP + Deauth 공격 (Ctrl+C 시 공격만 중지, 정상 AP·대시보드 유지)
 sudo python3 -m practice.evil_lab --attack
@@ -63,8 +70,10 @@ sudo python3 -m practice.evil_lab --cleanup
 
 ### 3. 단독 CLI 실행 (레거시 스크립트)
 ```bash
-# 1) 개방형 피해 AP 생성 (대상 자동 등록)
-sudo LAB_OPEN=1 bash evil_twin/lab_victim_ap.sh
+# 1) 피해 AP 생성 (대상 자동 등록)
+sudo LAB_OPEN=1 bash evil_twin/lab_victim_ap.sh          # 개방형(OPEN)
+sudo LAB_PMF=2 bash evil_twin/lab_victim_ap.sh           # WPA2-PSK-SHA256 + PMF 필수(802.11w)
+sudo LAB_WPA3=1 bash evil_twin/lab_victim_ap.sh          # WPA3-SAE + PMF 필수(802.11w)
 
 # 2) 공격 실행 (외부 AP 대상일 땐 먼저 bash evil_twin/et_scan.sh)
 sudo bash evil_twin/et_sniffing_attack.sh
