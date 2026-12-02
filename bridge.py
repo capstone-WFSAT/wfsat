@@ -128,7 +128,7 @@ ALLOWED_COMMANDS = [
     {"label": "패킷 캡처", "alias": "capture", "prefix": "bash beacon_flood/et_capture.sh", "group": "탐지",
      "allow_args": True, "root": True, "background": True, "desc": "관리 프레임 몇 초 캡처 → pcap 저장 (CAP_SECS/CAP_CHANNEL env)"},
     {"label": "오프라인 PCAP 탐지", "alias": "detect", "prefix": "python3 detector/et_detector.py", "group": "탐지",
-     "allow_args": True, "root": True, "desc": "pcap 분석으로 Evil Twin·Beacon Flood·KARMA(S5)·WPS(S6) 탐지 (최신 세션 자동 분석 지원)"},
+     "allow_args": True, "root": True, "desc": "pcap 분석으로 Evil Twin·Beacon Flood·KARMA(S5)·WPS(S6)·ARP 스푸핑(S7) 탐지 (최신 세션 자동 분석 지원)"},
     {"label": "공격 중지", "alias": "stop", "prefix": "bash et_stop.sh", "group": "조회",
      "allow_args": True, "root": True, "desc": "실행 중인 공격 중지 (stop all = 피해 AP까지)"},
     {"label": "무선 인터페이스", "alias": "iface", "prefix": "iw dev", "group": "조회",
@@ -338,8 +338,46 @@ def exec_job_log(job_id, offset):
             "offset": new_offset, "running": bool(running), "returncode": returncode}
 
 
+def _pick_arp_pcap(private_dir):
+    for name in ("gateway.pcapng", "client.pcapng", "lan.pcapng", "attacker.pcapng"):
+        cand = os.path.join(private_dir, name)
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
 def _latest_scenario_capture(scenario):
-    """가장 최근 해당 시나리오 세션의 radio.pcapng 또는 capture_*.pcap 경로를 반환."""
+    """가장 최근 해당 시나리오 세션의 PCAP/PCAPNG 경로를 반환."""
+    if scenario == "arp-spoofing":
+        if _PRACTICE is not None and _PRACTICE.scenario == "arp-spoofing" and _PRACTICE.path is not None:
+            picked = _pick_arp_pcap(os.path.join(str(_PRACTICE.path), "private"))
+            if picked:
+                return picked
+        practice_dir = os.path.join(LOG_DIR, "practice")
+        candidates = sorted(
+            glob.glob(os.path.join(practice_dir, "session_*", "session.json")),
+            key=os.path.getmtime,
+            reverse=True,
+        )
+        for meta_path in candidates:
+            meta = _read_json_file(meta_path)
+            if isinstance(meta, dict) and meta.get("scenario") == "arp-spoofing":
+                picked = _pick_arp_pcap(os.path.join(os.path.dirname(meta_path), "private"))
+                if picked:
+                    return picked
+        cli_live = read_cli_arp_live()
+        if isinstance(cli_live, dict) and cli_live.get("id"):
+            picked = _pick_arp_pcap(os.path.join(LOG_DIR, "practice", cli_live["id"], "private"))
+            if picked:
+                return picked
+        lan_pcaps = sorted(
+            glob.glob(os.path.join(LOG_DIR, "scenarios", "arp-spoofing", "arp_lan_*.pcap*")),
+            key=os.path.getmtime,
+            reverse=True,
+        )
+        if lan_pcaps:
+            return lan_pcaps[0]
+        return None
     if _PRACTICE is not None and _PRACTICE.scenario == scenario and _PRACTICE.path is not None:
         return os.path.join(str(_PRACTICE.path), "private", "radio.pcapng")
     practice_dir = os.path.join(LOG_DIR, "practice")
@@ -396,8 +434,8 @@ def run_command(cmd, *, scenario=None):
         return {"ok": False, "command": cmd, "error": "빈 명령입니다."}
     if cmd.startswith("session "):
         tokens = cmd.split()
-        if len(tokens) != 2 or tokens[1] not in ("start", "attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "stop"):
-            return {"ok": False, "error": "session start|attack|stop-attack|probe-test|pin-test|lock-wps|defend-pmf|defend-wpa3|block-open|defend-allowlist|defend-ratelimit|defend-channel|stop 만 지원합니다."}
+        if len(tokens) != 2 or tokens[1] not in ("start", "attack", "stop-attack", "probe-test", "defend-autojoin", "defend-macrand", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "defend-static", "defend-dai", "stop"):
+            return {"ok": False, "error": "session start|attack|stop-attack|probe-test|defend-autojoin|defend-macrand|pin-test|lock-wps|defend-pmf|defend-wpa3|block-open|defend-allowlist|defend-ratelimit|defend-channel|defend-static|defend-dai|stop 만 지원합니다."}
         return practice_command(tokens[1], scenario)
     cmd = _resolve_alias(cmd)  # 별칭(scan/attack/…)을 실제 명령으로 변환
     for ch in _FORBIDDEN_CHARS:
@@ -441,12 +479,17 @@ def run_command(cmd, *, scenario=None):
             return {"ok": False, "error": "실행 중인 세션의 배정/캡처를 변경할 수 없습니다. session stop 으로 전체 종료하세요."}
     is_detector = tokens[:2] == ["python3", "detector/et_detector.py"]
     if is_detector:
-        if scenario in ("beacon-flood", "karma", "wps") and (len(tokens) == 2 or tokens[2:] == ["--latest"]):
+        if scenario in ("beacon-flood", "karma", "wps", "arp-spoofing") and (len(tokens) == 2 or tokens[2:] == ["--latest"]):
             pcap_path = _latest_scenario_capture(scenario)
             if not pcap_path:
-                label = {"beacon-flood": "Beacon Flood", "karma": "KARMA", "wps": "WPS"}.get(scenario, scenario)
+                label = {
+                    "beacon-flood": "Beacon Flood",
+                    "karma": "KARMA",
+                    "wps": "WPS",
+                    "arp-spoofing": "ARP 스푸핑",
+                }.get(scenario, scenario)
                 return {"ok": False, "command": cmd,
-                        "error": f"분석할 {label} 캡처 파일이 없습니다. 먼저 세션을 시작하거나 capture를 실행하세요."}
+                        "error": f"분석할 {label} 캡처 파일이 없습니다. 먼저 세션을 시작하거나 캡처를 실행하세요."}
             tokens = ["python3", "detector/et_detector.py", pcap_path, "--scenario", scenario]
         if "--log-dir" not in tokens:
             tokens.extend(["--log-dir", LOG_DIR])
@@ -534,8 +577,9 @@ def read_detections(*, scenario=None, include_association=False):
         "beacon_timeline": data.get("beacon_timeline"),
         "karma_timeline": data.get("karma_timeline"),
         "wps_timeline": data.get("wps_timeline"),
+        "arp_timeline": data.get("arp_timeline"),
     }
-    if scenario in ("beacon-flood", "karma", "wps") and isinstance(data.get("capture_source"), dict):
+    if scenario in ("beacon-flood", "karma", "wps", "arp-spoofing") and isinstance(data.get("capture_source"), dict):
         detections["capture_source"] = data["capture_source"]
     if include_association:
         detections["association_timeline"] = data.get("association_timeline")
@@ -822,8 +866,17 @@ def karma_practice_live_data(session):
     responders = evidence.get("responders") or []
     exposed = evidence.get("exposed_ssids") or []
     lured = evidence.get("lured_clients") or []
+    defense = evidence.get("defense") or {}
     suspects = [r for r in responders if r.get("verdict") != "normal"]
     effective_attack = "running" if (attack_status == "running" or (session.get("active") and suspects)) else attack_status
+
+    def_tags = []
+    if defense.get("auto_join_disabled"):
+        def_tags.append("자동연결 해제(검증됨)" if defense.get("auto_join_verified") else "자동연결 해제")
+    if defense.get("mac_randomization"):
+        def_tags.append("MAC 랜덤화(검증됨)" if defense.get("mac_rand_verified") else "MAC 랜덤화")
+    base_method = "KARMA (airbase-ng -P)" if effective_attack == "running" else ("중지됨" if effective_attack == "stopped" else "미시작")
+    dos_method = f"{base_method} · 방어: {', '.join(def_tags)}" if def_tags else base_method
 
     summary = {
         "scenario": "karma",
@@ -832,7 +885,7 @@ def karma_practice_live_data(session):
         "bssid": suspects[0]["bssid"] if suspects else "(KARMA 응답 대기)",
         "channel": next((r.get("channel") for r in responders if r.get("channel") is not None), None),
         "interface": iface_label,
-        "dos_method": "KARMA (airbase-ng -P)" if effective_attack == "running" else ("중지됨" if effective_attack == "stopped" else "미시작"),
+        "dos_method": dos_method,
         "elapsed_seconds": max(0, int((session.get("updated", 0) - session.get("started", 0)) / 1000)),
         "connected_clients": len(lured),
         "credentials_captured": None,
@@ -897,6 +950,7 @@ def karma_practice_live_data(session):
             "responders": responders,
             "pairs": evidence.get("probe_pairs") or [],
             "exposed_ssids": exposed,
+            "defense": defense,
             "metrics": {
                 "directed_probes": (evidence.get("counts") or {}).get("Probe Request", 0),
                 "probe_responses": (evidence.get("counts") or {}).get("Probe Response", 0),
@@ -905,6 +959,9 @@ def karma_practice_live_data(session):
                 "max_ssids_per_bssid": evidence.get("max_ssids_per_bssid", 0),
                 "controlled_sent": evidence.get("controlled_sent", 0),
                 "controlled_responded": evidence.get("controlled_responded", 0),
+                "wildcard_probes": defense.get("wildcard_probe_count", 0),
+                "auto_join_verified": bool(defense.get("auto_join_verified")),
+                "mac_rand_verified": bool(defense.get("mac_rand_verified")),
             },
         },
     }
@@ -913,16 +970,41 @@ def karma_practice_live_data(session):
 
 def arp_practice_live_data(session, cli_summary=None):
     evidence = session.get("evidence") or {}
+    devices = evidence.get("devices") or {}
+    defense = evidence.get("defense") or {}
+    is_lan = (session.get("mode") == "lan") or (evidence.get("mode") == "lan")
     cli_running = isinstance(cli_summary, dict) and cli_summary.get("status") == "running"
-    observed_active = bool(evidence.get("client_poisoned") or evidence.get("gateway_poisoned") or evidence.get("ttl_dropped"))
+    observed_active = bool(
+        evidence.get("client_poisoned")
+        or evidence.get("gateway_poisoned")
+        or evidence.get("ttl_dropped")
+        or (is_lan and (evidence.get("spoofed_arp_count") or 0) > 0)
+    )
     if session.get("attack_status") == "running" or cli_running or observed_active:
         effective_attack = "running"
     else:
         effective_attack = session.get("attack_status", "idle")
+
+    def_tags = []
+    if defense.get("static_arp_enabled"):
+        def_tags.append("정적 ARP(검증됨)" if defense.get("static_arp_verified") else "정적 ARP")
+    if defense.get("dai_enabled"):
+        def_tags.append("DAI 필터(검증됨)" if defense.get("dai_verified") else "DAI 필터")
+    base_method = (
+        "일반 LAN ARP 감시" if is_lan
+        else ("ARP Spoofing (arpspoof)" if effective_attack == "running" else ("중지됨" if effective_attack == "stopped" else "미시작"))
+    )
+    dos_method = f"{base_method} · 방어: {', '.join(def_tags)}" if def_tags else base_method
+
+    iface_label = (
+        f"{(devices.get('client') or {}).get('iface') or 'LAN'} (일반 LAN 감시)"
+        if is_lan else "atk0 (wfsat-attacker)"
+    )
     summary = {
+        "scenario": "arp-spoofing",
         "status": session.get("status") if session.get("status") in ("failed", "finished", "stopping") else effective_attack,
-        "interface": "atk0 (wfsat-attacker)",
-        "dos_method": "ARP Spoofing (arpspoof)" if effective_attack == "running" else "미시작",
+        "interface": iface_label,
+        "dos_method": dos_method,
         "elapsed_seconds": max(0, int((session.get("updated", 0) - session.get("started", 0)) / 1000)),
         "connected_clients": None,
         "credentials_captured": None,
@@ -935,7 +1017,170 @@ def arp_practice_live_data(session, cli_summary=None):
         }
         for ev in evidence.get("events", [])
     ]
-    detections = {"source": "practice", "ap_table": [], "findings": []}
+
+    gw_info = devices.get("gateway") or {}
+    cl_info = devices.get("client") or {}
+    atk_info = devices.get("attacker") or {}
+    gw_ip = gw_info.get("ip") or "192.0.2.1"
+    gw_mac = (gw_info.get("mac") or "").upper()
+    cl_ip = cl_info.get("ip") or "192.0.2.2"
+    cl_mac = (cl_info.get("mac") or "").upper()
+    atk_mac = (atk_info.get("mac") or "").upper()
+    baseline = evidence.get("baseline") or {}
+    spoofed_cnt = int(evidence.get("spoofed_arp_count") or 0)
+    unsol_cnt = int(evidence.get("unsolicited_arp_count") or 0)
+    atk_icmp_cnt = int(evidence.get("attacker_icmp_count") or 0)
+    conflict_ips = list(evidence.get("conflict_ips") or [])
+    multi_ip_macs = list(evidence.get("multi_ip_macs") or [])
+
+    findings = []
+    if evidence.get("client_poisoned"):
+        cur_mac = (evidence.get("client_gw_mac") or "").upper()
+        findings.append({
+            "type": "ARP Spoofing",
+            "pattern": "arp-table-poisoned-client",
+            "severity": "HIGH",
+            "ssid": f"{gw_ip} (단말 ARP 오염)",
+            "ip": gw_ip,
+            "suspect_bssid": cur_mac or atk_mac,
+            "legit_bssid": [gw_mac] if gw_mac else [],
+            "enc": "ARP/L2",
+            "score": 0.9,
+            "count": spoofed_cnt or 1,
+            "ref": evidence.get("last_spoofed_ref") or "",
+            "reasons": [
+                f"S7: 단말 ARP 테이블에서 게이트웨이 {gw_ip} 매핑이 {cur_mac} 로 오염됨 (정상 기준 {gw_mac or '미확인'})"
+            ],
+        })
+    if evidence.get("gateway_poisoned"):
+        cur_mac = (evidence.get("gateway_client_mac") or "").upper()
+        findings.append({
+            "type": "ARP Spoofing",
+            "pattern": "arp-table-poisoned-gateway",
+            "severity": "HIGH",
+            "ssid": f"{cl_ip} (게이트웨이 ARP 오염)",
+            "ip": cl_ip,
+            "suspect_bssid": cur_mac or atk_mac,
+            "legit_bssid": [cl_mac] if cl_mac else [],
+            "enc": "ARP/L2",
+            "score": 0.9,
+            "count": spoofed_cnt or 1,
+            "ref": evidence.get("last_spoofed_ref") or "",
+            "reasons": [
+                f"S7: 게이트웨이 ARP 테이블에서 단말 {cl_ip} 매핑이 {cur_mac} 로 오염됨 (정상 기준 {cl_mac or '미확인'})"
+            ],
+        })
+    if evidence.get("ttl_dropped"):
+        base_ttl = baseline.get("client_reply_ttl")
+        cur_ttl = evidence.get("latest_client_reply_ttl")
+        findings.append({
+            "type": "ARP Spoofing",
+            "pattern": "mitm-ttl-drop",
+            "severity": "HIGH",
+            "ssid": f"{cl_ip} (MITM TTL {base_ttl}→{cur_ttl})",
+            "ip": cl_ip,
+            "suspect_bssid": atk_mac or (evidence.get("client_gw_mac") or "").upper(),
+            "legit_bssid": [gw_mac] if gw_mac else [],
+            "enc": "ICMP/L3",
+            "score": 0.85,
+            "count": 1,
+            "ref": evidence.get("latest_client_reply_ref") or "",
+            "reasons": [
+                f"S7-ttl-drop: 단말 수신 ICMP Echo Reply TTL 감소 관측 ({base_ttl} → {cur_ttl}) — 중간자 중계(ip_forward) 징후"
+            ],
+        })
+    if atk_icmp_cnt > 0:
+        findings.append({
+            "type": "ARP Spoofing",
+            "pattern": "mitm-icmp-intercept",
+            "severity": "HIGH",
+            "ssid": f"{cl_ip} (공격자 ICMP 가로채기 {atk_icmp_cnt}건)",
+            "ip": cl_ip,
+            "suspect_bssid": atk_mac,
+            "legit_bssid": [gw_mac] if gw_mac else [],
+            "enc": "ICMP/MITM",
+            "score": 0.95,
+            "count": atk_icmp_cnt,
+            "ref": evidence.get("last_attacker_icmp_ref") or "",
+            "reasons": [
+                f"공격자 인터페이스({atk_info.get('iface') or 'atk0'})에서 단말↔서버 ICMP {atk_icmp_cnt}건 가로채기 관측"
+            ],
+        })
+    if spoofed_cnt > 0 or conflict_ips:
+        reported_conflict = any(f.get("pattern") == "arp-ip-mac-conflict" for f in findings)
+        if not reported_conflict:
+            target_ip = conflict_ips[0] if conflict_ips else gw_ip
+            ip_entries = (evidence.get("ip_macs") or {}).get(target_ip) or []
+            macs = [str(item.get("mac") or "").upper() for item in ip_entries if item.get("mac")]
+            blocked_note = ""
+            if defense.get("dai_verified"):
+                blocked_note = " (브리지 DAI 필터로 차단됨)"
+            elif defense.get("static_arp_verified"):
+                blocked_note = " (정적 ARP로 무시됨)"
+            findings.append({
+                "type": "ARP Spoofing",
+                "pattern": "arp-ip-mac-conflict",
+                "severity": "HIGH" if (spoofed_cnt >= 2 or len(conflict_ips) >= 1) else "MEDIUM",
+                "ssid": f"{target_ip} (위조 ARP {spoofed_cnt}건{blocked_note})",
+                "ip": target_ip,
+                "suspect_bssid": atk_mac or (macs[-1] if macs else ""),
+                "legit_bssid": [gw_mac] if gw_mac else [],
+                "macs": macs,
+                "enc": "ARP/L2",
+                "score": 0.8 if spoofed_cnt >= 2 else 0.5,
+                "count": spoofed_cnt,
+                "unsolicited_count": unsol_cnt,
+                "ref": evidence.get("last_spoofed_ref") or "",
+                "reasons": [
+                    f"S7: 위조 ARP Reply {spoofed_cnt}건 및 IP–MAC 충돌({', '.join(conflict_ips) or target_ip}) 관측{blocked_note}"
+                ],
+            })
+    elif multi_ip_macs:
+        top = multi_ip_macs[0]
+        findings.append({
+            "type": "ARP Spoofing",
+            "pattern": "arp-multi-ip-mac",
+            "severity": "HIGH",
+            "ssid": f"{', '.join(top.get('ips', [])[:2])} (단일 MAC 다중 IP)",
+            "ip": (top.get("ips") or [""])[0],
+            "suspect_bssid": str(top.get("mac") or "").upper(),
+            "legit_bssid": [],
+            "enc": "ARP/L2",
+            "score": 0.8,
+            "count": len(top.get("ips") or []),
+            "reasons": [
+                f"S7-multi-ip: 단일 MAC({str(top.get('mac') or '').upper()})이 다중 IP({', '.join(top.get('ips') or [])})를 동시 주장함"
+            ],
+        })
+
+    detections = {
+        "source": "practice",
+        "ap_table": [],
+        "findings": findings,
+        "arp_timeline": {
+            "mode": evidence.get("mode") or "netns",
+            "ip_macs": evidence.get("ip_macs") or {},
+            "conflict_ips": conflict_ips,
+            "multi_ip_macs": multi_ip_macs,
+            "defense": defense,
+            "metrics": {
+                "arp_packets": int((evidence.get("counts") or {}).get("ARP Request", 0))
+                               + int((evidence.get("counts") or {}).get("ARP Reply", 0)),
+                "arp_requests": int((evidence.get("counts") or {}).get("ARP Request", 0)),
+                "arp_replies": int((evidence.get("counts") or {}).get("ARP Reply", 0)),
+                "unsolicited_replies": unsol_cnt,
+                "spoofed_arp_count": spoofed_cnt,
+                "attacker_icmp_count": atk_icmp_cnt,
+                "conflict_ips": len(conflict_ips),
+                "multi_ip_macs": len(multi_ip_macs),
+                "ttl_drops": 1 if evidence.get("ttl_dropped") else 0,
+                "dai_dropped_packets": int(defense.get("dai_dropped_packets") or 0),
+                "static_arp_verified": bool(defense.get("static_arp_verified")),
+                "dai_verified": bool(defense.get("dai_verified")),
+                "suspect_findings": len(findings),
+            },
+        },
+    }
     return summary, events, detections
 
 
@@ -1066,6 +1311,15 @@ def build_state(scenario=None):
             arp_session = practice or cli_live
         if arp_session:
             summary, events, detections = arp_practice_live_data(arp_session, cli_summary=read_summary("arp-spoofing"))
+            offline = read_detections(scenario="arp-spoofing", include_association=not REPORT_ONLY)
+            if offline.get("capture_source"):
+                detections["capture_source"] = offline["capture_source"]
+            if offline.get("arp_timeline"):
+                detections["offline_arp_timeline"] = offline["arp_timeline"]
+            if offline.get("findings"):
+                detections["offline_findings"] = offline["findings"]
+                if not detections.get("findings"):
+                    detections["findings"] = offline["findings"]
             return {"scenario": scenario, "status": arp_session.get("status"), "summary": summary,
                     "events": events, "practice": arp_session, "detections": detections}
     if show_host and scenario == "beacon-flood":
@@ -1240,7 +1494,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < length <= 1024:
                     raise ValueError("invalid request size")
                 payload = json.loads(self.rfile.read(length))
-                if not isinstance(payload, dict) or payload.get("action") not in ("start", "attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "stop"):
+                if not isinstance(payload, dict) or payload.get("action") not in ("start", "attack", "stop-attack", "probe-test", "defend-autojoin", "defend-macrand", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "defend-static", "defend-dai", "stop"):
                     raise ValueError("invalid action")
                 self._send_json(practice_command(payload["action"], payload.get("scenario")))
             except (ValueError, TypeError, OSError) as exc:

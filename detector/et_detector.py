@@ -43,6 +43,10 @@ except (AttributeError, ValueError):
 
 try:
     from scapy.all import (
+        ARP,
+        Ether,
+        ICMP,
+        IP,
         PcapReader,
         RadioTap,
         Dot11,
@@ -124,6 +128,14 @@ WPS_MIN_ATTEMPTS = 4
 WPS_SUSPECT_ATTEMPTS = 2
 WPS_MIN_NACKS = 3
 WPS_EXCHANGE_LIMIT = 200
+
+# ARP Spoofing (S7): IP–MAC 매핑 충돌, 단일 MAC 다중 IP 사칭, 비요청 ARP Reply 반복, MITM TTL 감소
+ARP_CONFLICT_MIN_MACS = 2
+ARP_UNSOLICITED_MIN = 4
+ARP_REQUEST_WINDOW_MS = 5000
+ARP_EVENT_LIMIT = 200
+_ARP_IGNORED_MACS = {"", "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"}
+_ARP_IGNORED_IPS = {"", "0.0.0.0", "255.255.255.255"}
 
 # RSN AKM suite 식별자
 AKM_SAE = b"\x00\x0f\xac\x08"  # WPA3-SAE
@@ -435,12 +447,182 @@ ASSOCIATION_LAYERS = {
 }
 
 
+def new_arp_timeline() -> dict:
+    """ARP/ICMP 오프라인 분석용 누적 구조체를 생성한다."""
+    return {
+        "arp_packets": 0,
+        "arp_requests": 0,
+        "arp_replies": 0,
+        "unsolicited_replies": 0,
+        "mac_mismatches": 0,
+        "icmp_packets": 0,
+        "ip_macs": {},
+        "conflicts": [],
+        "multi_ip_macs": [],
+        "ttl_anomalies": [],
+        "events": [],
+        "metrics": {},
+        "_raw_ip_macs": {},
+        "_raw_mac_ips": {},
+        "_raw_requests": [],
+        "_raw_icmp_flows": {},
+    }
+
+
+def record_arp_packet(arp_timeline: dict, pkt, frame_idx: int, timestamp_ms: int) -> None:
+    """Ethernet/IP/ARP/ICMP 패킷에서 ARP 스푸핑 및 MITM TTL 감소 근거를 누적한다."""
+    if pkt.haslayer(ARP):
+        arp = pkt[ARP]
+        op = int(getattr(arp, "op", 0) or 0)
+        psrc = str(getattr(arp, "psrc", "") or "").strip()
+        hwsrc = str(getattr(arp, "hwsrc", "") or "").strip().lower()
+        pdst = str(getattr(arp, "pdst", "") or "").strip()
+        hwdst = str(getattr(arp, "hwdst", "") or "").strip().lower()
+        eth_src = str(getattr(pkt[Ether], "src", "") or "").strip().lower() if pkt.haslayer(Ether) else ""
+
+        arp_timeline["arp_packets"] += 1
+        unsolicited = False
+        mac_mismatch = False
+
+        raw_reqs = arp_timeline.setdefault("_raw_requests", [])
+        if op == 1:
+            arp_timeline["arp_requests"] += 1
+            raw_reqs.append({
+                "ts": timestamp_ms,
+                "psrc": psrc,
+                "pdst": pdst,
+                "hwsrc": hwsrc,
+            })
+            if len(raw_reqs) > 200:
+                del raw_reqs[:-200]
+        elif op == 2:
+            arp_timeline["arp_replies"] += 1
+            matched = False
+            for req in reversed(raw_reqs):
+                dt = timestamp_ms - req["ts"]
+                if dt < 0 or dt > ARP_REQUEST_WINDOW_MS:
+                    continue
+                if req["pdst"] == psrc and (req["psrc"] in _ARP_IGNORED_IPS or req["psrc"] == pdst):
+                    matched = True
+                    break
+            unsolicited = not matched
+            if unsolicited:
+                arp_timeline["unsolicited_replies"] += 1
+            mac_mismatch = bool(eth_src and hwsrc and eth_src != hwsrc)
+            if mac_mismatch:
+                arp_timeline["mac_mismatches"] += 1
+
+        if op in (1, 2) and psrc not in _ARP_IGNORED_IPS and hwsrc not in _ARP_IGNORED_MACS:
+            raw_ip_macs = arp_timeline.setdefault("_raw_ip_macs", {})
+            ip_map = raw_ip_macs.setdefault(psrc, {})
+            rec = ip_map.get(hwsrc)
+            if rec is None:
+                rec = {
+                    "mac": hwsrc,
+                    "first_ms": timestamp_ms,
+                    "last_ms": timestamp_ms,
+                    "first_frame": frame_idx,
+                    "last_frame": frame_idx,
+                    "request_count": 0,
+                    "reply_count": 0,
+                    "unsolicited_count": 0,
+                    "mac_mismatch_count": 0,
+                }
+                ip_map[hwsrc] = rec
+            rec["last_ms"] = max(rec["last_ms"], timestamp_ms)
+            rec["last_frame"] = frame_idx
+            if op == 1:
+                rec["request_count"] += 1
+            else:
+                rec["reply_count"] += 1
+                if unsolicited:
+                    rec["unsolicited_count"] += 1
+                if mac_mismatch:
+                    rec["mac_mismatch_count"] += 1
+
+            if op == 2:
+                raw_mac_ips = arp_timeline.setdefault("_raw_mac_ips", {})
+                mrec = raw_mac_ips.setdefault(hwsrc, {
+                    "ips": set(),
+                    "unsolicited_ips": set(),
+                    "reply_count": 0,
+                    "unsolicited_count": 0,
+                    "first_frame": frame_idx,
+                })
+                mrec["ips"].add(psrc)
+                mrec["reply_count"] += 1
+                if unsolicited:
+                    mrec["unsolicited_ips"].add(psrc)
+                    mrec["unsolicited_count"] += 1
+
+        if op in (1, 2) and len(arp_timeline["events"]) < ARP_EVENT_LIMIT:
+            arp_timeline["events"].append({
+                "frame": frame_idx,
+                "timestamp_ms": timestamp_ms,
+                "kind": "ARP Reply" if op == 2 else "ARP Request",
+                "op": op,
+                "src_ip": psrc,
+                "src_mac": hwsrc.upper(),
+                "dst_ip": pdst,
+                "dst_mac": hwdst.upper(),
+                "eth_src": eth_src.upper(),
+                "unsolicited": unsolicited,
+                "mac_mismatch": mac_mismatch,
+            })
+        return
+
+    if pkt.haslayer(IP) and pkt.haslayer(ICMP):
+        ip_layer = pkt[IP]
+        icmp_layer = pkt[ICMP]
+        icmp_type = int(getattr(icmp_layer, "type", -1))
+        if icmp_type not in (0, 8):
+            return
+        arp_timeline["icmp_packets"] += 1
+        ttl = int(getattr(ip_layer, "ttl", 0) or 0)
+        if ttl <= 0:
+            return
+        src_ip = str(getattr(ip_layer, "src", "") or "")
+        dst_ip = str(getattr(ip_layer, "dst", "") or "")
+        if not src_ip or not dst_ip:
+            return
+        flows = arp_timeline.setdefault("_raw_icmp_flows", {})
+        fkey = (src_ip, dst_ip, icmp_type)
+        flow = flows.get(fkey)
+        if flow is None:
+            flows[fkey] = {
+                "src_ip": src_ip,
+                "dst_ip": dst_ip,
+                "icmp_type": icmp_type,
+                "first_ttl": ttl,
+                "max_ttl": ttl,
+                "min_ttl": ttl,
+                "last_ttl": ttl,
+                "count": 1,
+                "drop_count": 0,
+                "first_drop_frame": None,
+                "first_drop_ms": None,
+            }
+            return
+        flow["count"] += 1
+        flow["last_ttl"] = ttl
+        if ttl > flow["max_ttl"]:
+            flow["max_ttl"] = ttl
+        if ttl < flow["min_ttl"]:
+            flow["min_ttl"] = ttl
+        if 1 <= (flow["max_ttl"] - ttl) <= 4:
+            flow["drop_count"] += 1
+            if flow["first_drop_frame"] is None:
+                flow["first_drop_frame"] = frame_idx
+                flow["first_drop_ms"] = timestamp_ms
+
+
 def parse_pcap(path: str, beacon_timeline: dict | None = None,
                association_timeline: dict | None = None,
                bin_new_bssids: dict | None = None,
                karma_timeline: dict | None = None,
-               wps_timeline: dict | None = None) -> dict:
-    """pcap 을 스트리밍으로 읽어 BSSID 별 AccessPoint 및 Probe/WPS 상관 정보를 구성."""
+               wps_timeline: dict | None = None,
+               arp_timeline: dict | None = None) -> dict:
+    """pcap 을 스트리밍으로 읽어 BSSID 별 AccessPoint 및 Probe/WPS/ARP 상관 정보를 구성."""
     aps: dict[str, AccessPoint] = {}
     seen_beacon_bssids: set[str] = set()
     beacon_first: dict[tuple[str, str], int] = {}
@@ -450,10 +632,12 @@ def parse_pcap(path: str, beacon_timeline: dict | None = None,
     with PcapReader(path) as reader:
         for pkt in reader:
             frame_idx += 1
+            timestamp_ms = int(pkt.time * 1000)
+            if arp_timeline is not None and (pkt.haslayer(ARP) or (pkt.haslayer(IP) and pkt.haslayer(ICMP))):
+                record_arp_packet(arp_timeline, pkt, frame_idx, timestamp_ms)
             if not pkt.haslayer(Dot11):
                 continue
             dot11 = pkt[Dot11]
-            timestamp_ms = int(pkt.time * 1000)
 
             if association_timeline is not None and dot11.type == 0 and dot11.subtype in ASSOCIATION_LAYERS:
                 record_association(association_timeline, pkt, dot11)
@@ -1295,30 +1479,312 @@ def detect_wps(aps: dict, wps_timeline: dict | None = None) -> list:
     return findings
 
 
-def print_report(aps: dict, findings: list) -> None:
+def detect_arp_spoofing(arp_timeline: dict | None = None) -> list:
+    """ARP 스푸핑(S7) 패턴을 오프라인 PCAP에서 탐지한다.
+    1) 동일 IP에 2개 이상 서로 다른 MAC 매핑 충돌 (S7-conflict)
+    2) 단일 MAC이 2개 이상 서로 다른 IP를 비요청 ARP Reply로 사칭 (S7-multi-ip)
+    3) 사전 ARP Request 없이 반복 주입되는 비요청 ARP Reply 폭증 (S7-unsolicited)
+    4) Ethernet 송신 MAC과 ARP Sender MAC 불일치(S7-mac-mismatch) 및 MITM ICMP TTL 감소(S7-ttl-drop)"""
+    if not arp_timeline:
+        return []
+
+    raw_ip_macs = arp_timeline.pop("_raw_ip_macs", {})
+    raw_mac_ips = arp_timeline.pop("_raw_mac_ips", {})
+    arp_timeline.pop("_raw_requests", None)
+    raw_icmp_flows = arp_timeline.pop("_raw_icmp_flows", {})
+
+    # 직렬화 가능한 ip_macs 맵 구축
+    ip_macs_out = {}
+    for ip, mac_map in sorted(raw_ip_macs.items()):
+        entries = sorted(mac_map.values(), key=lambda r: (r["first_ms"], r["mac"]))
+        ip_macs_out[ip] = [
+            {
+                "mac": e["mac"].upper(),
+                "first_ms": e["first_ms"],
+                "last_ms": e["last_ms"],
+                "first_frame": e["first_frame"],
+                "last_frame": e["last_frame"],
+                "request_count": e["request_count"],
+                "reply_count": e["reply_count"],
+                "unsolicited_count": e["unsolicited_count"],
+                "mac_mismatch_count": e["mac_mismatch_count"],
+            }
+            for e in entries
+        ]
+    arp_timeline["ip_macs"] = ip_macs_out
+
+    # 단일 MAC 다중 IP 주장 집계
+    multi_ip_macs = {}
+    multi_ip_list = []
+    for mac, mrec in sorted(raw_mac_ips.items()):
+        ips_sorted = sorted(mrec["ips"])
+        unsol_ips = sorted(mrec["unsolicited_ips"])
+        if len(ips_sorted) >= 2 and (len(unsol_ips) >= 2 or mrec["unsolicited_count"] >= 2):
+            row = {
+                "mac": mac.upper(),
+                "ips": ips_sorted,
+                "unsolicited_ips": unsol_ips,
+                "reply_count": mrec["reply_count"],
+                "unsolicited_count": mrec["unsolicited_count"],
+                "first_frame": mrec["first_frame"],
+            }
+            multi_ip_macs[mac] = row
+            multi_ip_list.append(row)
+    multi_ip_list.sort(key=lambda r: (-len(r["ips"]), -r["unsolicited_count"]))
+    arp_timeline["multi_ip_macs"] = multi_ip_list
+
+    # ICMP TTL 감소 (MITM 중간 홉 삽입) 집계
+    ttl_anomalies = []
+    for flow in raw_icmp_flows.values():
+        if flow["drop_count"] > 0:
+            ttl_anomalies.append({
+                "src_ip": flow["src_ip"],
+                "dst_ip": flow["dst_ip"],
+                "icmp_type": flow["icmp_type"],
+                "baseline_ttl": flow["max_ttl"],
+                "min_ttl": flow["min_ttl"],
+                "drop": flow["max_ttl"] - flow["min_ttl"],
+                "drop_count": flow["drop_count"],
+                "first_drop_frame": flow["first_drop_frame"],
+                "first_drop_ms": flow["first_drop_ms"],
+            })
+    ttl_anomalies.sort(key=lambda a: (-a["drop_count"], a["src_ip"]))
+    arp_timeline["ttl_anomalies"] = ttl_anomalies
+
+    findings = []
+    conflicts_out = []
+    reported_ips: set[str] = set()
+    reported_macs: set[str] = set()
+
+    # 1) 동일 IP 다중 MAC 충돌 (S7-conflict)
+    for ip, mac_map in sorted(raw_ip_macs.items()):
+        if len(mac_map) < ARP_CONFLICT_MIN_MACS:
+            continue
+        entries = sorted(mac_map.values(), key=lambda r: (r["first_ms"], r["mac"]))
+        # 최소 1건 이상의 ARP Reply가 포함되어야 스푸핑 충돌로 간주
+        if not any(e["reply_count"] > 0 for e in entries):
+            continue
+
+        # 정상 기준 후보와 의심(스푸핑) MAC 분리
+        def _suspicion_key(e):
+            return (
+                1 if e["mac"] in multi_ip_macs else 0,
+                1 if e["mac_mismatch_count"] > 0 else 0,
+                e["unsolicited_count"],
+                e["first_ms"],
+            )
+
+        legit = min(entries, key=_suspicion_key)
+        suspects = [e for e in entries if e["mac"] != legit["mac"]]
+        primary_suspect = max(suspects, key=_suspicion_key)
+        suspect_replies = sum(e["reply_count"] for e in suspects)
+        suspect_unsol = sum(e["unsolicited_count"] for e in suspects)
+        suspect_mismatch = sum(e["mac_mismatch_count"] for e in suspects)
+        in_multi_ip = any(e["mac"] in multi_ip_macs for e in suspects)
+
+        is_high = (
+            suspect_unsol >= 2
+            or in_multi_ip
+            or suspect_mismatch > 0
+            or bool(ttl_anomalies)
+            or suspect_replies >= 2
+        )
+        score = round(
+            min(
+                1.0,
+                0.55
+                + (0.15 if in_multi_ip else 0.0)
+                + (0.12 if suspect_unsol >= 2 else 0.0)
+                + (0.12 if ttl_anomalies else 0.0)
+                + (0.08 if suspect_mismatch > 0 else 0.0)
+                + min(0.15, 0.02 * suspect_replies),
+            ),
+            3,
+        ) if is_high else 0.45
+
+        reasons = [
+            f"S7: IP {ip} 에 서로 다른 MAC {len(entries)}개 매핑 충돌 관측 "
+            f"(기준 후보 {legit['mac'].upper()} vs 의심 {primary_suspect['mac'].upper()}, Reply {suspect_replies}건)"
+        ]
+        if suspect_unsol > 0:
+            reasons.append(f"사전 ARP Request 없이 주입된 비요청 ARP Reply {suspect_unsol}건 관측")
+        if in_multi_ip:
+            m_ips = multi_ip_macs[primary_suspect["mac"]]["ips"] if primary_suspect["mac"] in multi_ip_macs else []
+            if m_ips:
+                reasons.append(
+                    f"단일 MAC({primary_suspect['mac'].upper()})이 {len(m_ips)}개 IP({', '.join(m_ips)})를 동시 사칭 (양방향 MITM 징후)"
+                )
+        if suspect_mismatch > 0:
+            reasons.append(f"Ethernet 송신 MAC과 ARP Sender MAC 불일치 {suspect_mismatch}건 관측")
+        if ttl_anomalies:
+            top_ttl = ttl_anomalies[0]
+            reasons.append(
+                f"MITM 홉 증가(ICMP TTL 감소) 관측 · {top_ttl['src_ip']} → {top_ttl['dst_ip']} "
+                f"TTL {top_ttl['baseline_ttl']} → {top_ttl['min_ttl']} ({top_ttl['drop_count']}건)"
+            )
+
+        conflict_row = {
+            "ip": ip,
+            "legit_mac": legit["mac"].upper(),
+            "suspect_mac": primary_suspect["mac"].upper(),
+            "macs": [e["mac"].upper() for e in entries],
+            "suspect_replies": suspect_replies,
+            "unsolicited_replies": suspect_unsol,
+            "severity": "HIGH" if is_high else "MEDIUM",
+        }
+        conflicts_out.append(conflict_row)
+        reported_ips.add(ip)
+        reported_macs.add(primary_suspect["mac"])
+
+        findings.append({
+            "type": "ARP Spoofing",
+            "pattern": "arp-ip-mac-conflict",
+            "severity": "HIGH" if is_high else "MEDIUM",
+            "ssid": f"{ip} (MAC {len(entries)}개 충돌)",
+            "suspect_bssid": primary_suspect["mac"].upper(),
+            "legit_bssid": [legit["mac"].upper()],
+            "ip": ip,
+            "macs": [e["mac"].upper() for e in entries],
+            "channel": None,
+            "enc": "ARP/L2",
+            "score": score,
+            "count": suspect_replies,
+            "unsolicited_count": suspect_unsol,
+            "ttl_drop": ttl_anomalies[0] if ttl_anomalies else None,
+            "reasons": reasons,
+        })
+
+    # 2) 충돌 전 정상 MAC이 캡처되지 않은 공격 중간 캡처 보완: 단일 MAC 다중 IP 사칭 (S7-multi-ip)
+    for row in multi_ip_list:
+        mac_low = row["mac"].lower()
+        if mac_low in reported_macs:
+            continue
+        reported_macs.add(mac_low)
+        reported_ips.update(row["ips"])
+        score = round(min(1.0, 0.70 + 0.05 * len(row["ips"]) + (0.10 if ttl_anomalies else 0.0)), 3)
+        reasons = [
+            f"S7-multi-ip: 단일 MAC({row['mac']})이 서로 다른 {len(row['ips'])}개 IP({', '.join(row['ips'])})를 "
+            f"비요청 ARP Reply {row['unsolicited_count']}건으로 동시 사칭함"
+        ]
+        if ttl_anomalies:
+            top_ttl = ttl_anomalies[0]
+            reasons.append(
+                f"MITM ICMP TTL 감소 동반 · TTL {top_ttl['baseline_ttl']} → {top_ttl['min_ttl']} ({top_ttl['drop_count']}건)"
+            )
+        findings.append({
+            "type": "ARP Spoofing",
+            "pattern": "arp-multi-ip-mac",
+            "severity": "HIGH",
+            "ssid": f"{', '.join(row['ips'][:2])} (단일 MAC 다중 IP)",
+            "suspect_bssid": row["mac"],
+            "legit_bssid": [],
+            "ip": row["ips"][0],
+            "ips": row["ips"],
+            "macs": [row["mac"]],
+            "channel": None,
+            "enc": "ARP/L2",
+            "score": score,
+            "count": row["reply_count"],
+            "unsolicited_count": row["unsolicited_count"],
+            "ttl_drop": ttl_anomalies[0] if ttl_anomalies else None,
+            "reasons": reasons,
+        })
+
+    # 3) 요청 없는 ARP Reply 반복 폭증 (S7-unsolicited, 단방향 공격 중간 캡처 보완)
+    for ip, mac_map in sorted(raw_ip_macs.items()):
+        if ip in reported_ips:
+            continue
+        for mac, rec in sorted(mac_map.items()):
+            if rec["unsolicited_count"] < ARP_UNSOLICITED_MIN and rec["mac_mismatch_count"] == 0:
+                continue
+            is_high = rec["unsolicited_count"] >= ARP_UNSOLICITED_MIN * 2 or rec["mac_mismatch_count"] > 0 or bool(ttl_anomalies)
+            score = round(min(0.95, 0.50 + 0.04 * rec["unsolicited_count"]), 3) if is_high else 0.45
+            reasons = [
+                f"S7-unsolicited: IP {ip} → {mac.upper()} 에 대해 사전 요청 없는 ARP Reply {rec['unsolicited_count']}건 반복 관측"
+            ]
+            if rec["mac_mismatch_count"] > 0:
+                reasons.append(f"Ethernet 송신 MAC과 ARP Sender MAC 불일치 {rec['mac_mismatch_count']}건 관측")
+            if ttl_anomalies:
+                top_ttl = ttl_anomalies[0]
+                reasons.append(
+                    f"MITM ICMP TTL 감소 동반 · TTL {top_ttl['baseline_ttl']} → {top_ttl['min_ttl']} ({top_ttl['drop_count']}건)"
+                )
+            findings.append({
+                "type": "ARP Spoofing",
+                "pattern": "arp-unsolicited-reply",
+                "severity": "HIGH" if is_high else "MEDIUM",
+                "ssid": f"{ip} (비요청 ARP Reply {rec['unsolicited_count']}건)",
+                "suspect_bssid": mac.upper(),
+                "legit_bssid": [],
+                "ip": ip,
+                "macs": [mac.upper()],
+                "channel": None,
+                "enc": "ARP/L2",
+                "score": score,
+                "count": rec["reply_count"],
+                "unsolicited_count": rec["unsolicited_count"],
+                "ttl_drop": ttl_anomalies[0] if ttl_anomalies else None,
+                "reasons": reasons,
+            })
+
+    arp_timeline["conflicts"] = conflicts_out
+    arp_timeline["metrics"] = {
+        "arp_packets": arp_timeline.get("arp_packets", 0),
+        "arp_requests": arp_timeline.get("arp_requests", 0),
+        "arp_replies": arp_timeline.get("arp_replies", 0),
+        "unsolicited_replies": arp_timeline.get("unsolicited_replies", 0),
+        "mac_mismatches": arp_timeline.get("mac_mismatches", 0),
+        "icmp_packets": arp_timeline.get("icmp_packets", 0),
+        "unique_ips": len(ip_macs_out),
+        "conflict_ips": len(conflicts_out),
+        "multi_ip_macs": len(multi_ip_list),
+        "ttl_drops": sum(a["drop_count"] for a in ttl_anomalies),
+        "suspect_findings": len(findings),
+    }
+
+    findings.sort(key=lambda f: (f["severity"] != "HIGH", -f.get("score", 0)))
+    return findings
+
+
+def print_report(aps: dict, findings: list, arp_timeline: dict | None = None) -> None:
+    arp_metrics = (arp_timeline or {}).get("metrics") or {}
+    has_arp = arp_metrics.get("arp_packets", 0) > 0 or arp_metrics.get("icmp_packets", 0) > 0
     print("\n" + "=" * 64)
-    print(" WFSAT Evil Twin Offline Analysis Report (P0)")
+    if has_arp and not aps:
+        print(" WFSAT ARP Spoofing Offline Analysis Report (S7)")
+    else:
+        print(" WFSAT Evil Twin Offline Analysis Report (P0)")
     print("=" * 64)
-    print(f" APs observed : {len(aps)}")
+    if aps or not has_arp:
+        print(f" APs observed : {len(aps)}")
+    if has_arp:
+        print(f" ARP packets  : {arp_metrics.get('arp_packets', 0)} "
+              f"(Req {arp_metrics.get('arp_requests', 0)}, Reply {arp_metrics.get('arp_replies', 0)}, "
+              f"Unsolicited {arp_metrics.get('unsolicited_replies', 0)})")
+        print(f" IP conflicts : {arp_metrics.get('conflict_ips', 0)}  |  "
+              f"Multi-IP MACs: {arp_metrics.get('multi_ip_macs', 0)}  |  "
+              f"ICMP TTL drops: {arp_metrics.get('ttl_drops', 0)}")
     print(f" Findings     : {len(findings)}")
     print("-" * 64)
 
-    header = f"{'STATUS':<7} {'SSID':<20} {'BSSID':<18} {'ENC':<6} {'CH':>3} {'SCORE':>6}"
-    print(header)
-    print("-" * 64)
-    for ap in sorted(aps.values(), key=lambda a: (-a.score, a.ssid_norm)):
-        name = (ap.ssid_norm or ap.ssid or "<hidden>")[:20]
-        ch = ap.channel if ap.channel is not None else "-"
-        print(f"{ap.status:<7} {name:<20} {ap.bssid.upper():<18} "
-              f"{ap.enc:<6} {str(ch):>3} {ap.score:>6.2f}")
+    if aps:
+        header = f"{'STATUS':<7} {'SSID':<20} {'BSSID':<18} {'ENC':<6} {'CH':>3} {'SCORE':>6}"
+        print(header)
+        print("-" * 64)
+        for ap in sorted(aps.values(), key=lambda a: (-a.score, a.ssid_norm)):
+            name = (ap.ssid_norm or ap.ssid or "<hidden>")[:20]
+            ch = ap.channel if ap.channel is not None else "-"
+            print(f"{ap.status:<7} {name:<20} {ap.bssid.upper():<18} "
+                  f"{ap.enc:<6} {str(ch):>3} {ap.score:>6.2f}")
 
     if findings:
         print("\n" + "-" * 64)
         print(" [!] Detection Details")
         print("-" * 64)
         for i, f in enumerate(findings, 1):
-            print(f" [{i}] {f['severity']}  {f['type']}  SSID='{f['ssid']}'  "
-                  f"suspect BSSID={f['suspect_bssid']}")
+            label = f"IP='{f['ip']}'" if f.get("ip") else f"SSID='{f.get('ssid', '')}'"
+            print(f" [{i}] {f['severity']}  {f['type']}  {label}  "
+                  f"suspect MAC={f.get('suspect_bssid', '')}")
             for r in f["reasons"]:
                 print(f"       - {r}")
     print("=" * 64 + "\n")
@@ -1334,14 +1800,19 @@ def beacon_capture_source(path: Path, log_dir: Path) -> dict:
         parts = path.resolve().relative_to((log_dir / "practice").resolve()).parts
     except (OSError, ValueError):
         return source
-    if len(parts) == 3 and parts[0].startswith("session_") and parts[1:] == ("private", "radio.pcapng"):
+    if (
+        len(parts) == 3
+        and (parts[0].startswith("session_") or parts[0].startswith("cli_"))
+        and parts[1] == "private"
+        and parts[2] in ("radio.pcapng", "gateway.pcapng", "client.pcapng", "attacker.pcapng", "lan.pcapng")
+    ):
         source["session_id"] = parts[0]
     return source
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Evil Twin offline pcap analyzer (P0)"
+        description="WFSAT offline pcap analyzer (Evil Twin / Beacon Flood / KARMA / WPS / ARP Spoofing)"
     )
     parser.add_argument("pcap", help="path to pcap/pcapng file to analyze")
     parser.add_argument("--json", metavar="PATH",
@@ -1382,33 +1853,49 @@ def main() -> int:
         "exchanges": [],
         "metrics": {},
     }
-    aps = parse_pcap(args.pcap, beacon_timeline, association_timeline, bin_new_bssids, karma_timeline, wps_timeline)
+    arp_timeline = new_arp_timeline()
+    aps = parse_pcap(
+        args.pcap,
+        beacon_timeline,
+        association_timeline,
+        bin_new_bssids,
+        karma_timeline,
+        wps_timeline,
+        arp_timeline,
+    )
     beacon_timeline["metrics"] = compute_beacon_metrics(aps, beacon_timeline)
     if association_timeline is not None:
         association_timeline["frames"].sort(key=lambda frame: frame["timestamp_ms"])
     apply_signals(aps)
     score_aps(aps)
-    # beacon flood / karma / wps 는 score_aps 뒤에 판정(멤버 상태/점수를 덮어써야 하므로).
+    # beacon flood / karma / wps / arp 는 score_aps 뒤에 판정(멤버 상태/점수를 덮어써야 하므로).
     bf_findings = detect_beacon_flood(aps, beacon_timeline, bin_new_bssids)
     karma_findings = detect_karma(aps, karma_timeline)
     wps_findings = detect_wps(aps, wps_timeline)
+    arp_findings = detect_arp_spoofing(arp_timeline)
 
     rows = to_dashboard_rows(aps)
-    findings = build_findings(aps) + bf_findings + karma_findings + wps_findings
+    findings = build_findings(aps) + bf_findings + karma_findings + wps_findings + arp_findings
     findings.sort(key=lambda f: (f["severity"] != "HIGH", -f.get("score", 0)))
 
     if not args.quiet:
-        print_report(aps, findings)
+        print_report(aps, findings, arp_timeline)
 
     if args.json:
         out_path = Path(args.json)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        report = {"ap_table": rows, "findings": findings, "beacon_timeline": beacon_timeline,
-                  "association_timeline": association_timeline, "karma_timeline": karma_timeline,
-                  "wps_timeline": wps_timeline}
+        report = {
+            "ap_table": rows,
+            "findings": findings,
+            "beacon_timeline": beacon_timeline,
+            "association_timeline": association_timeline,
+            "karma_timeline": karma_timeline,
+            "wps_timeline": wps_timeline,
+            "arp_timeline": arp_timeline,
+        }
         if args.scenario:
             report["scenario"] = args.scenario
-        if args.scenario in ("beacon-flood", "karma", "wps"):
+        if args.scenario in ("beacon-flood", "karma", "wps", "arp-spoofing"):
             report["capture_source"] = beacon_capture_source(capture_path, log_dir)
         with out_path.open("w", encoding="utf-8") as fh:
             json.dump(report, fh, ensure_ascii=False, indent=2)

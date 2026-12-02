@@ -27,8 +27,10 @@
 1. `session start` (`1. 세션 시작`) — 어댑터 2개(또는 `mac80211_hwsim` 3라디오 + 가상 PNL 단말) 배정 및 `radio.pcapng` 연속 캡처 시작 → Directed Probe Request 기반 **정상 기준 자동 확보**
 2. `session attack` (`2. KARMA 공격 실행`) — `airbase-ng -P` + `dnsmasq(at0)` 시작, `at0` DHCP 자동 캡처(`karma_ap.pcapng`) → **단일 BSSID 다중 SSID 응답(S5)** 및 자동 연결 관측
 3. `session probe-test` (`3. 통제 Probe 검증`) — 존재하지 않는 무작위 SSID 3건(`WFSAT_ProbeTest_*`) 송출 → 거짓 응답률(`3/3`)로 KARMA AP 능동 검증
-4. `session stop-attack` (`4. 공격 중지`) — KARMA AP만 중지해 복구 구간 관측 (`detect`로 즉시 오프라인 S5 분석 가능)
-5. `session stop` (`5. 전체 종료`) — 가상 랩/어댑터 복원 및 최종 `radio.pcapng` 자동 S5 오프라인 분석
+4. `session defend-autojoin` (`4. Open 자동 연결 해제`) — 가상 단말 `wpa_supplicant`의 저장 Open PNL 네트워크를 `disabled=1`로 전환하고 Wildcard 탐색으로 변경 → **방어 후 PNL 미노출 및 KARMA 유인 차단**을 실제 패킷으로 검증
+5. `session defend-macrand` (`5. MAC 랜덤화 적용`) — 가상 단말에 `preassoc_mac_addr=1`·`mac_addr=1` 및 임시 LAA MAC을 적용 → **고정 MAC 미노출 및 임시 LAA Probe 송출**을 실제 패킷으로 검증
+6. `session stop-attack` (`6. 공격 중지`) — KARMA AP만 중지해 복구 구간 관측 (`detect`로 즉시 오프라인 S5 분석 가능)
+7. `session stop` (`7. 전체 종료`) — 가상 랩/어댑터 복원 및 최종 `radio.pcapng` 자동 S5 오프라인 분석
 
 ### 2. 콘솔 가상 랩 실행 + 대시보드 실시간 연동 (`practice.karma_lab`)
 물리 Wi-Fi 어댑터나 외부 스마트폰 없이 터미널에서 직접 실습하면서 대시보드(`http://127.0.0.1:5000`)에 실시간 패킷·S5 근거를 연동할 수 있습니다.
@@ -42,6 +44,9 @@ sudo python3 -m practice.karma_lab --attack
 
 # 통제 Probe(가짜 SSID 3건) 능동 검증
 sudo python3 -m practice.karma_lab --probe-test
+
+# 단말 방어 검증 모드 (Open 자동 연결 해제 + MAC 랜덤화 활성 상태로 실행)
+sudo python3 -m practice.karma_lab --disable-autojoin --mac-randomization
 
 # 상태 확인 / 잔여 네임스페이스 정리
 sudo python3 -m practice.karma_lab --status

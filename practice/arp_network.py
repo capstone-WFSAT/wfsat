@@ -27,10 +27,65 @@ SERVER_IP = "198.51.100.2"
 SERVER_GATEWAY = "198.51.100.1"
 SERVER_SUBNET = "198.51.100.0/24"
 ARP_BPF_FILTER = "arp or icmp"
+DAI_NFT_TABLE = "wfsat_dai"
+DAI_EBT_CHAIN = "WFSAT_DAI"
+_EBT_DROP_PCNT_RE = re.compile(r"pcnt\s*=\s*(\d+)")
 
 
 def now_ms():
     return int(time.time() * 1000)
+
+
+def build_nft_dai_ruleset(client_mac, attacker_mac, *, client_ip=CLIENT_IP, attacker_ip=ATTACKER_IP):
+    """Build nftables bridge DAI (Dynamic ARP Inspection) ruleset binding IP+MAC per bridge port."""
+    cl_mac = (client_mac or "").strip().lower()
+    atk_mac = (attacker_mac or "").strip().lower()
+    if not MAC_RE.fullmatch(cl_mac) or not MAC_RE.fullmatch(atk_mac):
+        raise ValueError("DAI 바인딩용 단말/공격자 MAC 주소가 유효하지 않습니다.")
+    return (
+        f"table bridge {DAI_NFT_TABLE} {{\n"
+        "    chain arp_inspect {\n"
+        "        type filter hook prerouting priority -200; policy accept;\n"
+        f'        iifname "atk-br" ether type arp ether saddr {atk_mac} arp saddr ether {atk_mac} arp saddr ip {attacker_ip} accept\n'
+        '        iifname "atk-br" ether type arp counter drop\n'
+        f'        iifname "cl-br" ether type arp ether saddr {cl_mac} arp saddr ether {cl_mac} arp saddr ip {client_ip} accept\n'
+        '        iifname "cl-br" ether type arp counter drop\n'
+        "    }\n"
+        "}\n"
+    )
+
+
+def parse_nft_dai_drops(json_text):
+    """Parse dropped ARP packet count from `nft -j list table bridge wfsat_dai` output."""
+    try:
+        data = json.loads(json_text)
+    except (TypeError, ValueError):
+        return 0
+    total = 0
+    for item in data.get("nftables") or []:
+        rule = item.get("rule") if isinstance(item, dict) else None
+        if not isinstance(rule, dict):
+            continue
+        exprs = rule.get("expr") or []
+        has_drop = any(isinstance(e, dict) and "drop" in e for e in exprs)
+        if not has_drop:
+            continue
+        for e in exprs:
+            if isinstance(e, dict) and isinstance(e.get("counter"), dict):
+                total += int(e["counter"].get("packets") or 0)
+    return total
+
+
+def parse_ebtables_dai_drops(output):
+    """Parse dropped ARP packet count from `ebtables -L WFSAT_DAI --Lc` output."""
+    total = 0
+    for line in (output or "").splitlines():
+        if "DROP" not in line:
+            continue
+        m = _EBT_DROP_PCNT_RE.search(line)
+        if m:
+            total += int(m.group(1))
+    return total
 
 
 def parse_neighbors(output):
@@ -207,6 +262,170 @@ class ArpNetwork:
             ("attacker", self.attacker, "atk0"),
         )
 
+    def set_static_arp(self, enabled):
+        """Apply or release static ARP (NUD PERMANENT) entries on client0 and br-lan."""
+        devices = self.device_info()
+        gw_mac = (devices.get("gateway") or {}).get("mac", "")
+        cl_mac = (devices.get("client") or {}).get("mac", "")
+        if not gw_mac or not cl_mac:
+            return False, "단말 또는 게이트웨이 MAC을 확인할 수 없습니다."
+        nud = "permanent" if enabled else "reachable"
+        try:
+            run("ip", "-n", self.client, "neigh", "replace", CLIENT_GATEWAY, "lladdr", gw_mac, "nud", nud, "dev", "client0")
+            run("ip", "-n", self.gateway, "neigh", "replace", CLIENT_IP, "lladdr", cl_mac, "nud", nud, "dev", "br-lan")
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            return False, f"정적 ARP {'적용' if enabled else '해제'} 실패: {exc}"
+        if enabled:
+            return True, f"정적 ARP 적용 완료 (client0: {CLIENT_GATEWAY}→{gw_mac}, br-lan: {CLIENT_IP}→{cl_mac} · PERMANENT)"
+        return True, "정적 ARP 해제 완료 (동적 ARP 복원 · REACHABLE)"
+
+    def _dai_bindings(self, devices=None):
+        info = devices if devices is not None else self.device_info()
+        return [
+            {"port": "cl-br", "ip": CLIENT_IP, "mac": (info.get("client") or {}).get("mac", "")},
+            {"port": "atk-br", "ip": ATTACKER_IP, "mac": (info.get("attacker") or {}).get("mac", "")},
+        ]
+
+    def _clear_nft_dai(self):
+        if not shutil.which("nft"):
+            return
+        subprocess.run(
+            ["ip", "netns", "exec", self.gateway, "nft", "delete", "table", "bridge", DAI_NFT_TABLE],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=5, start_new_session=True,
+        )
+
+    def _clear_ebtables_dai(self):
+        if not shutil.which("ebtables"):
+            return
+        for chain in ("INPUT", "FORWARD"):
+            subprocess.run(
+                ["ip", "netns", "exec", self.gateway, "ebtables", "-t", "filter", "-D", chain, "-j", DAI_EBT_CHAIN],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=5, start_new_session=True,
+            )
+        for flag in ("-F", "-X"):
+            subprocess.run(
+                ["ip", "netns", "exec", self.gateway, "ebtables", "-t", "filter", flag, DAI_EBT_CHAIN],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=5, start_new_session=True,
+            )
+
+    def _heal_dynamic_neighbors(self, devices):
+        """Remove any currently poisoned dynamic neighbor entries so DAI-protected ARP resolves cleanly."""
+        snap = self.neighbor_snapshot()
+        gw_mac = (devices.get("gateway") or {}).get("mac", "").lower()
+        cl_mac = (devices.get("client") or {}).get("mac", "").lower()
+        for entry in snap.get("client", []):
+            if entry.get("ip") == CLIENT_GATEWAY and entry.get("state", "").upper() != "PERMANENT":
+                if entry.get("mac", "").lower() != gw_mac:
+                    subprocess.run(
+                        ["ip", "-n", self.client, "neigh", "del", CLIENT_GATEWAY, "dev", "client0"],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=5, start_new_session=True,
+                    )
+        for entry in snap.get("gateway", []):
+            if entry.get("ip") == CLIENT_IP and entry.get("state", "").upper() != "PERMANENT":
+                if entry.get("mac", "").lower() != cl_mac:
+                    subprocess.run(
+                        ["ip", "-n", self.gateway, "neigh", "del", CLIENT_IP, "dev", "br-lan"],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=5, start_new_session=True,
+                    )
+
+    def set_dai(self, enabled):
+        """Apply or remove bridge-level DAI (Dynamic ARP Inspection) filtering on wfsat-gateway br-lan."""
+        if not enabled:
+            self._clear_nft_dai()
+            self._clear_ebtables_dai()
+            return True, "브리지 DAI 필터 해제 완료"
+
+        devices = self.device_info()
+        cl_mac = (devices.get("client") or {}).get("mac", "")
+        atk_mac = (devices.get("attacker") or {}).get("mac", "")
+        if not cl_mac or not atk_mac:
+            return False, "단말 또는 공격자 MAC을 확인할 수 없습니다."
+
+        errors = []
+        if shutil.which("nft"):
+            try:
+                ruleset = build_nft_dai_ruleset(cl_mac, atk_mac)
+                self._clear_nft_dai()
+                self._clear_ebtables_dai()
+                subprocess.run(
+                    ["ip", "netns", "exec", self.gateway, "nft", "-f", "-"],
+                    input=ruleset, text=True, check=True,
+                    capture_output=True, timeout=10, start_new_session=True,
+                )
+                self._heal_dynamic_neighbors(devices)
+                return True, f"브리지 DAI 적용 완료 (nftables · cl-br={CLIENT_IP}/{cl_mac}, atk-br={ATTACKER_IP}/{atk_mac})"
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                detail = getattr(exc, "stderr", "") or str(exc)
+                errors.append(f"nftables: {detail.strip()}")
+
+        if shutil.which("ebtables"):
+            try:
+                self._clear_ebtables_dai()
+                cmds = [
+                    ("ebtables", "-t", "filter", "-N", DAI_EBT_CHAIN),
+                    ("ebtables", "-t", "filter", "-A", DAI_EBT_CHAIN, "-i", "atk-br", "-p", "ARP",
+                     "--arp-ip-src", ATTACKER_IP, "--arp-mac-src", atk_mac, "-j", "RETURN"),
+                    ("ebtables", "-t", "filter", "-A", DAI_EBT_CHAIN, "-i", "atk-br", "-p", "ARP", "-j", "DROP"),
+                    ("ebtables", "-t", "filter", "-A", DAI_EBT_CHAIN, "-i", "cl-br", "-p", "ARP",
+                     "--arp-ip-src", CLIENT_IP, "--arp-mac-src", cl_mac, "-j", "RETURN"),
+                    ("ebtables", "-t", "filter", "-A", DAI_EBT_CHAIN, "-i", "cl-br", "-p", "ARP", "-j", "DROP"),
+                    ("ebtables", "-t", "filter", "-I", "INPUT", "-j", DAI_EBT_CHAIN),
+                    ("ebtables", "-t", "filter", "-I", "FORWARD", "-j", DAI_EBT_CHAIN),
+                ]
+                for cmd in cmds:
+                    run("ip", "netns", "exec", self.gateway, *cmd)
+                self._heal_dynamic_neighbors(devices)
+                return True, f"브리지 DAI 적용 완료 (ebtables · cl-br={CLIENT_IP}/{cl_mac}, atk-br={ATTACKER_IP}/{atk_mac})"
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                errors.append(f"ebtables: {exc}")
+
+        if not errors:
+            return False, "브리지 DAI 적용에 nft 또는 ebtables가 필요합니다 (sudo apt install -y nftables)."
+        return False, "브리지 DAI 적용 실패: " + " / ".join(errors)
+
+    def dai_stats(self):
+        """Read actual kernel DAI table status and dropped ARP packet counter inside wfsat-gateway."""
+        bindings = []
+        try:
+            bindings = self._dai_bindings()
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass
+
+        if shutil.which("nft"):
+            res = subprocess.run(
+                ["ip", "netns", "exec", self.gateway, "nft", "-j", "list", "table", "bridge", DAI_NFT_TABLE],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                timeout=5, start_new_session=True,
+            )
+            if res.returncode == 0:
+                return {
+                    "enabled": True,
+                    "backend": "nftables",
+                    "dropped": parse_nft_dai_drops(res.stdout),
+                    "bindings": bindings,
+                }
+
+        if shutil.which("ebtables"):
+            res = subprocess.run(
+                ["ip", "netns", "exec", self.gateway, "ebtables", "-t", "filter", "-L", DAI_EBT_CHAIN, "--Lc"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                timeout=5, start_new_session=True,
+            )
+            if res.returncode == 0:
+                return {
+                    "enabled": True,
+                    "backend": "ebtables",
+                    "dropped": parse_ebtables_dai_drops(res.stdout),
+                    "bindings": bindings,
+                }
+
+        return {"enabled": False, "backend": "", "dropped": 0, "bindings": bindings}
+
 
 def _stop_proc(proc):
     if proc is None or proc.poll() is not None:
@@ -315,8 +534,13 @@ class ArpCliMonitor:
 
     def tick(self):
         self.drain_packets()
+        ts = now_ms()
         try:
-            self.evidence.update_neighbors(self.network.neighbor_snapshot(), timestamp=now_ms())
+            self.evidence.update_neighbors(self.network.neighbor_snapshot(), timestamp=ts)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass
+        try:
+            self.evidence.update_dai_stats(self.network.dai_stats(), timestamp=ts)
         except (OSError, RuntimeError, subprocess.SubprocessError):
             pass
         self.publish(status="running", active=True, cleanup_complete=False)
@@ -368,7 +592,218 @@ class ArpCliMonitor:
             reader.join(timeout=2)
         self.drain_packets()
 
+    def _auto_analyze_offline(self):
+        root = Path(__file__).resolve().parents[1]
+        detector = root / "detector" / "et_detector.py"
+        if not detector.is_file():
+            return
+        for name in ("gateway.pcapng", "client.pcapng"):
+            pcap = self.output / "private" / name
+            if pcap.is_file() and pcap.stat().st_size > 0:
+                try:
+                    subprocess.run(
+                        [sys.executable, str(detector), str(pcap),
+                         "--scenario", "arp-spoofing", "--log-dir", str(self.log_root), "--quiet"],
+                        cwd=root,
+                        env=dict(os.environ, WFSAT_LOG_DIR=str(self.log_root)),
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=60,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                break
+
     def finalize(self, errors=()):
+        self._auto_analyze_offline()
+        self.publish(
+            status="failed" if errors else "finished",
+            active=False,
+            cleanup_complete=not errors,
+            errors=errors,
+        )
+
+
+class ArpLanMonitor:
+    """Standalone LAN ARP spoofing detector (outside the 4-netns virtual lab)."""
+
+    def __init__(self, iface, *, gateway_ip="", target_ip=""):
+        self.iface = iface
+        self.gateway_ip = gateway_ip
+        self.target_ip = target_ip
+        self.log_root = Path(os.environ.get("WFSAT_LOG_DIR", "/tmp/et_logs"))
+        self.live_path = self.log_root / "scenarios" / "arp-spoofing" / "arp_live.json"
+        self.session_id = f"cli_arp_lan_{int(time.time())}"
+        self.output = self.log_root / "practice" / self.session_id
+        self.evidence = ArpEvidence(started=now_ms(), mode="lan")
+        self.packet_queue = queue.Queue(maxsize=8000)
+        self.proc = None
+        self.reader = None
+        self.capture_started = {}
+        self.warnings = []
+        self.files = []
+
+    def _detect_host_devices(self):
+        link_line = run("ip", "-br", "link", "show", "dev", self.iface).strip()
+        mac_m = MAC_RE.search(link_line)
+        host_mac = mac_m.group(1).lower() if mac_m else ""
+        addr_out = run("ip", "-4", "-o", "addr", "show", "dev", self.iface).strip()
+        ip_m = re.search(r"inet\s+([0-9.]+)", addr_out)
+        host_ip = ip_m.group(1) if ip_m else ""
+        gw_ip = self.gateway_ip
+        if not gw_ip:
+            route_out = run("ip", "route", "show", "default", "dev", self.iface).strip()
+            gw_m = re.search(r"via\s+([0-9.]+)", route_out)
+            gw_ip = gw_m.group(1) if gw_m else ""
+        gw_mac = ""
+        neigh_out = run("ip", "-4", "neigh", "show", "dev", self.iface)
+        for entry in parse_neighbors(neigh_out):
+            if gw_ip and entry["ip"] == gw_ip and entry["mac"]:
+                gw_mac = entry["mac"]
+                break
+        devices = {
+            "client": {"role": "client", "ns": "host-lan", "iface": self.iface, "ip": host_ip, "mac": host_mac},
+            "gateway": {"role": "gateway", "ns": "host-lan", "iface": self.iface, "ip": gw_ip, "mac": gw_mac},
+        }
+        if self.target_ip:
+            tgt_mac = ""
+            for entry in parse_neighbors(neigh_out):
+                if entry["ip"] == self.target_ip and entry["mac"]:
+                    tgt_mac = entry["mac"]
+                    break
+            devices["target"] = {"role": "target", "ns": "host-lan", "iface": self.iface, "ip": self.target_ip, "mac": tgt_mac}
+        return devices
+
+    def _read_stream(self, proc, filename):
+        try:
+            for line in iter(proc.stdout.readline, b""):
+                pkt = decode(ARP_FIELDS, line.decode("utf-8", "replace"), "lan", filename)
+                if pkt:
+                    try:
+                        self.packet_queue.put_nowait(pkt)
+                    except queue.Full:
+                        pass
+        finally:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+    def start(self):
+        self.evidence.devices = self._detect_host_devices()
+        self.live_path.parent.mkdir(parents=True, exist_ok=True)
+        (self.output / "private").mkdir(parents=True, exist_ok=True)
+        if shutil.which("tshark"):
+            filename = "lan.pcapng"
+            pcap = self.output / "private" / filename
+            argv = [
+                "tshark", "-n", "-l", "-i", self.iface, "-f", ARP_BPF_FILTER,
+                "-w", str(pcap), "-P", "-T", "fields", "-E", "separator=/t", "-E", "occurrence=f",
+            ]
+            for field in ARP_FIELDS:
+                argv.extend(["-e", field])
+            log_fh = (self.output / "private" / "capture-lan.log").open("ab")
+            try:
+                self.proc = subprocess.Popen(
+                    argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=log_fh, start_new_session=True,
+                )
+            finally:
+                log_fh.close()
+            self.capture_started["lan"] = now_ms()
+            self.files.append(filename)
+            self.reader = threading.Thread(target=self._read_stream, args=(self.proc, filename), daemon=True)
+            self.reader.start()
+        else:
+            self.warnings.append("tshark를 찾을 수 없어 호스트 ARP 테이블 변화만 감시합니다.")
+        self.tick()
+
+    def drain_packets(self):
+        while True:
+            try:
+                pkt = self.packet_queue.get_nowait()
+            except queue.Empty:
+                break
+            self.evidence.ingest(pkt)
+
+    def tick(self):
+        self.drain_packets()
+        try:
+            neigh_out = run("ip", "-4", "neigh", "show", "dev", self.iface)
+            self.evidence.update_neighbors({"client": parse_neighbors(neigh_out), "gateway": []}, timestamp=now_ms())
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass
+        self.publish(status="running", active=True, cleanup_complete=False)
+
+    def publish(self, *, status, active, cleanup_complete, errors=()):
+        snap = self.evidence.snapshot()
+        now = now_ms()
+        capture_meta = {
+            source: {
+                "started": started,
+                "status": "stopped" if not active else (
+                    "receiving" if now - snap["sources"].get(source, {}).get("last", 0) < 10000 else "no-recent-packets"
+                ),
+                "count": snap["sources"].get(source, {}).get("count", 0),
+            }
+            for source, started in self.capture_started.items()
+        }
+        detected = bool(
+            snap["client_poisoned"]
+            or snap["ttl_dropped"]
+            or snap["spoofed_arp_count"] > 0
+            or snap["conflict_ips"]
+            or snap["multi_ip_macs"]
+        )
+        payload = {
+            "id": self.session_id,
+            "scenario": "arp-spoofing",
+            "source": "cli",
+            "mode": "lan",
+            "status": status,
+            "active": active,
+            "cleanup_complete": cleanup_complete,
+            "pid": os.getpid(),
+            "started": self.evidence.started,
+            "updated": now,
+            "attack_status": "running" if detected else "idle",
+            "roles": list(self.evidence.devices.values()),
+            "capture": capture_meta,
+            "files": self.files,
+            "errors": list(errors),
+            "warnings": list(self.warnings),
+            "evidence": snap,
+        }
+        tmp = self.live_path.with_suffix(".json.tmp")
+        try:
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp.chmod(0o644)
+            tmp.replace(self.live_path)
+        except OSError:
+            pass
+
+    def stop_processes(self):
+        _stop_proc(self.proc)
+        self.proc = None
+        if self.reader is not None:
+            self.reader.join(timeout=2)
+        self.drain_packets()
+
+    def finalize(self, errors=()):
+        root = Path(__file__).resolve().parents[1]
+        detector = root / "detector" / "et_detector.py"
+        pcap = self.output / "private" / "lan.pcapng"
+        if detector.is_file() and pcap.is_file() and pcap.stat().st_size > 0:
+            try:
+                subprocess.run(
+                    [sys.executable, str(detector), str(pcap),
+                     "--scenario", "arp-spoofing", "--log-dir", str(self.log_root), "--quiet"],
+                    cwd=root,
+                    env=dict(os.environ, WFSAT_LOG_DIR=str(self.log_root)),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=60,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
         self.publish(
             status="failed" if errors else "finished",
             active=False,
@@ -394,6 +829,7 @@ def run_attack(network):
         ARP_IFACE=os.environ.get("ARP_IFACE") or "atk0",
         ARP_GATEWAY=os.environ.get("ARP_GATEWAY") or CLIENT_GATEWAY,
         ARP_TARGET=os.environ.get("ARP_TARGET") or CLIENT_IP,
+        ARP_CAPTURE="0",
     )
     os.execvpe("ip", ["ip", "netns", "exec", network.attacker, "bash", str(script)], env)
 
@@ -424,6 +860,9 @@ def show_status(network):
     gw_arp = run("ip", "-n", network.gateway, "-4", "neigh", "show", "dev", "br-lan").strip()
     for line in (gw_arp.splitlines() or ["(비어 있음)"]):
         print(f"  {line}")
+    dai = network.dai_stats()
+    print("\n[방어 상태]")
+    print(f"  브리지 DAI : {'활성 (' + dai['backend'] + ', 차단 ' + str(dai['dropped']) + '건)' if dai['enabled'] else '비활성'}")
     return 0
 
 
@@ -552,6 +991,69 @@ def run_sniff(network, count):
     os.execvp("ip", argv)
 
 
+def run_defend_static(network, state):
+    if not _require_ns(network, "client", "gateway"):
+        return 1
+    ok, detail = network.set_static_arp(state == "on")
+    print(f"[{'+' if ok else '!'}] {detail}", file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
+def run_defend_dai(network, state):
+    if not _require_ns(network, "client", "attacker", "gateway"):
+        return 1
+    ok, detail = network.set_dai(state == "on")
+    print(f"[{'+' if ok else '!'}] {detail}", file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
+def run_monitor_lan(iface, gateway_ip="", target_ip=""):
+    stopping = False
+
+    def request_stop(*_):
+        nonlocal stopping
+        stopping = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, request_stop)
+
+    monitor = ArpLanMonitor(iface, gateway_ip=gateway_ip, target_ip=target_ip)
+    errors = []
+    try:
+        monitor.start()
+        gw = (monitor.evidence.devices.get("gateway") or {})
+        cl = (monitor.evidence.devices.get("client") or {})
+        print(
+            f"[+] 일반 LAN 실시간 ARP 스푸핑 탐지기 시작 (인터페이스: {iface})\n"
+            f"    호스트     : {cl.get('ip') or '미확인'} ({cl.get('mac') or '미확인'})\n"
+            f"    게이트웨이 : {gw.get('ip') or '자동 감시'} ({gw.get('mac') or '학습 대기'})\n"
+            f"    저장 PCAP  : {monitor.output / 'private' / 'lan.pcapng'}\n"
+            "    대시보드 실시간 연동 활성 · Ctrl+C 종료 시 S7 오프라인 분석을 자동 수행합니다.",
+            flush=True,
+        )
+        last_tick = time.monotonic()
+        last_events = 0
+        while not stopping:
+            time.sleep(0.25)
+            now_mono = time.monotonic()
+            if now_mono - last_tick >= 1.0:
+                last_tick = now_mono
+                monitor.tick()
+                if len(monitor.evidence.events) > last_events:
+                    for ev in list(monitor.evidence.events)[last_events:]:
+                        print(f"  [!] {ev['text']}", flush=True)
+                    last_events = len(monitor.evidence.events)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        errors.append(str(exc))
+    finally:
+        monitor.stop_processes()
+        monitor.finalize(errors=errors)
+
+    for err in errors:
+        print(err, file=sys.stderr)
+    return 1 if errors else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="Kali VM 내부에 격리된 IPv4 실습망을 준비합니다.")
     parser.add_argument(
@@ -561,6 +1063,8 @@ def main():
     )
     parser.add_argument("--no-ping", action="store_true", help="2초 주기 client→server 자동 ping 끄기")
     parser.add_argument("--no-capture", action="store_true", help="대시보드 연동용 tshark 패킷 캡처 끄기")
+    parser.add_argument("--gateway", default="", help="--monitor-lan 실행 시 기준 게이트웨이 IP 지정")
+    parser.add_argument("--target", default="", help="--monitor-lan 실행 시 추가 감시 대상 IP 지정")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--attack", action="store_true", help="공격자 네임스페이스에서 et_arp_spoof.sh 일괄 실행")
     mode.add_argument("--ping", nargs="?", const=3, type=int, metavar="N", help="단말에서 서버로 N회 ping (기본 3회)")
@@ -578,6 +1082,25 @@ def main():
         help="공격자 ip_forward 수동 전환/조회 (off=통신단절 DoS, on=MITM 중계)",
     )
     mode.add_argument("--sniff", nargs="?", const=10, type=int, metavar="N", help="공격자(atk0)에서 ARP/ICMP 패킷 N개 감청 (0=무제한)")
+    mode.add_argument(
+        "--defend-static",
+        nargs="?",
+        const="on",
+        choices=("on", "off"),
+        help="가상망 단말·게이트웨이 정적 ARP(PERMANENT) 적용/해제",
+    )
+    mode.add_argument(
+        "--defend-dai",
+        nargs="?",
+        const="on",
+        choices=("on", "off"),
+        help="가상망 게이트웨이 브리지(br-lan) DAI ARP 필터 적용/해제",
+    )
+    mode.add_argument(
+        "--monitor-lan",
+        metavar="IFACE",
+        help="일반 LAN 인터페이스(예: eth0)에서 실시간 ARP 스푸핑 탐지 및 대시보드 연동",
+    )
     mode.add_argument("--status", action="store_true", help="단말·공격자·게이트웨이 MAC과 ARP 캐시 출력")
     mode.add_argument(
         "--shell",
@@ -593,6 +1116,9 @@ def main():
         if not shutil.which(binary):
             parser.exit(1, f"필수 명령을 찾을 수 없습니다: {binary}\n")
 
+    if args.monitor_lan:
+        return run_monitor_lan(args.monitor_lan, gateway_ip=args.gateway, target_ip=args.target)
+
     try:
         network = ArpNetwork(prefix=args.prefix)
     except ValueError as exc:
@@ -602,6 +1128,7 @@ def main():
         args.cleanup or args.attack or args.status or args.shell
         or args.ping is not None or args.scan or args.poison is not None
         or args.forward is not None or args.sniff is not None
+        or args.defend_static is not None or args.defend_dai is not None
     ):
         try:
             if args.cleanup:
@@ -627,6 +1154,10 @@ def main():
                 return run_forward(network, args.forward)
             if args.sniff is not None:
                 return run_sniff(network, args.sniff)
+            if args.defend_static is not None:
+                return run_defend_static(network, args.defend_static)
+            if args.defend_dai is not None:
+                return run_defend_dai(network, args.defend_dai)
             if args.status:
                 return show_status(network)
             return open_shell(network, args.shell)
@@ -663,6 +1194,9 @@ def main():
                 f"  서버       {network.server}  server0 {SERVER_IP}/24\n"
                 "\n빠른 실행 (2줄):\n"
                 f"  공격 일괄  sudo python3 -m practice.arp_network{network.prefix_arg} --attack\n"
+                "\n방어 검증 옵션:\n"
+                f"  정적 ARP   sudo python3 -m practice.arp_network{network.prefix_arg} --defend-static on\n"
+                f"  브리지 DAI sudo python3 -m practice.arp_network{network.prefix_arg} --defend-dai on\n"
                 "\n단계별 실습 옵션:\n"
                 f"  정상 통신  sudo python3 -m practice.arp_network{network.prefix_arg} --ping 3\n"
                 f"  LAN 탐색   sudo python3 -m practice.arp_network{network.prefix_arg} --scan\n"

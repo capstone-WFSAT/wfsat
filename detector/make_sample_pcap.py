@@ -9,12 +9,17 @@
 #   - beacon-flood-random : 8초 타임라인 + 비숫자 랜덤 SSID 20개 급증(동일 IE)
 #   - karma               : PNL Directed Probe + 단일 BSSID 다중 SSID 응답 + 통제 Probe + 자동 연결
 #   - wps                 : WPS 활성 AP 비컨 + 반복 EAP-WSC(M1–M4/WSC_NACK) + 유효 등록(M5–M8/WSC_DONE) + 잠금 전환
+#   - arp-spoofing        : 정상 ARP/ICMP(TTL 63) + 양방향 비요청 위조 ARP Reply(IP-MAC 충돌·단일 MAC 다중 IP) + MITM TTL 62 + 복구
 # ============================================================
 
 import argparse
 import time
 
 from scapy.all import (
+    ARP,
+    Ether,
+    ICMP,
+    IP,
     RadioTap,
     Dot11,
     Dot11AssoReq,
@@ -346,12 +351,60 @@ def build_wps_frames():
     return frames
 
 
+def build_arp_spoofing_frames():
+    """정상 ARP/ICMP(TTL 63) + 양방향 위조 ARP Reply(IP-MAC 충돌) + MITM TTL 62 + 정상 복구 합성 프레임."""
+    base_ts = float(int(time.time()))
+    frames = []
+    gw_ip, gw_mac = "192.0.2.1", "aa:11:22:33:44:01"
+    cl_ip, cl_mac = "192.0.2.2", "bb:22:33:44:55:02"
+    atk_mac = "de:ad:be:ef:00:03"
+    srv_ip = "198.51.100.2"
+
+    def add(pkt, offset):
+        pkt.time = base_ts + offset
+        frames.append(pkt)
+
+    # 0~2초: 정상 ARP 해석 + 정상 ICMP Echo Request/Reply (TTL 63)
+    add(Ether(src=cl_mac, dst="ff:ff:ff:ff:ff:ff") / ARP(op=1, psrc=cl_ip, hwsrc=cl_mac, pdst=gw_ip), 0.10)
+    add(Ether(src=gw_mac, dst=cl_mac) / ARP(op=2, psrc=gw_ip, hwsrc=gw_mac, pdst=cl_ip, hwdst=cl_mac), 0.11)
+    add(Ether(src=gw_mac, dst="ff:ff:ff:ff:ff:ff") / ARP(op=1, psrc=gw_ip, hwsrc=gw_mac, pdst=cl_ip), 0.50)
+    add(Ether(src=cl_mac, dst=gw_mac) / ARP(op=2, psrc=cl_ip, hwsrc=cl_mac, pdst=gw_ip, hwdst=gw_mac), 0.51)
+
+    for seq in range(1, 3):
+        t = 0.8 + seq * 0.5
+        add(Ether(src=cl_mac, dst=gw_mac) / IP(src=cl_ip, dst=srv_ip, ttl=64) / ICMP(type=8, seq=seq), t)
+        add(Ether(src=gw_mac, dst=cl_mac) / IP(src=srv_ip, dst=cl_ip, ttl=63) / ICMP(type=0, seq=seq), t + 0.01)
+
+    # 3~6초: 공격자(de:ad:be:ef:00:03)가 양방향 비요청 위조 ARP Reply 주입 + MITM 중계(TTL 63 → 62)
+    for k in range(5):
+        t = 3.0 + k * 0.6
+        # 피해자에게: 게이트웨이(192.0.2.1) = 공격자 MAC
+        add(Ether(src=atk_mac, dst=cl_mac) / ARP(op=2, psrc=gw_ip, hwsrc=atk_mac, pdst=cl_ip, hwdst=cl_mac), t)
+        # 게이트웨이에게: 단말(192.0.2.2) = 공격자 MAC
+        add(Ether(src=atk_mac, dst=gw_mac) / ARP(op=2, psrc=cl_ip, hwsrc=atk_mac, pdst=gw_ip, hwdst=gw_mac), t + 0.02)
+        # MITM 경유로 TTL 1 감소 (64→63, 63→62)
+        seq = 10 + k
+        add(Ether(src=cl_mac, dst=atk_mac) / IP(src=cl_ip, dst=srv_ip, ttl=64) / ICMP(type=8, seq=seq), t + 0.10)
+        add(Ether(src=atk_mac, dst=gw_mac) / IP(src=cl_ip, dst=srv_ip, ttl=63) / ICMP(type=8, seq=seq), t + 0.11)
+        add(Ether(src=gw_mac, dst=atk_mac) / IP(src=srv_ip, dst=cl_ip, ttl=63) / ICMP(type=0, seq=seq), t + 0.12)
+        add(Ether(src=atk_mac, dst=cl_mac) / IP(src=srv_ip, dst=cl_ip, ttl=62) / ICMP(type=0, seq=seq), t + 0.13)
+
+    # 7~8초: 공격 종료 후 정상 ARP 복구 + 직접 경로(TTL 63) 복원
+    add(Ether(src=gw_mac, dst=cl_mac) / ARP(op=2, psrc=gw_ip, hwsrc=gw_mac, pdst=cl_ip, hwdst=cl_mac), 7.0)
+    add(Ether(src=cl_mac, dst=gw_mac) / ARP(op=2, psrc=cl_ip, hwsrc=cl_mac, pdst=gw_ip, hwdst=gw_mac), 7.02)
+    add(Ether(src=cl_mac, dst=gw_mac) / IP(src=cl_ip, dst=srv_ip, ttl=64) / ICMP(type=8, seq=20), 7.5)
+    add(Ether(src=gw_mac, dst=cl_mac) / IP(src=srv_ip, dst=cl_ip, ttl=63) / ICMP(type=0, seq=20), 7.51)
+
+    frames.sort(key=lambda pkt: float(pkt.time))
+    return frames
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Generate synthetic 802.11 PCAP for et_detector.py")
+    parser = argparse.ArgumentParser(description="Generate synthetic PCAP for et_detector.py")
     parser.add_argument("output", nargs="?", default="sample.pcap", help="output pcap path (default: sample.pcap)")
     parser.add_argument(
         "--scenario",
-        choices=("evil-twin", "beacon-flood", "beacon-flood-random", "karma", "wps"),
+        choices=("evil-twin", "beacon-flood", "beacon-flood-random", "karma", "wps", "arp-spoofing"),
         default="evil-twin",
         help="sample traffic pattern to generate (default: evil-twin)",
     )
@@ -365,6 +418,8 @@ def main():
         frames = build_beacon_flood_frames(random_ssids=True)
     elif args.scenario == "karma":
         frames = build_karma_frames()
+    elif args.scenario == "arp-spoofing":
+        frames = build_arp_spoofing_frames()
     else:
         frames = build_wps_frames()
 

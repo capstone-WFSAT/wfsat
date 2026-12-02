@@ -16,6 +16,8 @@ Usage (Linux, root):
     sudo python3 -m practice.karma_lab --attack
   Active detection check (send 3 synthetic probe SSIDs to verify responder behavior):
     sudo python3 -m practice.karma_lab --probe-test
+  Defense verification mode (disable Open PNL auto-join / enable MAC randomization):
+    sudo python3 -m practice.karma_lab --disable-autojoin --mac-randomization
   Inspect / cleanup:
     sudo python3 -m practice.karma_lab --status
     sudo python3 -m practice.karma_lab --cleanup
@@ -25,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import random
 import re
 import shlex
 import shutil
@@ -80,6 +83,32 @@ def make_probe_test_ssids(count=3):
     return [f"{KARMA_PROBE_TEST_PREFIX}{uuid.uuid4().hex[:6].upper()}" for _ in range(max(1, count))]
 
 
+def is_laa_mac(mac):
+    """Return True if mac is a unicast Locally Administered Address (LAA)."""
+    if not mac or len(mac) != 17:
+        return False
+    try:
+        first = int(mac.split(":")[0], 16)
+    except ValueError:
+        return False
+    return bool(first & 0x02) and not bool(first & 0x01)
+
+
+def generate_random_laa_mac(exclude=None):
+    """Generate a unicast Locally Administered Address (LAA) distinct from excluded MACs."""
+    excluded = {m.lower() for m in (exclude or ()) if m}
+    for _ in range(32):
+        octets = [random.randint(0, 255) for _ in range(6)]
+        octets[0] = (octets[0] | 0x02) & 0xFE
+        # Avoid 02:00:00 prefix commonly used by default mac80211_hwsim radios
+        if octets[0] == 0x02 and octets[1] == 0x00 and octets[2] == 0x00:
+            octets[0] = 0x0A
+        candidate = ":".join(f"{b:02x}" for b in octets)
+        if candidate not in excluded:
+            return candidate
+    return "0a:57:46:53:41:54"
+
+
 def send_scapy_probe_requests(iface, ssids, source_mac="02:53:45:4e:53:01"):
     """Best-effort fallback active probe transmission for physical monitor interfaces."""
     try:
@@ -104,15 +133,20 @@ class KarmaVirtualLab:
     """Manages 3 mac80211_hwsim radios + an isolated virtual PNL client namespace."""
 
     def __init__(self, *, victim_ns=DEFAULT_VICTIM_NS, channel=DEFAULT_CHANNEL,
-                 pnl_ssids=DEFAULT_PNL_SSIDS):
+                 pnl_ssids=DEFAULT_PNL_SSIDS, auto_join_disabled=False,
+                 mac_randomization=False):
         self.victim_ns = victim_ns
         self.channel = int(channel)
         self.pnl_ssids = tuple(s for s in pnl_ssids if s) or DEFAULT_PNL_SSIDS
+        self.auto_join_disabled = bool(auto_join_disabled)
+        self.mac_randomization = bool(mac_randomization)
         self.loaded_hwsim = False
         self.created_ns = False
         self.roles = {}  # transmitter, radio, victim
         self.victim_iface = ""
         self.victim_mac = ""
+        self.permanent_victim_mac = ""
+        self.randomized_macs = []
         self.victim_phy = ""
         self._workdir = None
         self._wpa_proc = None
@@ -172,11 +206,14 @@ class KarmaVirtualLab:
         _move_phy_to_netns(self.victim_phy, self.victim_ns)
         time.sleep(0.3)
         self.victim_iface, self.victim_mac = _detect_ns_wifi_iface(self.victim_ns)
+        self.victim_mac = (self.victim_mac or victim["mac"] or "").lower()
+        self.permanent_victim_mac = self.victim_mac
         _run(["ip", "netns", "exec", self.victim_ns, "ip", "link", "set", self.victim_iface, "up"])
         self.roles["victim"] = {
             **victim,
             "name": self.victim_iface,
-            "mac": self.victim_mac or victim["mac"],
+            "mac": self.victim_mac,
+            "permanent_mac": self.permanent_victim_mac,
             "netns": self.victim_ns,
         }
         return self.roles
@@ -191,7 +228,19 @@ class KarmaVirtualLab:
             "name": v["name"],
             "phy": v["phy"],
             "path": f"netns:{self.victim_ns}",
-            "mac": v["mac"],
+            "mac": self.victim_mac or v["mac"],
+            "permanent_mac": self.permanent_victim_mac or v.get("permanent_mac") or v["mac"],
+            "auto_join_disabled": self.auto_join_disabled,
+            "mac_randomization": self.mac_randomization,
+        }
+
+    def defense_state(self):
+        return {
+            "auto_join_disabled": self.auto_join_disabled,
+            "mac_randomization": self.mac_randomization,
+            "permanent_mac": self.permanent_victim_mac,
+            "current_mac": self.victim_mac,
+            "randomized_macs": list(self.randomized_macs[-8:]),
         }
 
     def device_info(self):
@@ -199,42 +248,86 @@ class KarmaVirtualLab:
         for key in ("transmitter", "radio", "victim"):
             r = self.roles.get(key)
             if r:
-                out[key] = {
+                entry = {
                     "iface": r["name"],
                     "phy": r["phy"],
-                    "mac": r["mac"],
+                    "mac": (self.victim_mac or r["mac"]) if key == "victim" else r["mac"],
                     "netns": r.get("netns", "root"),
                     "pnl": list(self.pnl_ssids) if key == "victim" else [],
                 }
+                if key == "victim":
+                    entry["permanent_mac"] = self.permanent_victim_mac or r.get("permanent_mac") or r["mac"]
+                    entry["auto_join_disabled"] = self.auto_join_disabled
+                    entry["mac_randomization"] = self.mac_randomization
+                out[key] = entry
         return out
 
+    def build_victim_wpa_conf(self, ctrl_dir):
+        """Build wpa_supplicant.conf matching active KARMA client defense settings."""
+        freq = CHANNEL_FREQS.get(self.channel, 2437)
+        conf_lines = [
+            f"ctrl_interface={ctrl_dir}",
+            "update_config=0",
+            f"freq_list={freq}",
+        ]
+        if self.mac_randomization:
+            conf_lines.extend([
+                "mac_addr=1",
+                "preassoc_mac_addr=1",
+                "rand_addr_lifetime=60",
+            ])
+        for idx, ssid in enumerate(self.pnl_ssids):
+            conf_lines.extend([
+                "",
+                "network={",
+                f'    ssid="{ssid}"',
+            ])
+            if self.auto_join_disabled:
+                conf_lines.append("    disabled=1")
+            else:
+                conf_lines.append("    scan_ssid=1")
+            conf_lines.extend([
+                "    key_mgmt=NONE",
+                f"    priority={len(self.pnl_ssids) - idx}",
+                "}",
+            ])
+        return "\n".join(conf_lines) + "\n"
+
+    def _set_victim_mac(self, target_mac):
+        """Change victim wireless interface MAC inside victim_ns while interface is down."""
+        if not target_mac or not self.victim_iface or self.victim_ns not in _existing_namespaces():
+            return False, "가상 단말 네임스페이스가 활성화되어 있지 않습니다."
+        target_mac = target_mac.lower()
+        _run(["ip", "netns", "exec", self.victim_ns, "ip", "link", "set", "dev", self.victim_iface, "down"], check=False)
+        res = _run(
+            ["ip", "netns", "exec", self.victim_ns, "ip", "link", "set", "dev", self.victim_iface, "address", target_mac],
+            check=False,
+        )
+        _run(["ip", "netns", "exec", self.victim_ns, "ip", "link", "set", "dev", self.victim_iface, "up"], check=False)
+        if res.returncode != 0:
+            return False, f"가상 단말 MAC 변경 실패: {res.stderr.strip()}"
+        self.victim_mac = target_mac
+        if "victim" in self.roles:
+            self.roles["victim"]["mac"] = target_mac
+        return True, target_mac
+
     def start_victim(self, workdir):
-        """Start wpa_supplicant configured with Open PNL entries inside victim_ns."""
+        """Start wpa_supplicant configured with Open PNL entries (and active defenses) inside victim_ns."""
         if not shutil.which("wpa_supplicant"):
             raise RuntimeError("가상 단말 실행에 wpa_supplicant가 필요합니다. (sudo apt install -y wpasupplicant)")
         self._workdir = Path(workdir)
         self._workdir.mkdir(parents=True, exist_ok=True)
         ctrl_dir = self._workdir / "wpa_ctrl"
         ctrl_dir.mkdir(parents=True, exist_ok=True)
-        freq = CHANNEL_FREQS.get(self.channel, 2437)
 
-        conf_lines = [
-            f"ctrl_interface={ctrl_dir}",
-            "update_config=0",
-            f"freq_list={freq}",
-        ]
-        for idx, ssid in enumerate(self.pnl_ssids):
-            conf_lines.extend([
-                "",
-                "network={",
-                f'    ssid="{ssid}"',
-                "    scan_ssid=1",
-                "    key_mgmt=NONE",
-                f"    priority={len(self.pnl_ssids) - idx}",
-                "}",
-            ])
+        if self.mac_randomization and (not self.victim_mac or self.victim_mac == self.permanent_victim_mac):
+            new_mac = generate_random_laa_mac(exclude=(self.permanent_victim_mac, self.victim_mac))
+            ok, _ = self._set_victim_mac(new_mac)
+            if ok and new_mac not in self.randomized_macs:
+                self.randomized_macs.append(new_mac)
+
         conf_path = self._workdir / "victim_karma_wpa.conf"
-        conf_path.write_text("\n".join(conf_lines) + "\n", encoding="utf-8")
+        conf_path.write_text(self.build_victim_wpa_conf(ctrl_dir), encoding="utf-8")
         conf_path.chmod(0o600)
 
         log_path = self._workdir / "victim-wpa.log"
@@ -258,6 +351,40 @@ class KarmaVirtualLab:
         self._watcher_thread = threading.Thread(target=self._victim_loop, daemon=True)
         self._watcher_thread.start()
 
+    def reconfigure_victim(self, *, auto_join_disabled=None, mac_randomization=None):
+        """Apply updated Open auto-join / MAC randomization defense policy immediately."""
+        prev_mac_rand = self.mac_randomization
+        if auto_join_disabled is not None:
+            self.auto_join_disabled = bool(auto_join_disabled)
+        if mac_randomization is not None:
+            self.mac_randomization = bool(mac_randomization)
+        if not self._workdir or not self.victim_iface:
+            return False, "가상 PNL 단말이 아직 시작되지 않았습니다."
+
+        self.stop_victim()
+        if self.victim_ns in _existing_namespaces():
+            _run(["ip", "netns", "exec", self.victim_ns, "ip", "addr", "flush", "dev", self.victim_iface], check=False)
+
+        mac_err = ""
+        if self.mac_randomization:
+            if not prev_mac_rand or self.victim_mac == self.permanent_victim_mac:
+                new_mac = generate_random_laa_mac(exclude=(self.permanent_victim_mac, self.victim_mac))
+                ok, detail = self._set_victim_mac(new_mac)
+                if ok:
+                    if new_mac not in self.randomized_macs:
+                        self.randomized_macs.append(new_mac)
+                else:
+                    mac_err = detail
+        elif prev_mac_rand and self.permanent_victim_mac:
+            self._set_victim_mac(self.permanent_victim_mac)
+
+        self.start_victim(self._workdir)
+        join_txt = "Open 자동 연결 해제(PNL 중단)" if self.auto_join_disabled else "Open PNL 자동 연결 허용"
+        mac_txt = f"MAC 랜덤화({self.victim_mac})" if self.mac_randomization else f"고정 MAC({self.victim_mac})"
+        if mac_err:
+            return False, f"가상 단말 재시작 완료 ({join_txt}) · {mac_err}"
+        return True, f"가상 단말 방어 재설정 완료 · {join_txt} · {mac_txt}"
+
     def send_controlled_probes(self, ssids=None):
         """Trigger Directed Probe Requests for non-existent test SSIDs inside victim_ns."""
         targets = list(ssids or make_probe_test_ssids(3))
@@ -277,10 +404,22 @@ class KarmaVirtualLab:
 
     def _trigger_pnl_probe(self):
         freq = CHANNEL_FREQS.get(self.channel, 2437)
-        _run(
-            ["ip", "netns", "exec", self.victim_ns, "iw", "dev", self.victim_iface, "scan", "freq", str(freq), "ssid", *self.pnl_ssids],
-            check=False,
-        )
+        base = ["ip", "netns", "exec", self.victim_ns, "iw", "dev", self.victim_iface, "scan", "freq", str(freq), "ssid", *self.pnl_ssids]
+        if self.mac_randomization:
+            res = _run([*base, "randomise"], check=False)
+            if res.returncode == 0:
+                return
+        _run(base, check=False)
+
+    def _trigger_wildcard_scan(self):
+        """Trigger a wildcard (no saved SSID) probe scan when Open auto-join / PNL is disabled."""
+        freq = CHANNEL_FREQS.get(self.channel, 2437)
+        base = ["ip", "netns", "exec", self.victim_ns, "iw", "dev", self.victim_iface, "scan", "freq", str(freq)]
+        if self.mac_randomization:
+            res = _run([*base, "randomise"], check=False)
+            if res.returncode == 0:
+                return
+        _run(base, check=False)
 
     def _current_victim_bssid(self):
         proc = _run(["ip", "netns", "exec", self.victim_ns, "iw", "dev", self.victim_iface, "link"], check=False)
@@ -336,12 +475,12 @@ class KarmaVirtualLab:
         last_probe = 0.0
         while not self._stop_event.is_set():
             bssid = self._current_victim_bssid()
-            if bssid and bssid != last_bssid:
+            if bssid and not self.auto_join_disabled and bssid != last_bssid:
                 last_bssid = bssid
                 gw = self._obtain_dhcp_and_gateway()
                 if gw and not self._stop_event.is_set():
                     self._restart_ping(gw)
-            elif not bssid:
+            elif not bssid or self.auto_join_disabled:
                 if last_bssid is not None:
                     last_bssid = None
                     _stop_proc(self._ping_proc, timeout=2)
@@ -349,7 +488,10 @@ class KarmaVirtualLab:
                 now_t = time.monotonic()
                 if now_t - last_probe >= 4.5:
                     last_probe = now_t
-                    self._trigger_pnl_probe()
+                    if self.auto_join_disabled:
+                        self._trigger_wildcard_scan()
+                    else:
+                        self._trigger_pnl_probe()
             self._stop_event.wait(1.5)
 
     def stop_victim(self):
@@ -383,18 +525,29 @@ class KarmaCliMonitor:
     """Console KARMA virtual testbed runner with live Dashboard JSON sync."""
 
     def __init__(self, *, channel=DEFAULT_CHANNEL, pnl_ssids=DEFAULT_PNL_SSIDS,
-                 start_victim=True, enable_nat=False):
+                 start_victim=True, enable_nat=False,
+                 auto_join_disabled=False, mac_randomization=False):
         self.channel = int(channel)
         self.pnl_ssids = tuple(pnl_ssids)
         self.start_victim = start_victim
         self.enable_nat = enable_nat
+        self.auto_join_disabled = bool(auto_join_disabled)
+        self.mac_randomization = bool(mac_randomization)
 
         self.session_id = f"cli_karma_{int(time.time())}"
         self.output = _log_root() / "practice" / self.session_id
         self.live_path = _live_json_path()
         self.state_path = _lab_state_path()
-        self.lab = KarmaVirtualLab(channel=self.channel, pnl_ssids=self.pnl_ssids)
-        self.evidence = KarmaEvidence(started=now_ms(), require_directed_probe=start_victim)
+        self.lab = KarmaVirtualLab(
+            channel=self.channel,
+            pnl_ssids=self.pnl_ssids,
+            auto_join_disabled=self.auto_join_disabled,
+            mac_randomization=self.mac_randomization,
+        )
+        self.evidence = KarmaEvidence(
+            started=now_ms(),
+            require_directed_probe=start_victim and not self.auto_join_disabled,
+        )
         self.fields = list(FIELDS)
         self.uplink = ""
         self.nat_active = False
@@ -495,6 +648,7 @@ class KarmaCliMonitor:
             "uplink": self.uplink,
             "nat": self.nat_active,
             "victim_ns": self.lab.victim_ns,
+            "defense": self.lab.defense_state(),
             "roles": {
                 role: {
                     "name": info["name"],
@@ -628,10 +782,23 @@ class KarmaCliMonitor:
 
         if self.start_victim:
             self.lab.start_victim(self.output / "private" / "victim")
+            self.evidence.devices = self.lab.device_info()
+            self.evidence.set_defense(
+                auto_join_disabled=self.auto_join_disabled,
+                mac_randomization=self.mac_randomization,
+                permanent_victim_mac=self.lab.permanent_victim_mac,
+                current_victim_mac=self.lab.victim_mac,
+                timestamp=now_ms(),
+            )
             self.commands.append({
                 "name": "virtual-victim",
                 "time": now_ms(),
-                "command": f"ip netns exec {self.lab.victim_ns} wpa_supplicant -i {self.lab.victim_iface} (PNL: {', '.join(self.pnl_ssids)})",
+                "command": (
+                    f"ip netns exec {self.lab.victim_ns} wpa_supplicant -i {self.lab.victim_iface} "
+                    f"(PNL: {', '.join(self.pnl_ssids)}"
+                    f"{', 자동연결해제' if self.auto_join_disabled else ''}"
+                    f"{', MAC랜덤화' if self.mac_randomization else ''})"
+                ),
             })
 
         self._write_lab_state()
@@ -647,6 +814,12 @@ class KarmaCliMonitor:
         print(f"  transmitter : {r['transmitter']['name']} ({r['transmitter']['mac']})")
         print(f"  radio (mon) : {r['radio']['name']} (monitor, tshark 캡처 중)")
         print(f"  victim      : {r['victim']['name']} ({r['victim']['mac']}, netns={self.lab.victim_ns})")
+        def_tags = []
+        if self.auto_join_disabled:
+            def_tags.append("Open 자동연결 해제")
+        if self.mac_randomization:
+            def_tags.append(f"MAC 랜덤화 (고정 {self.lab.permanent_victim_mac})")
+        print(f"  단말 방어   : {', '.join(def_tags) if def_tags else '미적용 (PNL 자동 연결 허용 · 고정 MAC)'}")
         print(f"  대시보드    : {self.live_path} 실시간 연동 중")
         print("-" * 68)
         print("  [다른 터미널에서 실습 진행]")
@@ -654,6 +827,8 @@ class KarmaCliMonitor:
         print("       sudo python3 -m practice.karma_lab --attack")
         print("    2) 통제 Probe(가짜 SSID 3건) 능동 검증:")
         print("       sudo python3 -m practice.karma_lab --probe-test")
+        print("    3) 방어 검증 모드로 재시작 (Open 자동연결 해제 + MAC 랜덤화):")
+        print("       sudo python3 -m practice.karma_lab --disable-autojoin --mac-randomization")
         print("-" * 68)
         print("  종료하려면 Ctrl+C 를 누르세요. (가상 무선 장치와 네임스페이스를 자동 정리합니다)")
         print("=" * 68, flush=True)
@@ -833,6 +1008,8 @@ def main(argv=None):
     parser.add_argument("--channel", type=int, default=DEFAULT_CHANNEL, help="2.4GHz 채널 (1-11, 기본 6)")
     parser.add_argument("--pnl", default=",".join(DEFAULT_PNL_SSIDS), help="가상 단말 PNL SSID 목록(쉼표 구분)")
     parser.add_argument("--no-victim", action="store_true", help="가상 PNL 단말을 자동 시작하지 않음")
+    parser.add_argument("--disable-autojoin", action="store_true", help="가상 단말 Open Wi-Fi 자동 연결 해제 및 PNL Directed Probe 중단")
+    parser.add_argument("--mac-randomization", action="store_true", help="가상 단말 MAC 랜덤화 활성화 (임시 LAA MAC + preassoc_mac_addr=1)")
     parser.add_argument("--nat", action="store_true", help="업링크 NAT 활성화 (기본: 오프라인 가상 랩)")
     args = parser.parse_args(argv)
 
@@ -851,6 +1028,8 @@ def main(argv=None):
         pnl_ssids=pnl_ssids,
         start_victim=not args.no_victim,
         enable_nat=args.nat,
+        auto_join_disabled=args.disable_autojoin,
+        mac_randomization=args.mac_randomization,
     )
 
     def _stop(*_):

@@ -46,6 +46,19 @@
     const controlledSent = e.controlled_sent ?? offlineTimeline?.metrics?.controlled_sent ?? 0;
     const controlledResponded = e.controlled_responded ?? offlineTimeline?.metrics?.controlled_responded ?? 0;
     const unadvertisedCount = e.unadvertised_resp_count ?? responders.reduce((acc, r) => acc + (r.unadvertised_ssids?.length || 0), 0);
+    const defense = e.defense || offlineTimeline?.defense || {};
+    const autoJoinDisabled = !!defense.auto_join_disabled;
+    const macRandEnabled = !!defense.mac_randomization;
+    const autoJoinVerified = !!defense.auto_join_verified;
+    const macRandVerified = !!defense.mac_rand_verified;
+    const anyDefense = autoJoinDisabled || macRandEnabled;
+    const defenseVerified = autoJoinVerified || macRandVerified;
+    const wildcardProbes = defense.wildcard_probe_count ?? offlineTimeline?.metrics?.wildcard_probes ?? 0;
+    const postDefWildcard = defense.post_defense_wildcard_probes ?? 0;
+    const postDefPnl = defense.post_defense_pnl_probes ?? 0;
+    const postDefLured = defense.post_defense_lured ?? 0;
+    const postDefLaaMacs = Array.isArray(defense.post_defense_laa_macs) ? defense.post_defense_laa_macs : [];
+    const postDefPermProbes = defense.post_defense_permanent_mac_probes ?? 0;
 
     const runningAttack = session?.attack_status === "running";
     const hadAttack = !!(e.attack_at || suspects.length > 0);
@@ -54,13 +67,43 @@
     if (active || session) {
       if (!baseline) stage = 1;
       else if (!hadAttack && !runningAttack) stage = 2;
-      else if (runningAttack) stage = 3;
+      else if (runningAttack && !defenseVerified) stage = 3;
       else stage = 4;
     } else if (suspects.length > 0) {
       stage = 4;
     }
 
     const findings = [];
+    if (autoJoinVerified) {
+      findings.push({
+        ref: defense.auto_join_verified_ref || "",
+        tone: "defense",
+        text: `방어 검증 · Open 자동 연결 해제 확인 (Wildcard 탐색 ${postDefWildcard}건 · 방어 후 PNL 노출 0건 · 유인 0건)`,
+        interpretation: "저장된 Open Wi-Fi 자동 연결을 해제한 뒤 단말이 PNL SSID를 노출하지 않는 Wildcard 탐색으로 전환되었으며, KARMA AP로의 자동 연결·DHCP 유인이 차단된 것이 실제 패킷으로 확인되었습니다.",
+      });
+    } else if (autoJoinDisabled && (postDefPnl > 0 || postDefLured > 0)) {
+      findings.push({
+        ref: "",
+        tone: "warning",
+        text: `자동 연결 해제 후 PNL/유인 패킷 관측 · PNL Probe ${postDefPnl}건 · 유인 ${postDefLured}건`,
+        interpretation: "자동 연결 해제 정책 이후에도 Directed Probe 또는 연결 패킷이 관측되었습니다. 다른 외부 기기이거나 단말 설정 반영 전 패킷인지 확인하세요.",
+      });
+    }
+    if (macRandVerified) {
+      findings.push({
+        ref: defense.mac_rand_verified_ref || "",
+        tone: "defense",
+        text: `방어 검증 · MAC 랜덤화 확인 (임시 LAA MAC ${postDefLaaMacs.slice(0, 3).join(", ")} · 고정 MAC 미노출)`,
+        interpretation: `단말 고정 MAC(${defense.permanent_victim_mac || "—"}) 대신 로컬 관리 임시 주소(LAA)로 Probe Request가 송출되어 기기 추적과 고유 식별자 노출이 차단되었습니다.`,
+      });
+    } else if (macRandEnabled && postDefPermProbes > 0) {
+      findings.push({
+        ref: "",
+        tone: "warning",
+        text: `MAC 랜덤화 활성 중 고정 MAC(${defense.permanent_victim_mac || "—"}) Probe ${postDefPermProbes}건 관측`,
+        interpretation: "MAC 랜덤화 적용 이후에도 고정 MAC 송출이 남아 있습니다. 단말 설정 또는 드라이버 지원 여부를 확인하세요.",
+      });
+    }
     for (const r of suspects) {
       const ssids = r.responded_ssids || [];
       const unadv = r.unadvertised_ssids || [];
@@ -105,6 +148,9 @@
       e, devices, baseline, active, isCli, isVirtual, stopping,
       responders, pairs, exposedSsids, luredClients, suspects,
       maxSsids, controlledSent, controlledResponded, unadvertisedCount,
+      defense, autoJoinDisabled, macRandEnabled, autoJoinVerified, macRandVerified,
+      anyDefense, defenseVerified, wildcardProbes, postDefWildcard, postDefPnl,
+      postDefLured, postDefLaaMacs, postDefPermProbes,
       runningAttack, hadAttack, stage, findings,
     };
   }
@@ -135,6 +181,9 @@
       e, devices, baseline, active, isCli, isVirtual, stopping,
       responders, pairs, exposedSsids, luredClients, suspects,
       maxSsids, controlledSent, controlledResponded, unadvertisedCount,
+      defense, autoJoinDisabled, macRandEnabled, autoJoinVerified, macRandVerified,
+      anyDefense, defenseVerified, wildcardProbes, postDefWildcard, postDefPnl,
+      postDefLured, postDefLaaMacs, postDefPermProbes,
       runningAttack, hadAttack,
     } = v;
     const put = (id, text) => { if ($(id)) $(id).textContent = text; };
@@ -160,6 +209,16 @@
     if ($("karmaStartBtn")) $("karmaStartBtn").disabled = !enabled || busy || active;
     if ($("karmaAttackBtn")) $("karmaAttackBtn").disabled = !canControl || !active || !baseline || runningAttack || stopping;
     if ($("karmaProbeTestBtn")) $("karmaProbeTestBtn").disabled = !canControl || !active || stopping;
+    if ($("karmaAutojoinBtn")) {
+      $("karmaAutojoinBtn").disabled = !canControl || !active || stopping;
+      $("karmaAutojoinBtn").textContent = autoJoinDisabled ? "4. Open 자동 연결 다시 허용" : "4. Open 자동 연결 해제";
+      $("karmaAutojoinBtn").classList.toggle("is-active-defense", autoJoinDisabled);
+    }
+    if ($("karmaMacRandBtn")) {
+      $("karmaMacRandBtn").disabled = !canControl || !active || stopping;
+      $("karmaMacRandBtn").textContent = macRandEnabled ? "5. MAC 랜덤화 해제" : "5. MAC 랜덤화 적용";
+      $("karmaMacRandBtn").classList.toggle("is-active-defense", macRandEnabled);
+    }
     if ($("karmaStopAttackBtn")) $("karmaStopAttackBtn").disabled = !canControl || !active || !runningAttack || stopping;
     if ($("karmaStopBtn")) $("karmaStopBtn").disabled = !canControl || !active || stopping;
     if ($("karmaAnalyzeBtn")) $("karmaAnalyzeBtn").disabled = !enabled || busy;
@@ -175,12 +234,57 @@
       "대시보드에서 '세션 시작'을 누르거나 Kali 터미널에서 'sudo python3 -m practice.karma_lab'을 실행하세요. 물리 어댑터가 없으면 mac80211_hwsim 가상 랩이 자동 구성됩니다.",
       "무선 캡처와 가상 PNL 단말이 준비되었습니다. 저장 네트워크(Cafe_Free_WiFi 등) Directed Probe가 관측되면 정상 기준이 자동 확보됩니다.",
       "정상 기준(PNL 탐색 · 응답 KARMA AP 없음)이 확보되었습니다. 'KARMA 공격 실행'으로 모든 Probe에 응답하는 AP를 시작해 보세요.",
-      "KARMA AP가 실행 중입니다. 단일 BSSID가 여러 SSID에 응답하는 패턴과 자동 연결을 확인하고, '통제 Probe 검증'으로 거짓 응답을 직접 증명해 보세요.",
-      "공격이 중지되었습니다. 전후 Probe 응답 차이와 오프라인 S5 분석 결과를 확인한 뒤 '전체 종료'로 장치를 정리하세요.",
+      "KARMA AP가 실행 중입니다. '통제 Probe 검증'으로 거짓 응답을 증명한 뒤, 'Open 자동 연결 해제'와 'MAC 랜덤화 적용' 버튼으로 단말 방어 효과를 실시간 패킷으로 검증해 보세요.",
+      "단말 방어가 검증되었거나 공격이 중지되었습니다. 방어 전후 PNL 노출·MAC 변경·유인 차단 근거와 오프라인 S5 분석 결과를 확인한 뒤 '전체 종료'로 장치를 정리하세요.",
     ];
     put("karmaCurrentGuide", karmaSession?.errors?.length
       ? karmaSession.errors.at(-1)
       : (!active && karmaSession ? "세션이 종료되었습니다. 마지막 관측 근거와 보존된 PCAP·S5 분석 결과를 확인할 수 있습니다." : stageGuides[v.stage]));
+
+    // 2.5 Defense status banner & pills
+    const defBanner = $("karmaDefenseBanner");
+    const defBadge = $("karmaDefenseBadge");
+    if (defBanner) {
+      defBanner.classList.toggle("is-protected", anyDefense);
+      defBanner.classList.toggle("is-verified", defenseVerified);
+    }
+    if (defBadge) {
+      defBadge.className = "arp-state-chip " + (
+        defenseVerified ? "state-protected"
+          : anyDefense ? "state-normal"
+            : suspects.length > 0 ? "state-poisoned" : "state-idle"
+      );
+      defBadge.textContent = (autoJoinVerified && macRandVerified)
+        ? "자동연결 차단 · MAC 랜덤화 검증 완료"
+        : autoJoinVerified
+          ? "Open 자동 연결 해제 검증됨"
+          : macRandVerified
+            ? "MAC 랜덤화 검증됨"
+            : anyDefense
+              ? "방어 적용 중 (패킷 검증 대기)"
+              : suspects.length > 0
+                ? "KARMA 유인 취약 (방어 미적용)"
+                : "방어 대기";
+    }
+    const defSummary = (autoJoinVerified && macRandVerified)
+      ? `Open 자동 연결 해제(Wildcard ${postDefWildcard}건 · PNL 0건 · 유인 0건) 및 MAC 랜덤화(${postDefLaaMacs.slice(0, 2).join(", ")})가 실제 패킷으로 모두 확인되었습니다.`
+      : autoJoinVerified
+        ? `Open 자동 연결 해제 확인 · Wildcard 탐색 ${postDefWildcard}건 관측, 방어 후 PNL 노출 0건 · KARMA 유인 0건`
+        : macRandVerified
+          ? `MAC 랜덤화 확인 · 고정 MAC(${defense.permanent_victim_mac || "—"}) 미노출, 임시 LAA MAC(${postDefLaaMacs.slice(0, 2).join(", ")}) 송출 관측`
+          : anyDefense
+            ? `단말 방어 활성 (${[autoJoinDisabled ? "Open 자동 연결 해제" : "", macRandEnabled ? "MAC 랜덤화" : ""].filter(Boolean).join(" · ")}) — 새 Probe 패킷 수신 시 자동 검증됩니다.`
+            : suspects.length > 0
+              ? "KARMA AP 다중 응답이 관측되고 있습니다 — 상단 'Open 자동 연결 해제' · 'MAC 랜덤화 적용' 버튼으로 방어 효과를 검증하세요."
+              : "방어 미적용 · 저장된 Open PNL 자동 연결 허용 및 고정 MAC 탐색 (KARMA 유인 취약)";
+    put("karmaDefenseSummary", defSummary);
+
+    html("karmaDefensePills", [
+      `<span class="evil-defense-pill ${autoJoinVerified ? "is-on" : autoJoinDisabled ? "is-on" : suspects.length ? "is-warn" : ""}">Open 자동 연결: ${autoJoinVerified ? "해제 · 검증됨" : autoJoinDisabled ? "해제 (검증 대기)" : "허용 (PNL 노출)"}</span>`,
+      `<span class="evil-defense-pill ${macRandVerified ? "is-on" : macRandEnabled ? "is-on" : ""}">MAC 랜덤화: ${macRandVerified ? `활성 · LAA ${postDefLaaMacs.length}건` : macRandEnabled ? "활성 (검증 대기)" : "비활성 (고정 MAC)"}</span>`,
+      `<span class="evil-defense-pill ${postDefWildcard > 0 ? "is-on" : ""}">Wildcard 탐색: ${autoJoinDisabled ? `방어 후 ${postDefWildcard}건` : `${wildcardProbes}건`}</span>`,
+      `<span class="evil-defense-pill ${autoJoinDisabled && postDefLured === 0 && postDefPnl === 0 ? "is-on" : (postDefLured > 0 || postDefPnl > 0) ? "is-warn" : ""}">방어 후 PNL/유인: ${autoJoinDisabled ? `PNL ${postDefPnl} · 유인 ${postDefLured}` : `전체 유인 ${luredClients.length}대`}</span>`,
+    ].join(""));
 
     // 3. Role / device cards
     const roles = karmaSession?.roles || [];
@@ -189,13 +293,23 @@
     const victimRole = roles.find((r) => String(r.role || "").startsWith("victim"));
     const at0Capture = karmaSession?.capture?.karma_ap;
 
+    const currentVictimMac = defense.current_victim_mac || victimRole?.mac || devices.victim?.mac || "—";
+    const permVictimMac = defense.permanent_victim_mac || victimRole?.permanent_mac || devices.victim?.permanent_mac || "";
+    const victimDefenseTags = [
+      autoJoinDisabled ? "자동연결 해제" : "",
+      macRandEnabled ? "MAC 랜덤화" : "",
+    ].filter(Boolean);
+    const victimSub = victimDefenseTags.length
+      ? `방어: ${victimDefenseTags.join(" · ")}${permVictimMac && currentVictimMac !== permVictimMac ? ` (고정 ${permVictimMac})` : ""}`
+      : (exposedSsids.length ? `노출 PNL: ${exposedSsids.slice(0, 4).join(", ")}` : (devices.victim?.pnl?.length ? `설정 PNL: ${devices.victim.pnl.join(", ")}` : "저장된 Wi-Fi 이름 탐색 대기"));
+
     const hostCards = [
       {
         title: "가상 PNL 단말",
-        tag: victimRole ? (devices.victim?.netns || "netns") : "외부 기기",
-        main: victimRole ? `${victimRole.name} · MAC ${victimRole.mac || devices.victim?.mac || "—"}` : (exposedSsids.length ? `외부 단말 ${e.directed_probes?.length || 1}대 관측` : "Directed Probe 대기"),
-        sub: exposedSsids.length ? `노출 PNL: ${exposedSsids.slice(0, 4).join(", ")}` : (devices.victim?.pnl?.length ? `설정 PNL: ${devices.victim.pnl.join(", ")}` : "저장된 Wi-Fi 이름 탐색 대기"),
-        cls: luredClients.length ? "is-poisoned" : exposedSsids.length ? "is-ready" : "",
+        tag: victimDefenseTags.length ? victimDefenseTags[0] : (victimRole ? (devices.victim?.netns || "netns") : "외부 기기"),
+        main: victimRole ? `${victimRole.name} · MAC ${currentVictimMac}` : (exposedSsids.length ? `외부 단말 ${e.directed_probes?.length || 1}대 관측` : "Directed Probe 대기"),
+        sub: victimSub,
+        cls: defenseVerified ? "is-ready" : luredClients.length ? "is-poisoned" : exposedSsids.length ? "is-ready" : "",
       },
       {
         title: "KARMA AP 송신기",
@@ -262,7 +376,27 @@
       ["단일 BSSID 최대 응답 SSID 수 (S5 기준 ≥ 3)", baseline ? `${baseline.max_ssids_per_bssid ?? 0}개` : null, `${maxSsids}개`, maxSsids >= 2 && maxSsids > (baseline?.max_ssids_per_bssid ?? 0)],
       ["사전 Beacon 미광고 Probe 응답 SSID", baseline ? "0개" : null, `${unadvertisedCount}개`, unadvertisedCount > 0],
       ["통제 Probe (가짜 SSID) 응답률", baseline ? "미실시" : null, controlledSent ? `${controlledResponded} / ${controlledSent} 응답` : "미실시", controlledResponded > 0],
-      ["자동 연결 / DHCP 유인 기기", baseline ? `${baseline.lured_client_count ?? 0}대` : null, luredClients.length ? `${luredClients.length}대 (${luredClients.map((c) => c.dhcp_ip || c.mac).slice(0, 2).join(", ")})` : "0대", luredClients.length > 0],
+      ["자동 연결 / DHCP 유인 기기", baseline ? `${baseline.lured_client_count ?? 0}대` : null, luredClients.length ? `${luredClients.length}대 (${luredClients.map((c) => c.dhcp_ip || c.mac).slice(0, 2).join(", ")})` : "0대", luredClients.length > 0 && !autoJoinVerified],
+      [
+        "Open 자동 연결 해제 (PNL 차단 · Wildcard 전환)",
+        baseline ? "허용 (PNL 탐색)" : null,
+        autoJoinVerified
+          ? `검증됨 · Wildcard ${postDefWildcard}건 · PNL 0건 · 유인 0건`
+          : autoJoinDisabled
+            ? `적용 중 · Wildcard ${postDefWildcard}건 · PNL ${postDefPnl}건 · 유인 ${postDefLured}건`
+            : "미적용 (자동 연결 허용)",
+        autoJoinVerified,
+      ],
+      [
+        "단말 MAC 랜덤화 (임시 LAA 송출 검증)",
+        baseline ? (permVictimMac ? `고정 MAC (${permVictimMac})` : "고정 MAC") : null,
+        macRandVerified
+          ? `검증됨 · 임시 LAA ${postDefLaaMacs.slice(0, 2).join(", ")} (고정 MAC 미노출)`
+          : macRandEnabled
+            ? `적용 중 · LAA ${postDefLaaMacs.length}건 · 고정 MAC ${postDefPermProbes}건`
+            : "미적용 (고정 MAC 사용)",
+        macRandVerified,
+      ],
     ];
     html("karmaCompareBody", compareRows.map(([label, before, after, changed]) => `
       <tr>
@@ -319,11 +453,11 @@
     // 7. Findings
     html("karmaFindings", v.findings.length
       ? v.findings.map((f) => `
-          <article>
+          <article class="${f.tone === "defense" ? "evil-finding-defense" : ""}">
             ${f.ref ? `<button type="button" class="exec-chip" data-packet-ref="${escape(f.ref)}">${escape(f.text)}</button>` : `<strong>${escape(f.text)}</strong>`}
             <p>${escape(f.interpretation)}</p>
           </article>`).join("")
-      : "<p class='live-empty'>현재 캡처 범위에서 관측된 S5 다중 응답·통제 Probe 거짓 응답·자동 연결 근거가 아직 없습니다.</p>");
+      : "<p class='live-empty'>현재 캡처 범위에서 관측된 S5 다중 응답·통제 Probe 거짓 응답·자동 연결·단말 방어 검증 근거가 아직 없습니다.</p>");
 
     // 8. Right-side KARMA practice guide
     let guide = {
@@ -335,16 +469,16 @@
     if (isCli && active) {
       guide = runningAttack
         ? {
-            title: "Kali CLI KARMA 공격 진행 중 — 통제 Probe 검증",
+            title: "Kali CLI KARMA 공격 진행 중 — 통제 Probe · 방어 검증",
             command: "sudo python3 -m practice.karma_lab --probe-test",
-            description: "다른 터미널에서 위 명령으로 존재하지 않는 테스트 SSID 3건을 보내 KARMA AP가 거짓 응답하는지 직접 검증하세요. 공격 터미널 Ctrl+C로 공격만 중지할 수 있습니다.",
-            observe: "단일 BSSID의 다중 SSID 응답 카드, 통제 Probe 응답률, 자동 Association / DHCP ACK를 확인하세요.",
+            description: "다른 터미널에서 위 명령으로 존재하지 않는 테스트 SSID 3건을 보내 KARMA AP가 거짓 응답하는지 검증하세요. 방어 검증은 --disable-autojoin --mac-randomization 옵션으로 랩을 실행해 비교할 수 있습니다.",
+            observe: "단일 BSSID의 다중 SSID 응답 카드, 통제 Probe 응답률, 자동 Association / DHCP ACK 및 방어 배너를 확인하세요.",
           }
         : {
             title: "Kali CLI 가상 랩 연동됨 — KARMA AP 실행",
             command: "sudo python3 -m practice.karma_lab --attack",
             description: "가상 PNL 단말의 Directed Probe 기준이 확보되었습니다. 다른 터미널에서 위 명령으로 airbase-ng -P를 시작하세요.",
-            observe: "시작 직후 동일 BSSID가 모든 요청 SSID에 Probe Response를 보내고 가상 단말이 자동 연결됩니다.",
+            observe: "시작 직후 동일 BSSID가 모든 요청 SSID에 Probe Response를 보내고 가상 단말이 자동 연결되는지(또는 방어 모드에서 차단되는지) 확인하세요.",
           };
     } else if (active) {
       if (stopping) {
@@ -355,8 +489,12 @@
         guide = { title: "KARMA AP (airbase-ng -P) 실행", command: "session attack", description: "정상 기준을 보존한 상태에서 모든 Probe Request에 응답하는 KARMA AP와 DHCP(at0)를 시작합니다.", observe: "단일 BSSID가 Cafe_Free_WiFi·Library_Guest·Station_Guest 등 서로 다른 이름에 모두 응답하고 단말이 자동 연결되는지 확인하세요." };
       } else if (runningAttack && controlledSent === 0) {
         guide = { title: "통제 Probe(가짜 SSID) 능동 검증", command: "session probe-test", description: "존재하지 않는 무작위 SSID 3건(WFSAT_ProbeTest_*)을 송출해 의심 BSSID가 거짓 응답하는지 검증합니다.", observe: "통제 Probe 3/3 응답이 관측되면 단순 다중 SSID 공유기가 아닌 KARMA AP임을 입증할 수 있습니다." };
+      } else if (runningAttack && !autoJoinDisabled) {
+        guide = { title: "방어 ① Open Wi-Fi 자동 연결 해제 적용", command: "session defend-autojoin", description: "가상 단말의 저장된 Open PNL 자동 연결을 끄고 Wildcard 탐색으로 전환합니다. KARMA AP가 켜진 상태에서도 유인이 차단되는지 검증할 수 있습니다.", observe: "상단 방어 배너에서 'Open 자동 연결 해제 검증됨'(Wildcard 증가 · 방어 후 PNL/유인 0건)을 확인하세요." };
+      } else if (runningAttack && !macRandEnabled) {
+        guide = { title: "방어 ② 단말 MAC 랜덤화 적용", command: "session defend-macrand", description: "단말에 preassoc_mac_addr=1 및 임시 LAA MAC을 적용해 Probe Request에서 고정 MAC 주소가 노출되지 않도록 차단합니다.", observe: "방어 배너와 가상 PNL 단말 카드에서 고정 MAC 대신 임시 LAA MAC이 패킷으로 검증되는지 확인하세요." };
       } else if (runningAttack) {
-        guide = { title: "다중 응답 확인 후 공격만 중지", command: "session stop-attack", description: "KARMA AP(airbase-ng/dnsmasq)만 중지합니다. 센서 캡처와 가상 단말은 유지되어 복구 구간을 비교할 수 있습니다.", observe: "공격 중지 후 새 Probe Request에 더 이상 거짓 응답이 오지 않는지 확인하세요." };
+        guide = { title: "단말 방어 검증 완료 — 공격 중지 및 복구 확인", command: "session stop-attack", description: "KARMA AP(airbase-ng/dnsmasq)만 중지합니다. 센서 캡처와 가상 단말은 유지되어 방어 전후와 복구 구간을 비교할 수 있습니다.", observe: "공격 중지 후 새 Probe Request에 거짓 응답이 멈추는지 확인하고 '전체 종료'로 마무리하세요." };
       } else {
         guide = { title: "복구 확인 후 전체 종료 및 S5 분석", command: "session stop", description: "세션을 종료해 가상 랩/어댑터를 복원합니다. 종료 시 radio.pcapng에 대해 자동으로 S5 오프라인 탐지를 실행합니다.", observe: "PCAP 탐지 결과 표와 보존된 radio.pcapng 경로를 확인하세요." };
       }

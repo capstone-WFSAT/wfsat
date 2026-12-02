@@ -90,7 +90,19 @@ _target_mac=$(ip neigh show "${ARP_TARGET}" 2>/dev/null | awk '/lladdr/{print $5
 # --- 상태/정리용 전역 ---
 _sp1_pid=""      # 피해자에게: gateway = 공격자
 _sp2_pid=""      # 게이트웨이에게: victim = 공격자
+_cap_pid=""      # 일반 LAN 단독 실행 시 ARP/ICMP PCAP 캡처 (tshark)
+_cap_pcap=""
 _ipfwd_old=""
+
+# 일반 LAN 단독 실행(ARP_IFACE != atk0)이면 기본적으로 ARP/ICMP 캡처 + 종료 시 S7 자동 분석을 수행한다.
+# 가상망(atk0)에서는 practice.session / practice.arp_network 가 3개 지점 캡처를 이미 수행하므로 기본 0.
+if [ -z "${ARP_CAPTURE+x}" ]; then
+	if [ "${ARP_IFACE}" = "atk0" ]; then
+		ARP_CAPTURE=0
+	else
+		ARP_CAPTURE=1
+	fi
+fi
 
 _cleanup() {
 	echo
@@ -100,6 +112,19 @@ _cleanup() {
 	[ -n "${_sp2_pid}" ] && kill "${_sp2_pid}" 2>/dev/null
 	[ -n "${_sp1_pid}" ] && wait "${_sp1_pid}" 2>/dev/null
 	[ -n "${_sp2_pid}" ] && wait "${_sp2_pid}" 2>/dev/null
+	# 단독 실행 PCAP 캡처 종료 및 S7 오프라인 탐지 분석
+	if [ -n "${_cap_pid}" ]; then
+		kill "${_cap_pid}" 2>/dev/null || true
+		wait "${_cap_pid}" 2>/dev/null || true
+	fi
+	if [ -n "${_cap_pcap}" ] && [ -s "${_cap_pcap}" ] && command -v python3 > /dev/null 2>&1; then
+		if [ -f "${_script_dir}/detector/et_detector.py" ]; then
+			echo "[*] 일반 LAN 캡처 오프라인 탐지(S7) 분석 중…"
+			python3 "${_script_dir}/detector/et_detector.py" "${_cap_pcap}" \
+				--scenario arp-spoofing --log-dir "${log_dir}" --quiet 2>/dev/null || true
+			echo "[+] 탐지 결과 저장: ${log_dir}/scenarios/arp-spoofing/detect.json"
+		fi
+	fi
 	# ip_forward 원복
 	[ -n "${_ipfwd_old}" ] && echo "${_ipfwd_old}" > /proc/sys/net/ipv4/ip_forward 2>/dev/null
 	# attack_stop 기록 + 최종 summary
@@ -112,6 +137,15 @@ _cleanup() {
 trap _cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 0' TERM HUP
+
+# --- 단독 실행 시 ARP/ICMP 캡처 시작 (S7 오프라인 분석용) ---
+if [ "${ARP_CAPTURE}" = "1" ] && command -v tshark > /dev/null 2>&1; then
+	mkdir -p "${log_dir}/scenarios/arp-spoofing" 2>/dev/null || true
+	_cap_pcap="${log_dir}/scenarios/arp-spoofing/arp_lan_$(date +%Y%m%d_%H%M%S).pcapng"
+	tshark -n -i "${ARP_IFACE}" -f "arp or icmp" -w "${_cap_pcap}" > /dev/null 2>&1 &
+	_cap_pid=$!
+	sleep 0.5
+fi
 
 # --- IP 포워딩 켜기(MITM: 트래픽을 끊지 않고 중계) ---
 _ipfwd_old=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)

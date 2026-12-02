@@ -539,23 +539,38 @@
           <div class="panel-heading compact">
             <div>
               <p class="section-kicker">격리 가상망 · 실시간 ARP 실습</p>
-              <h3 id="arpExperienceHeading">정상 통신과 ARP 스푸핑 · 실시간 패킷·ARP 테이블 비교</h3>
+              <h3 id="arpExperienceHeading">정상 통신 · ARP 스푸핑 · 정적 ARP / 브리지 DAI 방어 검증</h3>
             </div>
             <span id="arpSourceBadge" class="live-status-badge" data-state="idle">대기 중</span>
           </div>
           <ol id="arpPhaseSteps" class="evil-phase-steps">
-            <li>1 · 가상망·캡처 준비</li><li>2 · 정상 기준 자동 확보</li><li>3 · ARP 스푸핑 실행</li><li>4 · 오염·MITM 증거 비교</li><li>5 · 복구 확인·종료</li>
+            <li>1 · 가상망·캡처 준비</li><li>2 · 정상 기준 확보</li><li>3 · ARP 스푸핑 실행</li><li>4 · 오염·방어 검증</li><li>5 · 복구·분석·종료</li>
           </ol>
           <p id="arpCurrentGuide" role="status">대시보드에서 '세션 시작'을 누르거나 Kali 터미널에서 'sudo python3 -m practice.arp_network'를 실행하세요.</p>
           <div class="evil-ap-controls arp-live-controls">
             <button id="arpStartBtn" class="exec-send" type="button" disabled>1. 세션 시작 (가상망+캡처)</button>
             <button id="arpAttackBtn" class="exec-chip arp-btn-attack" type="button" disabled>2. ARP 스푸핑 실행</button>
-            <button id="arpStopAttackBtn" class="exec-chip" type="button" disabled>3. 공격 중지 (복구 확인)</button>
-            <button id="arpStopBtn" class="exec-chip" type="button" disabled>4. 전체 종료</button>
+            <button id="arpStaticBtn" class="exec-chip evil-btn-defense" type="button" disabled>3. 정적 ARP 방어 적용</button>
+            <button id="arpDaiBtn" class="exec-chip evil-btn-defense" type="button" disabled>4. 브리지 DAI 방어 적용</button>
+            <button id="arpStopAttackBtn" class="exec-chip" type="button" disabled>5. 공격 중지 (복구 확인)</button>
+            <button id="arpStopBtn" class="exec-chip" type="button" disabled>6. 전체 종료</button>
+            <button id="arpAnalyzeBtn" class="exec-chip" type="button" disabled>세션 PCAP 분석 (S7)</button>
+          </div>
+          <div id="arpDefenseBanner" class="evil-defense-bar" aria-label="실시간 패킷·커널 기반 ARP 방어 상태">
+            <div class="evil-defense-head">
+              <span id="arpDefenseBadge" class="arp-state-chip state-idle">방어 대기</span>
+              <strong id="arpDefenseSummary">방어 미적용 · 동적 ARP 캐시 사용 및 브리지 ARP 무필터 (스푸핑 취약)</strong>
+            </div>
+            <div id="arpDefensePills" class="evil-defense-pills">
+              <span class="evil-defense-pill">정적 ARP: 미적용 (동적)</span>
+              <span class="evil-defense-pill">브리지 DAI: 비활성</span>
+              <span class="evil-defense-pill">DAI 차단 패킷: 0건</span>
+              <span class="evil-defense-pill">방어 검증: 대기</span>
+            </div>
           </div>
           <div id="arpLiveHosts" class="arp-live-hosts" aria-label="격리 가상망 4개 호스트 현황"></div>
           <div id="arpLiveTables" class="arp-live-tables" aria-label="단말 및 게이트웨이 실시간 ARP 테이블"></div>
-          <p class="exec-note">실시간 ARP 테이블은 각 네임스페이스의 실제 <code>ip neigh</code>에서, TTL과 가로채기 패킷은 <code>client0</code>·<code>br-lan</code>·<code>atk0</code>의 <code>tshark</code> 캡처에서 직접 읽습니다.</p>
+          <p class="exec-note">실시간 ARP 테이블은 각 네임스페이스의 실제 <code>ip neigh</code>(<code>PERMANENT</code> 포함)에서, DAI 차단 건수는 <code>wfsat-gateway</code>의 <code>nftables</code>/<code>ebtables</code> 카운터에서, TTL과 가로채기 패킷은 <code>client0</code>·<code>br-lan</code>·<code>atk0</code>의 <code>tshark</code> 캡처에서 직접 읽습니다.</p>
         </section>
 
         <section class="panel evil-experience" data-live-scenarios="arp-spoofing" hidden aria-labelledby="arpCompareHeading">
@@ -606,21 +621,35 @@
           <div class="panel-heading compact">
             <div>
               <p class="section-kicker">실시간 · 가상 랩 자동 지원 KARMA 실습</p>
-              <h3 id="karmaExperienceHeading">PNL 탐색 · 단일 BSSID 다중 응답(S5) · 통제 Probe 검증</h3>
+              <h3 id="karmaExperienceHeading">PNL 탐색 · 단일 BSSID 다중 응답(S5) · 통제 Probe · 단말 방어 검증</h3>
             </div>
             <span id="karmaSourceBadge" class="live-status-badge" data-state="idle">대기 중</span>
           </div>
           <ol id="karmaPhaseSteps" class="evil-phase-steps">
-            <li>1 · 캡처·PNL 준비</li><li>2 · 정상 기준 확보</li><li>3 · KARMA AP 실행</li><li>4 · 다중 응답·자동연결</li><li>5 · 통제 Probe·복구</li>
+            <li>1 · 캡처·PNL 준비</li><li>2 · 정상 기준 확보</li><li>3 · KARMA AP 실행</li><li>4 · 다중 응답·통제 Probe</li><li>5 · 방어·복구·분석</li>
           </ol>
           <p id="karmaCurrentGuide" role="status">대시보드에서 '세션 시작'을 누르거나 Kali 터미널에서 'sudo python3 -m practice.karma_lab'을 실행하세요.</p>
           <div class="evil-ap-controls arp-live-controls">
             <button id="karmaStartBtn" class="exec-send" type="button" disabled>1. 세션 시작 (캡처+가상단말)</button>
             <button id="karmaAttackBtn" class="exec-chip arp-btn-attack" type="button" disabled>2. KARMA 공격 실행</button>
             <button id="karmaProbeTestBtn" class="exec-chip" type="button" disabled>3. 통제 Probe 검증</button>
-            <button id="karmaStopAttackBtn" class="exec-chip" type="button" disabled>4. 공격 중지 (복구 확인)</button>
-            <button id="karmaStopBtn" class="exec-chip" type="button" disabled>5. 전체 종료</button>
+            <button id="karmaAutojoinBtn" class="exec-chip evil-btn-defense" type="button" disabled>4. Open 자동 연결 해제</button>
+            <button id="karmaMacRandBtn" class="exec-chip evil-btn-defense" type="button" disabled>5. MAC 랜덤화 적용</button>
+            <button id="karmaStopAttackBtn" class="exec-chip" type="button" disabled>6. 공격 중지 (복구 확인)</button>
+            <button id="karmaStopBtn" class="exec-chip" type="button" disabled>7. 전체 종료</button>
             <button id="karmaAnalyzeBtn" class="exec-chip" type="button" disabled>세션 PCAP 분석 (S5)</button>
+          </div>
+          <div id="karmaDefenseBanner" class="evil-defense-bar" aria-label="실시간 패킷 기반 KARMA 단말 방어 상태">
+            <div class="evil-defense-head">
+              <span id="karmaDefenseBadge" class="arp-state-chip state-idle">방어 대기</span>
+              <strong id="karmaDefenseSummary">방어 미적용 · 저장된 Open PNL 자동 연결 허용 및 고정 MAC 탐색 (KARMA 유인 취약)</strong>
+            </div>
+            <div id="karmaDefensePills" class="evil-defense-pills">
+              <span class="evil-defense-pill">Open 자동 연결: 허용 (PNL 노출)</span>
+              <span class="evil-defense-pill">MAC 랜덤화: 비활성 (고정 MAC)</span>
+              <span class="evil-defense-pill">Wildcard 탐색: 0건</span>
+              <span class="evil-defense-pill">방어 후 유인: 0건</span>
+            </div>
           </div>
           <div id="karmaLiveHosts" class="arp-live-hosts" aria-label="KARMA 실습 장치 현황"></div>
           <div id="karmaResponderCards" class="arp-live-tables karma-responder-grid" aria-label="BSSID별 Probe Response 응답 SSID 현황"></div>
@@ -962,6 +991,19 @@ sudo python3 -m practice.arp_network --ping 3
 sudo python3 -m practice.arp_network --sniff 10
 # 8) --poison 터미널 Ctrl+C 후 복구 확인
 sudo python3 -m practice.arp_network --status</code></pre>
+                <p class="exec-note"><strong>방어 검증 (정적 ARP · 브리지 DAI)</strong>:</p>
+                <pre><code># 단말·게이트웨이 정적 ARP (PERMANENT) 적용 / 해제
+sudo python3 -m practice.arp_network --defend-static on
+sudo python3 -m practice.arp_network --defend-static off
+# 게이트웨이 브리지(br-lan) DAI 필터 적용 / 해제
+sudo python3 -m practice.arp_network --defend-dai on
+sudo python3 -m practice.arp_network --defend-dai off</code></pre>
+                <p class="exec-note"><strong>일반 LAN 단독 탐지 · 오프라인 PCAP(S7) 분석</strong>:</p>
+                <pre><code># 일반 LAN 인터페이스 실시간 탐지 (대시보드 연동)
+sudo python3 -m practice.arp_network --monitor-lan eth0
+# 합성 PCAP 생성 및 S7 오프라인 탐지 검증
+python3 detector/make_sample_pcap.py /tmp/arp_sample.pcap --scenario arp-spoofing
+python3 detector/et_detector.py /tmp/arp_sample.pcap --scenario arp-spoofing</code></pre>
               </details>
             </section>
             <section class="karma-practice-progress" aria-label="KARMA 실습 단계" data-live-scenarios="karma" hidden>
@@ -982,7 +1024,9 @@ sudo python3 -m practice.karma_lab
 sudo python3 -m practice.karma_lab --attack
 # 3) 통제 Probe(가짜 SSID 3건) 능동 검증
 sudo python3 -m practice.karma_lab --probe-test
-# 4) 상태 확인 / 잔여 네임스페이스 정리
+# 4) 방어 검증 모드 (Open 자동연결 해제 + MAC 랜덤화)
+sudo python3 -m practice.karma_lab --disable-autojoin --mac-randomization
+# 5) 상태 확인 / 잔여 네임스페이스 정리
 sudo python3 -m practice.karma_lab --status
 sudo python3 -m practice.karma_lab --cleanup</code></pre>
                 <p class="exec-note">오프라인 합성 PCAP 테스트:</p>
@@ -1081,10 +1125,10 @@ python3 detector/et_detector.py /tmp/wps_sample.pcap --scenario wps</code></pre>
 
   <script src="scenarios.js?v=8" defer></script>
   <script src="evil-practice.js?v=6" defer></script>
-  <script src="arp-practice.js?v=2" defer></script>
+  <script src="arp-practice.js?v=3" defer></script>
   <script src="beacon-practice.js?v=1" defer></script>
   <script src="karma-practice.js?v=1" defer></script>
   <script src="wps-practice.js?v=1" defer></script>
-  <script src="app.js?v=23" defer></script>
+  <script src="app.js?v=24" defer></script>
 </body>
 </html>

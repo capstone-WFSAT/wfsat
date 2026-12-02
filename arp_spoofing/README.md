@@ -48,16 +48,22 @@ Kali 외부 업링크와 완전히 분리된 4개 네트워크 네임스페이�
 `sudo python3 bridge.py` 실행 후 브라우저에서 **ARP 스푸핑 → 실습** 탭을 엽니다.
 1. `1. 세션 시작 (가상망+캡처)` (또는 콘솔 `session start`) — 4개 네임스페이스 + 3곳(`client0`·`br-lan`·`atk0`) `tshark` 캡처 + 2초 주기 `ping` 시작 → 정상 기준(원래 MAC · `TTL 63`) 자동 확보
 2. `2. ARP 스푸핑 실행` (`session attack`) — 양쪽 ARP 테이블 오염, `TTL 63 → 62`, `atk0` 가로채기 프레임 실시간 확인
-3. `3. 공격 중지 (복구 확인)` (`session stop-attack`) — 정상 ARP 재전송으로 원래 MAC · `TTL 63` 복귀 확인
-4. `4. 전체 종료` (`session stop`) — 4개 네임스페이스 정리 및 PCAP 보존
+3. `3. 정적 ARP 방어 적용` (`session defend-static`) — `wfsat-client`/`wfsat-gateway`에 `ip neigh replace ... nud permanent` 적용해 위조 ARP Reply 무시 및 `TTL 63` 유지 검증
+4. `4. 브리지 DAI 방어 적용` (`session defend-dai`) — `wfsat-gateway`의 `br-lan` 브리지에 `nftables`(또는 `ebtables`) IP–MAC–포트 바인딩 필터를 적용해 위조 ARP를 브리지 인그레스에서 드롭(차단 카운터 실시간 확인)
+5. `5. 공격 중지 (복구 확인)` (`session stop-attack`) — 정상 ARP 재전송으로 원래 MAC · `TTL 63` 복귀 확인
+6. `세션 PCAP 분석 (S7)` (`detect`) / `6. 전체 종료` (`session stop`) — 4개 네임스페이스 정리 및 `gateway.pcapng` S7 오프라인 자동 분석·PCAP 보존
 
-### 방법 2 — Kali 터미널 빠른 실행 (2줄 · 대시보드 자동 연동)
+### 방법 2 — Kali 터미널 빠른 실행 (대시보드 자동 연동)
 ```bash
 # 터미널 1: 가상망 + 2초 자동 ping + tshark 캡처 (대시보드 실습 탭 실시간 반영)
 sudo python3 -m practice.arp_network
 
 # 터미널 2: 양방향 스푸핑 + ip_forward=1 일괄 실행 (종료: Ctrl+C)
 sudo python3 -m practice.arp_network --attack
+
+# 터미널 3 (선택): 공격 중 실시간 방어 적용 검증
+sudo python3 -m practice.arp_network --defend-static on
+sudo python3 -m practice.arp_network --defend-dai on
 ```
 
 ### 방법 3 — Kali 터미널 세분화 실습 (8단계 · DoS → MITM → 복구 체험)
@@ -96,10 +102,18 @@ sudo python3 -m practice.arp_network --ping 3
 ```
 *(비정상 종료로 잔여 네임스페이스가 남았을 때: `sudo python3 -m practice.arp_network --cleanup`)*
 
-### 방법 4 — 일반 LAN에서 스크립트 단독 실행
+### 방법 4 — 일반 LAN에서 스크립트 단독 실행 및 실시간/오프라인 탐지(S7)
 ```bash
+# 공격 단독 실행 (tshark가 있으면 arp_lan_*.pcapng 자동 캡처 + 종료 시 S7 오프라인 분석)
 sudo ARP_TARGET=192.168.10.24 ARP_GATEWAY=192.168.10.1 ARP_IFACE=eth0 \
      bash arp_spoofing/et_arp_spoof.sh
+
+# 일반 LAN 인터페이스 실시간 ARP 스푸핑 탐지기 (대시보드 실시간 연동 + 종료 시 S7 자동 분석)
+sudo python3 -m practice.arp_network --monitor-lan eth0
+
+# 합성 PCAP 생성 및 오프라인 S7 탐지기 단독 검증
+python3 detector/make_sample_pcap.py /tmp/arp_sample.pcap --scenario arp-spoofing
+python3 detector/et_detector.py /tmp/arp_sample.pcap --scenario arp-spoofing
 ```
 
 | 환경변수 | 기본값 | 설명 |
@@ -107,6 +121,7 @@ sudo ARP_TARGET=192.168.10.24 ARP_GATEWAY=192.168.10.1 ARP_IFACE=eth0 \
 | `ARP_TARGET` | (필수) | 피해자 IP |
 | `ARP_GATEWAY` | 기본 라우트 게이트웨이 | 게이트웨이 IP |
 | `ARP_IFACE` | `interface` > 기본 라우트 NIC | 공격 인터페이스 |
+| `ARP_CAPTURE` | 일반 LAN=`1`, 가상망(`atk0`)=`0` | 단독 실행 시 `tshark` PCAP 캡처 및 종료 시 S7 자동 분석 여부 |
 
 ---
 

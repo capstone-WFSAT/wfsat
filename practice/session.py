@@ -423,6 +423,11 @@ class Session:
                 self.evidence.devices = self.karma_lab.device_info()
                 self.evidence.require_directed_probe = True
                 self.karma_lab.start_victim(self.output / "private" / "victim")
+                self.evidence.set_defense(
+                    permanent_victim_mac=self.karma_lab.permanent_victim_mac,
+                    current_victim_mac=self.karma_lab.victim_mac,
+                    timestamp=now(),
+                )
                 self.commands.append({
                     "name": "virtual-victim",
                     "time": now(),
@@ -664,6 +669,64 @@ class Session:
                 self.warnings.append(f"통제 Probe 송출 주의: {detail}")
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _run_karma_defend_autojoin(self):
+        new_disabled = not bool(self.evidence.defense.get("auto_join_disabled"))
+        perm_mac = None
+        curr_mac = None
+        if self.karma_lab is not None:
+            ok, detail = self.karma_lab.reconfigure_victim(auto_join_disabled=new_disabled)
+            self.evidence.devices = self.karma_lab.device_info()
+            perm_mac = self.karma_lab.permanent_victim_mac
+            curr_mac = self.karma_lab.victim_mac
+            if not ok:
+                self.warnings.append(detail)
+        else:
+            self.warnings.append(
+                "실기 단말의 Open Wi-Fi 자동 연결 해제는 기기 Wi-Fi 설정에서 저장된 개방형 네트워크의 '자동 연결 끄기/삭제'로 직접 적용하세요."
+            )
+        self.evidence.set_defense(
+            auto_join_disabled=new_disabled,
+            permanent_victim_mac=perm_mac,
+            current_victim_mac=curr_mac,
+            timestamp=now(),
+        )
+        self.commands.append({
+            "name": "defend-autojoin",
+            "time": now(),
+            "command": f"karma-victim-autojoin ({'disabled · wildcard-only' if new_disabled else 'enabled · pnl-directed'})",
+        })
+
+    def _run_karma_defend_macrand(self):
+        new_enabled = not bool(self.evidence.defense.get("mac_randomization"))
+        perm_mac = None
+        curr_mac = None
+        if self.karma_lab is not None:
+            ok, detail = self.karma_lab.reconfigure_victim(mac_randomization=new_enabled)
+            self.evidence.devices = self.karma_lab.device_info()
+            perm_mac = self.karma_lab.permanent_victim_mac
+            curr_mac = self.karma_lab.victim_mac
+            if not ok:
+                self.warnings.append(detail)
+        else:
+            self.warnings.append(
+                "실기 단말의 MAC 랜덤화는 기기 Wi-Fi 설정에서 '비공개 Wi-Fi 주소 / 무작위 MAC 사용'을 켜서 직접 적용하세요."
+            )
+        self.evidence.set_defense(
+            mac_randomization=new_enabled,
+            permanent_victim_mac=perm_mac,
+            current_victim_mac=curr_mac,
+            timestamp=now(),
+        )
+        self.commands.append({
+            "name": "defend-macrand",
+            "time": now(),
+            "command": (
+                f"karma-victim-macrand (enabled · preassoc_mac_addr=1 · {curr_mac or 'LAA'})"
+                if new_enabled
+                else f"karma-victim-macrand (disabled · {curr_mac or 'permanent'})"
+            ),
+        })
+
     def start_beacon_lab_exercise(self):
         env = dict(
             os.environ,
@@ -767,11 +830,59 @@ class Session:
             ARP_IFACE="atk0",
             ARP_GATEWAY=CLIENT_GATEWAY,
             ARP_TARGET=CLIENT_IP,
+            ARP_CAPTURE="0",
             WFSAT_SESSION_ID=self.output.name,
             WFSAT_LOG_DIR=str(self.output / "private" / "legacy"),
         )
         self.launch("other-attack", ["ip", "netns", "exec", self.arp_net.attacker, "bash", SCRIPTS["arp-spoofing"]], env)
         self.attack_status = "running"
+
+    def _run_arp_defend_static(self):
+        if not self.arp_net:
+            raise RuntimeError("가상 실습망이 준비되지 않았습니다.")
+        new_enabled = not bool(self.evidence.defense.get("static_arp_enabled"))
+        ok, detail = self.arp_net.set_static_arp(new_enabled)
+        ts = now()
+        if ok:
+            self.evidence.set_defense(static_arp_enabled=new_enabled, timestamp=ts)
+            try:
+                self.evidence.update_neighbors(self.arp_net.neighbor_snapshot(), timestamp=ts)
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                pass
+        else:
+            self.warnings.append(detail)
+        self.commands.append({
+            "name": "defend-static",
+            "time": ts,
+            "command": f"arp-static ({'PERMANENT' if new_enabled else 'REACHABLE'}) · {detail}",
+        })
+
+    def _run_arp_defend_dai(self):
+        if not self.arp_net:
+            raise RuntimeError("가상 실습망이 준비되지 않았습니다.")
+        new_enabled = not bool(self.evidence.defense.get("dai_enabled"))
+        ok, detail = self.arp_net.set_dai(new_enabled)
+        ts = now()
+        if ok:
+            stats = self.arp_net.dai_stats()
+            self.evidence.set_defense(
+                dai_enabled=new_enabled,
+                dai_backend=stats.get("backend", ""),
+                dai_dropped_packets=stats.get("dropped", 0),
+                bindings=stats.get("bindings"),
+                timestamp=ts,
+            )
+            try:
+                self.evidence.update_neighbors(self.arp_net.neighbor_snapshot(), timestamp=ts)
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                pass
+        else:
+            self.warnings.append(detail)
+        self.commands.append({
+            "name": "defend-dai",
+            "time": ts,
+            "command": f"arp-bridge-dai ({'enabled' if new_enabled else 'disabled'}) · {detail}",
+        })
 
     def action(self, action):
         if self.scenario != "arp-spoofing":
@@ -784,6 +895,14 @@ class Session:
             if self.scenario != "karma":
                 raise RuntimeError("통제 Probe 검증은 KARMA 시나리오에서만 지원합니다.")
             self._run_karma_probe_test()
+        elif action == "defend-autojoin":
+            if self.scenario != "karma":
+                raise RuntimeError("Open Wi-Fi 자동 연결 해제 방어는 KARMA 시나리오에서만 지원합니다.")
+            self._run_karma_defend_autojoin()
+        elif action == "defend-macrand":
+            if self.scenario != "karma":
+                raise RuntimeError("단말 MAC 랜덤화 방어는 KARMA 시나리오에서만 지원합니다.")
+            self._run_karma_defend_macrand()
         elif action == "pin-test":
             if self.scenario != "wps":
                 raise RuntimeError("유효 PIN 검증은 WPS 시나리오에서만 지원합니다.")
@@ -816,6 +935,14 @@ class Session:
             if self.scenario != "beacon-flood":
                 raise RuntimeError("RRM 회피 채널 전환 방어는 Beacon Flood 시나리오에서만 지원합니다.")
             self._run_beacon_defend_channel()
+        elif action == "defend-static":
+            if self.scenario != "arp-spoofing":
+                raise RuntimeError("정적 ARP(PERMANENT) 방어는 ARP 스푸핑 시나리오에서만 지원합니다.")
+            self._run_arp_defend_static()
+        elif action == "defend-dai":
+            if self.scenario != "arp-spoofing":
+                raise RuntimeError("브리지 DAI(Dynamic ARP Inspection) 방어는 ARP 스푸핑 시나리오에서만 지원합니다.")
+            self._run_arp_defend_dai()
         elif action == "attack":
             if self.scenario == "arp-spoofing":
                 if self.attack_status in ("starting", "running"):
@@ -917,7 +1044,7 @@ class Session:
             def controls():
                 for line in sys.stdin:
                     action = line.strip()
-                    if action in ("attack", "stop-attack", "probe-test", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "stop"):
+                    if action in ("attack", "stop-attack", "probe-test", "defend-autojoin", "defend-macrand", "pin-test", "lock-wps", "defend-pmf", "defend-wpa3", "block-open", "defend-allowlist", "defend-ratelimit", "defend-channel", "defend-static", "defend-dai", "stop"):
                         self.put(("command", action))
                 self.put(("command", "stop"))  # bridge exit / broken control pipe
             threading.Thread(target=controls, daemon=True).start()
@@ -932,7 +1059,9 @@ class Session:
                         continue
                     last = time.monotonic()
                     if self.scenario == "arp-spoofing" and self.arp_net:
-                        self.evidence.update_neighbors(self.arp_net.neighbor_snapshot(), timestamp=now())
+                        ts = now()
+                        self.evidence.update_neighbors(self.arp_net.neighbor_snapshot(), timestamp=ts)
+                        self.evidence.update_dai_stats(self.arp_net.dai_stats(), timestamp=ts)
                     else:
                         self.pool.verify()
                     if self.scenario == "wps":
@@ -1002,17 +1131,36 @@ class Session:
             self.errors.append(f"상태 저장 실패: {exc}")
 
     def _auto_analyze_offline(self):
-        pcap = self.output / "private" / "radio.pcapng"
-        if self.scenario not in ("beacon-flood", "karma", "wps") or not pcap.is_file():
-            return
-        try:
-            if pcap.stat().st_size == 0:
+        if self.scenario == "arp-spoofing":
+            pcap = None
+            for name in ("gateway.pcapng", "client.pcapng"):
+                cand = self.output / "private" / name
+                if cand.is_file():
+                    try:
+                        if cand.stat().st_size > 0:
+                            pcap = cand
+                            break
+                    except OSError:
+                        continue
+            if pcap is None:
                 return
-        except OSError:
-            return
+        else:
+            pcap = self.output / "private" / "radio.pcapng"
+            if self.scenario not in ("beacon-flood", "karma", "wps") or not pcap.is_file():
+                return
+            try:
+                if pcap.stat().st_size == 0:
+                    return
+            except OSError:
+                return
         log_root = self.output.parents[1] if len(self.output.parents) >= 2 else self.output.parent
         env = dict(os.environ, WFSAT_LOG_DIR=str(log_root))
-        label = {"beacon-flood": "Beacon Flood", "karma": "KARMA", "wps": "WPS"}.get(self.scenario, self.scenario)
+        label = {
+            "beacon-flood": "Beacon Flood",
+            "karma": "KARMA",
+            "wps": "WPS",
+            "arp-spoofing": "ARP 스푸핑",
+        }.get(self.scenario, self.scenario)
         try:
             res = subprocess.run(
                 [sys.executable, str(ROOT / "detector" / "et_detector.py"), str(pcap),

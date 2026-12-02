@@ -518,10 +518,11 @@ class Evidence:
 
 
 class ArpEvidence:
-    """Bounded, packet-and-neighbor attributed evidence for isolated ARP spoofing labs."""
+    """Bounded, packet-and-neighbor attributed evidence for isolated ARP labs and standalone LAN monitors."""
 
-    def __init__(self, started=0, devices=None):
+    def __init__(self, started=0, devices=None, *, mode="netns"):
         self.started = started
+        self.mode = mode
         self.attack_at = None
         self.baseline = None
         self.devices = deepcopy(devices) if devices else {}
@@ -533,6 +534,8 @@ class ArpEvidence:
         self.sources = {}
         self.ip_macs = {}
         self.spoofed_arp_count = 0
+        self.unsolicited_arp_count = 0
+        self.mac_mismatch_count = 0
         self.attacker_icmp_count = 0
         self.latest_client_reply_ttl = None
         self.latest_client_reply_ref = None
@@ -542,6 +545,28 @@ class ArpEvidence:
         self.last_spoofed_ref = None
         self.last_attacker_icmp_ref = None
         self.last_attacker_icmp_at = 0
+        self._recent_arp_requests = deque(maxlen=200)
+        self._mac_ips = {}
+        self._icmp_flow_max_ttl = {}
+        self.lan_ttl_dropped = False
+        self.defense = {
+            "static_arp_enabled": False,
+            "static_arp_at": 0,
+            "client_static_observed": False,
+            "gateway_static_observed": False,
+            "static_arp_verified": False,
+            "static_arp_verified_ref": None,
+            "post_static_spoofed_arp": 0,
+            "dai_enabled": False,
+            "dai_at": 0,
+            "dai_backend": "",
+            "dai_dropped_packets": 0,
+            "dai_verified": False,
+            "dai_verified_ref": None,
+            "post_dai_attacker_spoofed_arp": 0,
+            "post_dai_client_spoofed_arp": 0,
+            "bindings": [],
+        }
         self._seen = deque(maxlen=2000)
         self._seen_set = set()
         self._state_flags = {
@@ -550,22 +575,38 @@ class ArpEvidence:
             "ttl_dropped": False,
             "mitm_seen": False,
             "spoof_seen": False,
+            "static_verified": False,
+            "dai_verified": False,
+            "static_was_permanent": False,
+            "dai_observed_event": False,
         }
 
     def _expected_macs(self):
         expected = {}
-        for role in ("client", "gateway", "attacker"):
+        for role in ("client", "gateway", "attacker", "target"):
             info = self.devices.get(role) or {}
             ip, mac = info.get("ip"), (info.get("mac") or "").lower()
             if ip and mac:
                 expected[ip] = mac
         return expected
 
-    def _neighbor_mac(self, role, target_ip):
+    def _neighbor_entry(self, role, target_ip):
         for entry in self.neighbors.get(role, []):
-            if entry.get("ip") == target_ip and entry.get("mac"):
-                return entry["mac"].lower()
+            if entry.get("ip") == target_ip:
+                return entry
         return None
+
+    def _neighbor_mac(self, role, target_ip):
+        entry = self._neighbor_entry(role, target_ip)
+        if entry and entry.get("mac"):
+            return entry["mac"].lower()
+        return None
+
+    def _neighbor_state(self, role, target_ip):
+        entry = self._neighbor_entry(role, target_ip)
+        if entry and entry.get("state"):
+            return str(entry["state"]).upper()
+        return ""
 
     def _add_event(self, timestamp, text, ref=None, frame=None):
         if ref and any(e.get("ref") == ref and e.get("text") == text for e in self.events):
@@ -583,18 +624,202 @@ class ArpEvidence:
             refs = {ev.get("ref") for ev in self.events if ev.get("ref")}
             self.event_frames = {k: v for k, v in self.event_frames.items() if k in refs}
 
-    def update_neighbors(self, neighbors, timestamp=0):
-        self.neighbors = deepcopy(neighbors or {"client": [], "gateway": []})
+    def _poison_and_ttl_status(self):
         gw_ip = (self.devices.get("gateway") or {}).get("ip", "192.0.2.1")
         gw_mac = ((self.devices.get("gateway") or {}).get("mac") or "").lower()
         cl_ip = (self.devices.get("client") or {}).get("ip", "192.0.2.2")
         cl_mac = ((self.devices.get("client") or {}).get("mac") or "").lower()
+        cur_cl_gw = self._neighbor_mac("client", gw_ip)
+        cur_gw_cl = self._neighbor_mac("gateway", cl_ip)
+        client_poisoned = bool(cur_cl_gw and gw_mac and cur_cl_gw != gw_mac)
+        gateway_poisoned = bool(cur_gw_cl and cl_mac and cur_gw_cl != cl_mac)
+        ttl_dropped = bool(
+            (
+                self.baseline
+                and self.latest_client_reply_ttl is not None
+                and self.baseline.get("client_reply_ttl") is not None
+                and self.latest_client_reply_ttl < self.baseline["client_reply_ttl"]
+            )
+            or self.lan_ttl_dropped
+        )
+        return client_poisoned, gateway_poisoned, ttl_dropped
+
+    def _check_defense_verification(self, timestamp=0, ref=None, frame=None):
+        client_poisoned, gateway_poisoned, ttl_dropped = self._poison_and_ttl_status()
+        clean_path = (not client_poisoned) and (not gateway_poisoned) and (not ttl_dropped)
+        d = self.defense
+
+        # 1) Static ARP verification: both client & gateway entries are PERMANENT with legitimate MACs,
+        #    spoofed ARP replies occurred after defense activation, and tables + TTL remain unpoisoned.
+        if (
+            d["static_arp_enabled"]
+            and d["client_static_observed"]
+            and d["gateway_static_observed"]
+            and clean_path
+            and d["post_static_spoofed_arp"] > 0
+        ):
+            d["static_arp_verified"] = True
+            if not d["static_arp_verified_ref"]:
+                d["static_arp_verified_ref"] = ref or self.last_spoofed_ref or self.latest_client_reply_ref
+            if not self._state_flags["static_verified"]:
+                self._state_flags["static_verified"] = True
+                self._add_event(
+                    timestamp,
+                    f"방어 검증 · 정적 ARP(PERMANENT) 적용으로 위조 ARP {d['post_static_spoofed_arp']}건 무시 및 정상 경로 유지 확인",
+                    ref=ref or self.last_spoofed_ref,
+                    frame=frame,
+                )
+        elif not d["static_arp_enabled"] or not clean_path or not (d["client_static_observed"] and d["gateway_static_observed"]):
+            d["static_arp_verified"] = False
+
+        # 2) Bridge DAI verification: DAI active, kernel drop counter > 0 (or attacker sent spoofed ARP
+        #    while 0 spoofed ARP reached client/gateway), and tables + TTL remain unpoisoned.
+        dai_blocked = d["dai_dropped_packets"] > 0 or (
+            d["post_dai_attacker_spoofed_arp"] > 0 and d["post_dai_client_spoofed_arp"] == 0
+        )
+        if d["dai_enabled"] and clean_path and dai_blocked and d["post_dai_client_spoofed_arp"] == 0:
+            d["dai_verified"] = True
+            if not d["dai_verified_ref"]:
+                d["dai_verified_ref"] = ref or self.last_spoofed_ref or self.latest_client_reply_ref
+            if not self._state_flags["dai_verified"]:
+                self._state_flags["dai_verified"] = True
+                drop_cnt = d["dai_dropped_packets"] or d["post_dai_attacker_spoofed_arp"]
+                backend_tag = f" ({d['dai_backend']})" if d["dai_backend"] else ""
+                self._add_event(
+                    timestamp,
+                    f"방어 검증 · 브리지 DAI{backend_tag} 필터가 위조 ARP {drop_cnt}건 차단 및 정상 매핑·TTL 유지 확인",
+                    ref=ref or self.last_spoofed_ref,
+                    frame=frame,
+                )
+        elif not d["dai_enabled"] or not clean_path or d["post_dai_client_spoofed_arp"] > 0:
+            d["dai_verified"] = False
+
+    def set_defense(
+        self,
+        *,
+        static_arp_enabled=None,
+        dai_enabled=None,
+        dai_backend=None,
+        dai_dropped_packets=None,
+        bindings=None,
+        timestamp=0,
+    ):
+        d = self.defense
+        if static_arp_enabled is not None:
+            new_val = bool(static_arp_enabled)
+            changed = new_val != d["static_arp_enabled"]
+            d["static_arp_enabled"] = new_val
+            if changed:
+                d["static_arp_at"] = timestamp if new_val else 0
+                d["post_static_spoofed_arp"] = 0
+                d["static_arp_verified"] = False
+                d["static_arp_verified_ref"] = None
+                self._state_flags["static_verified"] = False
+                self._state_flags["static_was_permanent"] = False
+                self._add_event(
+                    timestamp,
+                    "방어 적용 · 단말·게이트웨이 정적 ARP(PERMANENT) 고정"
+                    if new_val
+                    else "방어 해제 · 정적 ARP 해제 (동적 ARP 복원)",
+                )
+        if dai_enabled is not None:
+            new_val = bool(dai_enabled)
+            changed = new_val != d["dai_enabled"]
+            d["dai_enabled"] = new_val
+            if changed:
+                d["dai_at"] = timestamp if new_val else 0
+                d["post_dai_attacker_spoofed_arp"] = 0
+                d["post_dai_client_spoofed_arp"] = 0
+                d["dai_verified"] = False
+                d["dai_verified_ref"] = None
+                self._state_flags["dai_verified"] = False
+                self._state_flags["dai_observed_event"] = new_val
+                if not new_val:
+                    d["dai_dropped_packets"] = 0
+                backend_note = f" ({dai_backend})" if dai_backend else ""
+                self._add_event(
+                    timestamp,
+                    f"방어 적용 · 브리지 DAI(Dynamic ARP Inspection){backend_note} 필터 활성"
+                    if new_val
+                    else "방어 해제 · 브리지 DAI 필터 제거",
+                )
+        if dai_backend is not None:
+            d["dai_backend"] = str(dai_backend)
+        if dai_dropped_packets is not None:
+            d["dai_dropped_packets"] = max(0, int(dai_dropped_packets))
+        if bindings is not None:
+            d["bindings"] = deepcopy(list(bindings))
+        self._check_defense_verification(timestamp=timestamp)
+
+    def update_dai_stats(self, stats, timestamp=0):
+        if not isinstance(stats, dict):
+            return
+        enabled = bool(stats.get("enabled"))
+        backend = stats.get("backend") or ""
+        dropped = int(stats.get("dropped") or 0)
+        bindings = stats.get("bindings")
+        if enabled != self.defense["dai_enabled"]:
+            self.set_defense(
+                dai_enabled=enabled,
+                dai_backend=backend,
+                dai_dropped_packets=dropped,
+                bindings=bindings,
+                timestamp=timestamp,
+            )
+            return
+        if backend:
+            self.defense["dai_backend"] = backend
+        self.defense["dai_dropped_packets"] = max(0, dropped)
+        if bindings is not None:
+            self.defense["bindings"] = deepcopy(list(bindings))
+        self._check_defense_verification(timestamp=timestamp)
+
+    def update_neighbors(self, neighbors, timestamp=0):
+        self.neighbors = deepcopy(neighbors or {"client": [], "gateway": []})
+        gw_info = self.devices.get("gateway") or {}
+        gw_ip = gw_info.get("ip", "192.0.2.1")
+        gw_mac = (gw_info.get("mac") or "").lower()
+        cl_info = self.devices.get("client") or {}
+        cl_ip = cl_info.get("ip", "192.0.2.2")
+        cl_mac = (cl_info.get("mac") or "").lower()
         atk_mac = ((self.devices.get("attacker") or {}).get("mac") or "").lower()
 
         cur_cl_gw = self._neighbor_mac("client", gw_ip)
+        cur_cl_gw_state = self._neighbor_state("client", gw_ip)
         cur_gw_cl = self._neighbor_mac("gateway", cl_ip)
+        cur_gw_cl_state = self._neighbor_state("gateway", cl_ip)
+
+        # Standalone LAN mode: learn initial gateway MAC from host ARP table if not yet known
+        if self.mode == "lan" and cur_cl_gw and not gw_mac and gw_ip:
+            gw_info = dict(gw_info)
+            gw_info["mac"] = cur_cl_gw
+            self.devices["gateway"] = gw_info
+            gw_mac = cur_cl_gw
+
         cl_poisoned = bool(cur_cl_gw and gw_mac and cur_cl_gw != gw_mac)
         gw_poisoned = bool(cur_gw_cl and cl_mac and cur_gw_cl != cl_mac)
+
+        self.defense["client_static_observed"] = bool(
+            cur_cl_gw and gw_mac and cur_cl_gw == gw_mac and cur_cl_gw_state == "PERMANENT"
+        )
+        self.defense["gateway_static_observed"] = bool(
+            cur_gw_cl and cl_mac and cur_gw_cl == cl_mac and cur_gw_cl_state == "PERMANENT"
+        )
+        # Cross-process CLI sync: detect static ARP toggled externally via --defend-static
+        both_perm = self.defense["client_static_observed"] and self.defense["gateway_static_observed"]
+        if both_perm:
+            if not self.defense["static_arp_enabled"]:
+                self.set_defense(static_arp_enabled=True, timestamp=timestamp)
+            self._state_flags["static_was_permanent"] = True
+        elif (
+            self.defense["static_arp_enabled"]
+            and self._state_flags["static_was_permanent"]
+            and cur_cl_gw_state
+            and cur_cl_gw_state != "PERMANENT"
+            and cur_gw_cl_state
+            and cur_gw_cl_state != "PERMANENT"
+        ):
+            self.set_defense(static_arp_enabled=False, timestamp=timestamp)
 
         if cl_poisoned and not self._state_flags["client_poisoned"]:
             who = "공격자 MAC" if cur_cl_gw == atk_mac else "다른 MAC"
@@ -611,6 +836,7 @@ class ArpEvidence:
         self._state_flags["client_poisoned"] = cl_poisoned
         self._state_flags["gateway_poisoned"] = gw_poisoned
         self._maybe_baseline(timestamp)
+        self._check_defense_verification(timestamp=timestamp)
 
     def _maybe_baseline(self, timestamp, frame=None):
         if self.baseline or self.attack_at:
@@ -621,6 +847,26 @@ class ArpEvidence:
         cl_mac = ((self.devices.get("client") or {}).get("mac") or "").lower()
         cur_cl_gw = self._neighbor_mac("client", gw_ip)
         cur_gw_cl = self._neighbor_mac("gateway", cl_ip)
+        if self.mode == "lan":
+            if not (gw_mac and cur_cl_gw == gw_mac):
+                return
+            self.baseline = {
+                "time": timestamp or self.started,
+                "ref": self.latest_client_reply_ref,
+                "client_gw_mac": cur_cl_gw,
+                "gateway_client_mac": cur_gw_cl or cl_mac,
+                "client_reply_ttl": self.latest_client_reply_ttl,
+                "gateway_req_ttl": self.latest_gateway_req_ttl,
+                "attacker_icmp": 0,
+                "spoofed_arp": self.spoofed_arp_count,
+            }
+            self._add_event(
+                self.baseline["time"],
+                f"일반 LAN 정상 ARP 기준 확보 · 게이트웨이 {gw_ip} → {gw_mac}",
+                ref=self.latest_client_reply_ref,
+                frame=frame,
+            )
+            return
         if not (gw_mac and cl_mac and cur_cl_gw == gw_mac and cur_gw_cl == cl_mac):
             return
         if self.latest_client_reply_ttl is None:
@@ -660,26 +906,64 @@ class ArpEvidence:
         cl_ip = (self.devices.get("client") or {}).get("ip", "192.0.2.2")
         srv_ip = (self.devices.get("server") or {}).get("ip", "198.51.100.2")
 
-        if packet.get("arp_op") == 2 and packet.get("arp_src_ip") and packet.get("arp_src_mac"):
+        if packet.get("arp_op") == 1 and packet.get("arp_dst_ip"):
+            self._recent_arp_requests.append({
+                "time": packet["time"],
+                "psrc": packet.get("arp_src_ip", ""),
+                "pdst": packet.get("arp_dst_ip", ""),
+            })
+        elif packet.get("arp_op") == 2 and packet.get("arp_src_ip") and packet.get("arp_src_mac"):
             ip = packet["arp_src_ip"]
             mac = packet["arp_src_mac"]
+            dst_ip = packet.get("arp_dst_ip", "")
+            matched_req = any(
+                0 <= packet["time"] - r["time"] <= 5000
+                and r["pdst"] == ip
+                and (not r["psrc"] or r["psrc"] == "0.0.0.0" or r["psrc"] == dst_ip)
+                for r in reversed(self._recent_arp_requests)
+            )
+            unsolicited = not matched_req
+            if unsolicited:
+                self.unsolicited_arp_count += 1
+            eth_src = packet.get("src", "")
+            if eth_src and mac and eth_src != mac:
+                self.mac_mismatch_count += 1
+
             mapping = self.ip_macs.setdefault(ip, {})
-            entry = mapping.get(mac, {"mac": mac, "first": packet["time"], "count": 0})
+            entry = mapping.get(mac, {"mac": mac, "first": packet["time"], "count": 0, "unsolicited": 0})
             entry["last"] = packet["time"]
             entry["count"] += 1
+            if unsolicited:
+                entry["unsolicited"] = entry.get("unsolicited", 0) + 1
             entry["ref"] = packet["id"]
             mapping[mac] = entry
-            if ip in expected and mac != expected[ip]:
+
+            self._mac_ips.setdefault(mac, set()).add(ip)
+
+            is_known_spoof = ip in expected and mac != expected[ip]
+            is_conflict_spoof = (not is_known_spoof) and len(mapping) >= 2 and (
+                mac != min(mapping.values(), key=lambda item: item["first"])["mac"]
+            )
+            if is_known_spoof or is_conflict_spoof:
                 self.spoofed_arp_count += 1
                 self.last_spoofed_ref = packet["id"]
+                if self.defense["static_arp_enabled"] and packet["time"] >= self.defense["static_arp_at"]:
+                    self.defense["post_static_spoofed_arp"] += 1
+                if self.defense["dai_enabled"] and packet["time"] >= self.defense["dai_at"]:
+                    if packet["source"] == "attacker":
+                        self.defense["post_dai_attacker_spoofed_arp"] += 1
+                    elif packet["source"] in ("client", "gateway"):
+                        self.defense["post_dai_client_spoofed_arp"] += 1
                 if not self._state_flags["spoof_seen"]:
                     self._state_flags["spoof_seen"] = True
+                    base_mac = expected.get(ip) or min(mapping.values(), key=lambda item: item["first"])["mac"]
                     self._add_event(
                         packet["time"],
-                        f"위조 ARP Reply 관측 · {ip} → {mac} (기준 {expected[ip]})",
+                        f"위조 ARP Reply 관측 · {ip} → {mac} (기준 {base_mac})",
                         ref=packet["id"],
                         frame=packet,
                     )
+                self._check_defense_verification(timestamp=packet["time"], ref=packet["id"], frame=packet)
 
         if packet.get("icmp_type") in (0, 8):
             if packet["source"] == "client" and packet["icmp_type"] == 0 and packet.get("ip_src") == srv_ip and packet.get("ip_dst") == cl_ip:
@@ -689,7 +973,7 @@ class ArpEvidence:
                     self.latest_client_reply_ref = packet["id"]
                     self.latest_client_reply_at = packet["time"]
                     self._maybe_baseline(packet["time"], frame=packet)
-                    if self.baseline:
+                    if self.baseline and self.baseline.get("client_reply_ttl") is not None:
                         base_ttl = self.baseline["client_reply_ttl"]
                         if ttl < base_ttl and not self._state_flags["ttl_dropped"]:
                             self._state_flags["ttl_dropped"] = True
@@ -707,6 +991,7 @@ class ArpEvidence:
                                 ref=packet["id"],
                                 frame=packet,
                             )
+                    self._check_defense_verification(timestamp=packet["time"], ref=packet["id"], frame=packet)
             elif packet["source"] == "gateway" and packet["icmp_type"] == 8 and packet.get("ip_src") == cl_ip and packet.get("ip_dst") == srv_ip:
                 ttl = packet.get("ttl")
                 if ttl is not None:
@@ -724,6 +1009,30 @@ class ArpEvidence:
                         ref=packet["id"],
                         frame=packet,
                     )
+            elif self.mode == "lan":
+                ttl = packet.get("ttl")
+                fkey = (packet.get("ip_src", ""), packet.get("ip_dst", ""), packet["icmp_type"])
+                if ttl is not None and fkey[0] and fkey[1]:
+                    prev_max = self._icmp_flow_max_ttl.get(fkey)
+                    if prev_max is None or ttl > prev_max:
+                        self._icmp_flow_max_ttl[fkey] = ttl
+                        if packet["icmp_type"] == 0:
+                            self.latest_client_reply_ttl = ttl
+                            self.latest_client_reply_ref = packet["id"]
+                            self.latest_client_reply_at = packet["time"]
+                    elif 1 <= (prev_max - ttl) <= 4:
+                        self.lan_ttl_dropped = True
+                        self.latest_client_reply_ttl = ttl
+                        self.latest_client_reply_ref = packet["id"]
+                        self.latest_client_reply_at = packet["time"]
+                        if not self._state_flags["ttl_dropped"]:
+                            self._state_flags["ttl_dropped"] = True
+                            self._add_event(
+                                packet["time"],
+                                f"MITM 홉 증가 관측 · {fkey[0]} → {fkey[1]} ICMP TTL {prev_max} → {ttl}",
+                                ref=packet["id"],
+                                frame=packet,
+                            )
 
     def begin_attack(self, timestamp):
         if not self.baseline:
@@ -733,20 +1042,21 @@ class ArpEvidence:
 
     def snapshot(self):
         gw_ip = (self.devices.get("gateway") or {}).get("ip", "192.0.2.1")
-        gw_mac = ((self.devices.get("gateway") or {}).get("mac") or "").lower()
         cl_ip = (self.devices.get("client") or {}).get("ip", "192.0.2.2")
-        cl_mac = ((self.devices.get("client") or {}).get("mac") or "").lower()
         cur_cl_gw = self._neighbor_mac("client", gw_ip)
+        cur_cl_gw_state = self._neighbor_state("client", gw_ip)
         cur_gw_cl = self._neighbor_mac("gateway", cl_ip)
-        client_poisoned = bool(cur_cl_gw and gw_mac and cur_cl_gw != gw_mac)
-        gateway_poisoned = bool(cur_gw_cl and cl_mac and cur_gw_cl != cl_mac)
-        ttl_dropped = bool(
-            self.baseline
-            and self.latest_client_reply_ttl is not None
-            and self.latest_client_reply_ttl < self.baseline["client_reply_ttl"]
-        )
+        cur_gw_cl_state = self._neighbor_state("gateway", cl_ip)
+        client_poisoned, gateway_poisoned, ttl_dropped = self._poison_and_ttl_status()
+        conflict_ips = sorted(ip for ip, entries in self.ip_macs.items() if len(entries) >= 2)
+        multi_ip_macs = [
+            {"mac": mac, "ips": sorted(ips)}
+            for mac, ips in sorted(self._mac_ips.items())
+            if len(ips) >= 2
+        ]
         return {
             "kind": "arp",
+            "mode": self.mode,
             "devices": deepcopy(self.devices),
             "neighbors": deepcopy(self.neighbors),
             "baseline": deepcopy(self.baseline),
@@ -757,7 +1067,11 @@ class ArpEvidence:
             "events": list(self.events),
             "reference_frames": list(self.event_frames.values()),
             "ip_macs": {ip: list(entries.values()) for ip, entries in self.ip_macs.items()},
+            "conflict_ips": conflict_ips,
+            "multi_ip_macs": multi_ip_macs,
             "spoofed_arp_count": self.spoofed_arp_count,
+            "unsolicited_arp_count": self.unsolicited_arp_count,
+            "mac_mismatch_count": self.mac_mismatch_count,
             "attacker_icmp_count": self.attacker_icmp_count,
             "latest_client_reply_ttl": self.latest_client_reply_ttl,
             "latest_client_reply_ref": self.latest_client_reply_ref,
@@ -768,10 +1082,13 @@ class ArpEvidence:
             "last_attacker_icmp_ref": self.last_attacker_icmp_ref,
             "last_attacker_icmp_at": self.last_attacker_icmp_at,
             "client_gw_mac": cur_cl_gw,
+            "client_gw_state": cur_cl_gw_state,
             "gateway_client_mac": cur_gw_cl,
+            "gateway_client_state": cur_gw_cl_state,
             "client_poisoned": client_poisoned,
             "gateway_poisoned": gateway_poisoned,
             "ttl_dropped": ttl_dropped,
+            "defense": deepcopy(self.defense),
             "visible_frame_limit": self.frames.maxlen,
         }
 
@@ -816,12 +1133,149 @@ class KarmaEvidence:
         self._announced_lured = set()
         self._announced_dhcp = set()
 
+        # Client-side KARMA defense policy & packet-verified telemetry
+        victim_dev = (self.devices.get("victim") or {}) if isinstance(self.devices, dict) else {}
+        perm_mac = (victim_dev.get("permanent_mac") or victim_dev.get("mac") or "").lower()
+        curr_mac = (victim_dev.get("mac") or perm_mac or "").lower()
+        self.defense = {
+            "auto_join_disabled": False,
+            "mac_randomization": False,
+            "auto_join_enabled_at": None,
+            "mac_rand_enabled_at": None,
+            "permanent_victim_mac": perm_mac,
+            "current_victim_mac": curr_mac,
+        }
+        self._baseline_client_mac = ""
+        self.wildcard_probe_count = 0
+        self.post_defense_wildcard_probes = 0
+        self.post_defense_pnl_probes = 0
+        self.post_defense_lured = 0
+        self.auto_join_verified = False
+        self.auto_join_verified_ref = None
+        self._announced_auto_join_verified = False
+        self.post_defense_probe_macs = []
+        self.post_defense_laa_macs = []
+        self.post_defense_permanent_mac_probes = 0
+        self.mac_rand_verified = False
+        self.mac_rand_verified_ref = None
+        self._announced_mac_rand_verified = False
+
     @staticmethod
     def _is_unicast(mac):
         try:
             return len(mac) == 17 and not (int(mac[:2], 16) & 1)
         except ValueError:
             return False
+
+    @staticmethod
+    def _is_laa_mac(mac):
+        try:
+            first = int(mac[:2], 16)
+            return len(mac) == 17 and bool(first & 0x02) and not bool(first & 0x01)
+        except ValueError:
+            return False
+
+    def set_defense(self, *, auto_join_disabled=None, mac_randomization=None,
+                    permanent_victim_mac=None, current_victim_mac=None, timestamp=None):
+        """Update KARMA client defense settings and reset post-defense packet verification windows."""
+        prev_auto = bool(self.defense["auto_join_disabled"])
+        prev_rand = bool(self.defense["mac_randomization"])
+
+        if permanent_victim_mac:
+            self.defense["permanent_victim_mac"] = permanent_victim_mac.lower()
+        if current_victim_mac:
+            self.defense["current_victim_mac"] = current_victim_mac.lower()
+        if auto_join_disabled is not None:
+            self.defense["auto_join_disabled"] = bool(auto_join_disabled)
+        if mac_randomization is not None:
+            self.defense["mac_randomization"] = bool(mac_randomization)
+
+        ts = int(
+            timestamp
+            if timestamp is not None
+            else (max((s.get("last", 0) for s in self.sources.values()), default=0) or self.started)
+        )
+
+        if self.defense["auto_join_disabled"] and not prev_auto:
+            self.defense["auto_join_enabled_at"] = ts
+            self.post_defense_wildcard_probes = 0
+            self.post_defense_pnl_probes = 0
+            self.post_defense_lured = 0
+            self.auto_join_verified = False
+            self.auto_join_verified_ref = None
+            self._announced_auto_join_verified = False
+            self._add_event(
+                ts,
+                "방어 적용 · Open Wi-Fi 자동 연결 해제 (PNL Directed Probe 중단 · Wildcard 탐색 전환)",
+            )
+        elif not self.defense["auto_join_disabled"] and prev_auto:
+            self.defense["auto_join_enabled_at"] = None
+            self.auto_join_verified = False
+            self.auto_join_verified_ref = None
+            self._announced_auto_join_verified = False
+            self._add_event(
+                ts,
+                "방어 해제 · Open Wi-Fi 자동 연결 허용 (PNL Directed Probe 재개)",
+            )
+
+        if self.defense["mac_randomization"] and not prev_rand:
+            self.defense["mac_rand_enabled_at"] = ts
+            self.post_defense_probe_macs = []
+            self.post_defense_laa_macs = []
+            self.post_defense_permanent_mac_probes = 0
+            self.mac_rand_verified = False
+            self.mac_rand_verified_ref = None
+            self._announced_mac_rand_verified = False
+            self._add_event(
+                ts,
+                "방어 적용 · 단말 MAC 랜덤화 활성 (preassoc_mac_addr=1 · 임시 LAA MAC 탐색)",
+            )
+        elif not self.defense["mac_randomization"] and prev_rand:
+            self.defense["mac_rand_enabled_at"] = None
+            self.mac_rand_verified = False
+            self.mac_rand_verified_ref = None
+            self._announced_mac_rand_verified = False
+            self._add_event(
+                ts,
+                "방어 해제 · 단말 MAC 랜덤화 해제 (고정 MAC 복원)",
+            )
+
+    def _effective_permanent_mac(self):
+        dev_mac = ""
+        if isinstance(self.devices, dict):
+            v = self.devices.get("victim") or {}
+            dev_mac = (v.get("permanent_mac") or v.get("mac") or "").lower()
+        return (self.defense.get("permanent_victim_mac") or dev_mac or self._baseline_client_mac or "").lower()
+
+    def _check_mac_randomization(self, p, client):
+        if not self.defense["mac_randomization"]:
+            return
+        since = self.defense.get("mac_rand_enabled_at")
+        if since is None or p["time"] < since:
+            return
+        if client not in self.post_defense_probe_macs and len(self.post_defense_probe_macs) < 32:
+            self.post_defense_probe_macs.append(client)
+        perm = self._effective_permanent_mac()
+        if perm and client == perm:
+            self.post_defense_permanent_mac_probes += 1
+            self.mac_rand_verified = False
+            return
+        if self._is_laa_mac(client):
+            if client not in self.post_defense_laa_macs and len(self.post_defense_laa_macs) < 32:
+                self.post_defense_laa_macs.append(client)
+            if self.post_defense_permanent_mac_probes == 0:
+                self.mac_rand_verified = True
+                if self.mac_rand_verified_ref is None:
+                    self.mac_rand_verified_ref = p["id"]
+                if not self._announced_mac_rand_verified:
+                    self._announced_mac_rand_verified = True
+                    perm_note = f" · 고정 MAC({perm}) 미노출" if perm else ""
+                    self._add_event(
+                        p["time"],
+                        f"방어 검증 · MAC 랜덤화 확인 (임시 LAA MAC {client} 관측{perm_note})",
+                        ref=p["id"],
+                        frame=p,
+                    )
 
     def _add_event(self, timestamp, text, ref=None, frame=None):
         if ref and any(e.get("ref") == ref and e.get("text") == text for e in self.events):
@@ -882,7 +1336,11 @@ class KarmaEvidence:
         reason = (
             f"정상 PNL 탐색 기준 자동 확보 · Directed Probe ({', '.join(exposed[:3])}) · 응답 KARMA AP 없음"
             if exposed
-            else "정상 무선 캡처 기준 자동 확보 · Directed Probe 관측 대기"
+            else (
+                "정상 수동 탐색 기준 자동 확보 · Open 자동 연결 해제(PNL 미노출) · 응답 KARMA AP 없음"
+                if self.defense["auto_join_disabled"]
+                else "정상 무선 캡처 기준 자동 확보 · Directed Probe 관측 대기"
+            )
         )
         self._add_event(packet["time"], reason, ref=packet["id"], frame=packet)
 
@@ -942,13 +1400,42 @@ class KarmaEvidence:
         }
 
     def _record_probe_req(self, p, ssid):
-        if not ssid:
-            return
         client = p.get("tx") or p.get("src") or ""
         if not self._is_unicast(client):
             return
+        if not ssid:
+            # Wildcard Probe Request (no PNL SSID disclosed)
+            self.wildcard_probe_count += 1
+            self._check_mac_randomization(p, client)
+            if self.defense["auto_join_disabled"]:
+                since = self.defense.get("auto_join_enabled_at")
+                if since is not None and p["time"] >= since:
+                    self.post_defense_wildcard_probes += 1
+                    if self.post_defense_pnl_probes == 0 and self.post_defense_lured == 0:
+                        self.auto_join_verified = True
+                        if self.auto_join_verified_ref is None:
+                            self.auto_join_verified_ref = p["id"]
+                        if not self._announced_auto_join_verified:
+                            self._announced_auto_join_verified = True
+                            self._add_event(
+                                p["time"],
+                                f"방어 검증 · Open 자동 연결 해제 확인 ({client} · Wildcard 탐색 전환 · PNL 미노출)",
+                                ref=p["id"],
+                                frame=p,
+                            )
+                self._maybe_baseline(p, from_directed_probe=True)
+            return
+
         is_test = ssid.startswith(KARMA_PROBE_TEST_PREFIX)
         if not is_test:
+            if not self._baseline_client_mac and not self.defense["mac_randomization"]:
+                self._baseline_client_mac = client
+            self._check_mac_randomization(p, client)
+            if self.defense["auto_join_disabled"]:
+                since = self.defense.get("auto_join_enabled_at")
+                if since is not None and p["time"] >= since:
+                    self.post_defense_pnl_probes += 1
+                    self.auto_join_verified = False
             if client not in self.directed_probes and len(self.directed_probes) < 256:
                 self.directed_probes[client] = {
                     "mac": client, "ssids": [], "count": 0,
@@ -1172,6 +1659,11 @@ class KarmaEvidence:
                 c["associated_bssid"] = bssid
                 c["assoc_ref"] = p["id"]
                 c["assoc_at"] = p["time"]
+                if self.defense["auto_join_disabled"]:
+                    since = self.defense.get("auto_join_enabled_at")
+                    if since is not None and p["time"] >= since:
+                        self.post_defense_lured += 1
+                        self.auto_join_verified = False
                 key = (mac, bssid)
                 if key not in self._announced_lured:
                     self._announced_lured.add(key)
@@ -1200,6 +1692,11 @@ class KarmaEvidence:
             c["dhcp_ref"] = p["id"]
             c["dhcp_at"] = p["time"]
             c["last"] = p["time"]
+            if self.defense["auto_join_disabled"]:
+                since = self.defense.get("auto_join_enabled_at")
+                if since is not None and p["time"] >= since:
+                    self.post_defense_lured += 1
+                    self.auto_join_verified = False
             key = (dhcp_mac, ip_addr)
             if key not in self._announced_dhcp:
                 self._announced_dhcp.add(key)
@@ -1298,12 +1795,33 @@ class KarmaEvidence:
         controlled_list = list(self.controlled_probes.values())
         controlled_responded = sum(1 for item in controlled_list if item["responses"])
         unadvertised_total = sum(len(r["unadvertised_ssids"]) for r in self.responders.values())
+        perm_mac = self._effective_permanent_mac()
+        defense_snap = {
+            "auto_join_disabled": bool(self.defense["auto_join_disabled"]),
+            "mac_randomization": bool(self.defense["mac_randomization"]),
+            "auto_join_enabled_at": self.defense["auto_join_enabled_at"],
+            "mac_rand_enabled_at": self.defense["mac_rand_enabled_at"],
+            "permanent_victim_mac": perm_mac,
+            "current_victim_mac": (self.defense.get("current_victim_mac") or perm_mac),
+            "wildcard_probe_count": self.wildcard_probe_count,
+            "post_defense_wildcard_probes": self.post_defense_wildcard_probes,
+            "post_defense_pnl_probes": self.post_defense_pnl_probes,
+            "post_defense_lured": self.post_defense_lured,
+            "auto_join_verified": bool(self.defense["auto_join_disabled"] and self.auto_join_verified),
+            "auto_join_verified_ref": self.auto_join_verified_ref if self.defense["auto_join_disabled"] else None,
+            "post_defense_probe_macs": list(self.post_defense_probe_macs),
+            "post_defense_laa_macs": list(self.post_defense_laa_macs),
+            "post_defense_permanent_mac_probes": self.post_defense_permanent_mac_probes,
+            "mac_rand_verified": bool(self.defense["mac_randomization"] and self.mac_rand_verified),
+            "mac_rand_verified_ref": self.mac_rand_verified_ref if self.defense["mac_randomization"] else None,
+        }
 
         return {
             "kind": "karma",
             "devices": deepcopy(self.devices),
             "baseline": deepcopy(self.baseline),
             "attack_at": self.attack_at,
+            "defense": defense_snap,
             "exposed_ssids": exposed,
             "directed_probes": list(deepcopy(self.directed_probes).values()),
             "responders": responders_out,

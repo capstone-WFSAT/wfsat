@@ -1366,7 +1366,7 @@
     function renderEvilPractice() {
       const evilSession = state.scenarioId === "arp-spoofing" ? null : practiceSession;
       evilPractice.render(document, evilSession, practiceEnabled, practiceBusy);
-      arpPractice?.render(document, practiceSession, practiceEnabled, practiceBusy);
+      arpPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       beaconPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       karmaPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       wpsPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
@@ -1766,9 +1766,11 @@
       "bash evil_twin/et_sniffing_attack.sh", "python3 detector/et_detector.py",
       "bash beacon_flood/et_beacon_flood.sh", "bash beacon_flood/et_capture.sh",
       "bash karma/et_karma_attack.sh", "bash wps/et_wps_attack.sh",
-      "session start", "session attack", "session probe-test", "session pin-test", "session lock-wps",
+      "session start", "session attack", "session probe-test", "session defend-autojoin", "session defend-macrand",
+      "session pin-test", "session lock-wps",
       "session defend-pmf", "session defend-wpa3", "session block-open",
       "session defend-allowlist", "session defend-ratelimit", "session defend-channel",
+      "session defend-static", "session defend-dai",
       "session stop-attack", "session stop"
     ];
     const ranStepsByScenario = new Map();
@@ -1895,10 +1897,14 @@
       practiceBusy = running;
       const evilSession = state.scenarioId === "arp-spoofing" ? null : practiceSession;
       evilPractice.render(document, evilSession, practiceEnabled, practiceBusy);
-      arpPractice?.render(document, practiceSession, practiceEnabled, practiceBusy);
+      arpPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       beaconPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       karmaPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
       wpsPractice?.render(document, practiceSession, lastLiveDetections, practiceEnabled, practiceBusy);
+      const arpAnalyzeBtn = $("arpAnalyzeBtn");
+      if (arpAnalyzeBtn) {
+        arpAnalyzeBtn.disabled = practiceBusy || !practiceEnabled || !!commandInfo?.report_only;
+      }
       const beaconAnalyzeBtn = $("beaconAnalyzeBtn");
       if (beaconAnalyzeBtn) {
         beaconAnalyzeBtn.disabled = practiceBusy || !practiceEnabled || !!commandInfo?.report_only;
@@ -1913,6 +1919,10 @@
       }
     }
     document.addEventListener("wfsat:practicestate", updateNormalApControls);
+    $("arpAnalyzeBtn")?.addEventListener("click", () => {
+      if ($("arpAnalyzeBtn").disabled) return;
+      runCommand("detect");
+    });
     $("beaconAnalyzeBtn")?.addEventListener("click", () => {
       if ($("beaconAnalyzeBtn").disabled) return;
       runCommand("detect");
@@ -1928,9 +1938,9 @@
     for (const [id, action] of [
       ["evilApReset", "stop"],
       ["evilStartBtn", "start"], ["evilAttackBtn", "attack"], ["evilPmfBtn", "defend-pmf"], ["evilWpa3Btn", "defend-wpa3"], ["evilBlockOpenBtn", "block-open"], ["evilStopAttackBtn", "stop-attack"], ["evilStopBtn", "stop"],
-      ["arpStartBtn", "start"], ["arpAttackBtn", "attack"], ["arpStopAttackBtn", "stop-attack"], ["arpStopBtn", "stop"],
+      ["arpStartBtn", "start"], ["arpAttackBtn", "attack"], ["arpStaticBtn", "defend-static"], ["arpDaiBtn", "defend-dai"], ["arpStopAttackBtn", "stop-attack"], ["arpStopBtn", "stop"],
       ["beaconStartBtn", "start"], ["beaconAttackBtn", "attack"], ["beaconAllowlistBtn", "defend-allowlist"], ["beaconRatelimitBtn", "defend-ratelimit"], ["beaconChannelBtn", "defend-channel"], ["beaconStopAttackBtn", "stop-attack"], ["beaconStopBtn", "stop"],
-      ["karmaStartBtn", "start"], ["karmaAttackBtn", "attack"], ["karmaProbeTestBtn", "probe-test"], ["karmaStopAttackBtn", "stop-attack"], ["karmaStopBtn", "stop"],
+      ["karmaStartBtn", "start"], ["karmaAttackBtn", "attack"], ["karmaProbeTestBtn", "probe-test"], ["karmaAutojoinBtn", "defend-autojoin"], ["karmaMacRandBtn", "defend-macrand"], ["karmaStopAttackBtn", "stop-attack"], ["karmaStopBtn", "stop"],
       ["wpsStartBtn", "start"], ["wpsAttackBtn", "attack"], ["wpsPinTestBtn", "pin-test"], ["wpsLockBtn", "lock-wps"], ["wpsStopAttackBtn", "stop-attack"], ["wpsStopBtn", "stop"],
       ["practiceStart", "start"], ["practiceStop", "stop"]
     ]) {
@@ -2096,7 +2106,7 @@
       }
     ];
 
-    // ── 트랙 3: ARP Spoofing (격리 가상망) ────────────────
+    // ── 트랙 3: ARP Spoofing (격리 가상망 · 정적 ARP / DAI 방어) ──
     const STEPS_ARP = [
       {
         key: "start", stage: "setup", name: "가상망 준비",
@@ -2115,22 +2125,38 @@
         done: () => !!(practiceSession?.scenario === "arp-spoofing" && (practiceSession?.evidence?.attack_at || practiceSession?.evidence?.spoofed_arp_count > 0))
       },
       {
-        key: "observe", stage: "detect", name: "MITM 관측·복구",
-        title: "③ 오염·TTL 감소 확인 후 공격 중지",
-        desc: "단말/게이트웨이 ARP 테이블이 atk0 MAC으로 바뀌고 TTL이 63 → 62로 줄어드는 것을 확인한 뒤, 공격만 중지해 정상 ARP 복구 과정을 관찰하세요.",
-        actions: [{ cmd: "session stop-attack", desc: "공격만 중지 · 정상 ARP 복구 관측" }],
-        status: () => "실시간 표와 프레임 목록에서 ARP 오염과 atk0 가로채기를 확인하세요.",
+        key: "defend", stage: "defense", name: "방어 검증",
+        title: "③ 정적 ARP(PERMANENT) 또는 브리지 DAI 방어 검증",
+        desc: "단말·게이트웨이 정적 ARP(session defend-static)나 브리지 ARP 필터링(session defend-dai)을 적용해 위조 ARP 오염과 MITM(TTL 감소)을 실시간으로 차단하고, 오프라인 S7 PCAP 분석(detect)도 확인해 보세요.",
+        actions: [
+          { cmd: "session defend-static", desc: "정적 ARP (ip neigh PERMANENT) 적용/해제" },
+          { cmd: "session defend-dai", desc: "브리지 DAI (br-lan ARP 필터) 적용/해제" },
+          { cmd: "session stop-attack", desc: "공격만 중지 · 정상 ARP 복구 관측" },
+          { cmd: "detect", desc: "최신 세션 PCAP S7 오프라인 탐지 분석" }
+        ],
+        status: () => {
+          const def = practiceSession?.scenario === "arp-spoofing" ? practiceSession?.evidence?.defense : null;
+          if (def?.static_arp_verified && def?.dai_verified) return "정적 ARP와 브리지 DAI 방어가 모두 패킷·커널 카운터로 검증되었습니다.";
+          if (def?.static_arp_verified) return "정적 ARP(PERMANENT) 적용으로 위조 ARP 무시 및 TTL 63 유지가 검증되었습니다.";
+          if (def?.dai_verified) return `브리지 DAI(${def.dai_backend || "bridge"}) 필터가 위조 ARP ${def.dai_dropped_packets || 0}건을 차단한 것이 확인되었습니다.`;
+          return "session defend-static / session defend-dai 로 스푸핑 차단을 체험하거나 session stop-attack 으로 복구를 확인하세요.";
+        },
         done: () => {
           const ev = practiceSession?.scenario === "arp-spoofing" ? practiceSession?.evidence : null;
+          const def = ev?.defense;
+          if (def && (def.static_arp_verified || def.dai_verified)) return true;
           return !!(ev && (ev.attack_at || ev.spoofed_arp_count > 0) && !ev.client_poisoned && !ev.gateway_poisoned && !ev.ttl_dropped);
         }
       },
       {
         key: "cleanup", stage: "defense", name: "전체 종료",
-        title: "④ 가상망 전체 종료 및 정리",
-        desc: "복구 확인을 마치면 세션을 종료해 4개 네임스페이스를 정리합니다. 원본 PCAP 파일은 세션 폴더에 보존됩니다.",
-        actions: [{ cmd: "session stop", desc: "가상망·캡처 전체 종료" }],
-        status: () => "정상 매핑 복구가 확인되었습니다. session stop 으로 정리하세요.",
+        title: "④ 가상망 전체 종료 및 S7 자동 분석",
+        desc: "방어·복구 확인을 마치면 세션을 종료해 4개 네임스페이스를 정리합니다. 종료 시 gateway.pcapng S7 오프라인 분석이 자동 수행되고 원본 PCAP은 보존됩니다.",
+        actions: [
+          { cmd: "session stop-attack", desc: "공격만 중지 (캡처 유지)" },
+          { cmd: "session stop", desc: "가상망·캡처 전체 종료 · S7 자동 분석" }
+        ],
+        status: () => "방어 또는 정상 매핑 복구가 확인되었습니다. session stop 으로 정리하세요.",
         done: () => false
       }
     ];
@@ -2165,19 +2191,37 @@
         done: () => !!(practiceSession?.scenario === "karma" && practiceSession?.evidence?.controlled_responded > 0)
       },
       {
-        key: "stop_attack", stage: "defense", name: "공격 중지·복구",
-        title: "④ 공격만 중지하고 복구 관측",
-        desc: "KARMA AP만 중지하고 무선 캡처는 유지해 새 Probe Request에 더 이상 거짓 응답이 오지 않는지 확인합니다.",
-        actions: [{ cmd: "session stop-attack", desc: "KARMA AP만 중지 (캡처 유지)" }, { cmd: "detect", desc: "최신 세션 PCAP S5 오프라인 분석" }],
-        status: () => practiceSession?.attack_status === "stopped" ? "공격이 중지되었습니다. 전체 종료로 장치를 복원하세요." : "session stop-attack 으로 공격만 중지해 복구를 확인하세요.",
-        done: () => !!(practiceSession?.scenario === "karma" && practiceSession?.evidence?.attack_at && practiceSession?.attack_status === "stopped")
+        key: "defend", stage: "defense", name: "단말 방어 검증",
+        title: "④ Open 자동 연결 해제 · MAC 랜덤화 방어 검증",
+        desc: "가상 단말의 Open Wi-Fi 자동 연결을 해제(session defend-autojoin)해 PNL Directed Probe와 KARMA 유인을 차단하고, MAC 랜덤화(session defend-macrand)로 고정 MAC 대신 임시 LAA 주소가 송출되는지 실제 패킷으로 검증하세요.",
+        actions: [
+          { cmd: "session defend-autojoin", desc: "Open Wi-Fi 자동 연결 해제 / PNL 중단 토글" },
+          { cmd: "session defend-macrand", desc: "단말 MAC 랜덤화(preassoc_mac_addr=1) 토글" },
+          { cmd: "session stop-attack", desc: "KARMA AP만 중지 (캡처 유지)" },
+          { cmd: "detect", desc: "최신 세션 PCAP S5 오프라인 분석" }
+        ],
+        status: () => {
+          const def = practiceSession?.scenario === "karma" ? practiceSession?.evidence?.defense : null;
+          if (def?.auto_join_verified && def?.mac_rand_verified) return "Open 자동 연결 해제(PNL 미노출·유인 차단) 및 MAC 랜덤화(임시 LAA MAC) 모두 패킷으로 검증되었습니다.";
+          if (def?.auto_join_verified) return "Open 자동 연결 해제(Wildcard 탐색·PNL 미노출)가 패킷으로 검증되었습니다. MAC 랜덤화도 함께 검증해 보세요.";
+          if (def?.mac_rand_verified) return `단말 MAC 랜덤화가 패킷으로 검증되었습니다 (임시 LAA ${(def.post_defense_laa_macs || []).slice(-1)[0] || ""}).`;
+          if (def?.auto_join_disabled || def?.mac_randomization) return "단말 방어가 적용되었습니다. 새 Probe Request 패킷으로 방어 효과를 검증 중입니다.";
+          return "session defend-autojoin / session defend-macrand 로 단말 방어를 적용해 보세요.";
+        },
+        done: () => {
+          const def = practiceSession?.scenario === "karma" ? practiceSession?.evidence?.defense : null;
+          return !!(def && (def.auto_join_verified || def.mac_rand_verified));
+        }
       },
       {
-        key: "cleanup", stage: "defense", name: "전체 종료",
-        title: "⑤ 세션 전체 종료 및 S5 자동 분석",
-        desc: "모든 프로세스와 가상 랩/어댑터를 복원하고 radio.pcapng에 대해 자동으로 S5 오프라인 분석을 완료합니다.",
-        actions: [{ cmd: "session stop", desc: "전체 종료 · 최종 S5 분석 · 장치 복원" }],
-        status: () => "session stop 으로 정리한 뒤 보존된 PCAP과 S5 분석 결과를 확인하세요.",
+        key: "stop_attack", stage: "defense", name: "공격 중지·종료",
+        title: "⑤ 공격 중지 및 세션 전체 종료 · S5 자동 분석",
+        desc: "방어 검증을 마쳤다면 공격을 중지하고 session stop으로 모든 프로세스와 가상 랩/어댑터를 복원합니다. 종료 시 radio.pcapng에 대해 자동으로 S5 오프라인 분석을 완료합니다.",
+        actions: [
+          { cmd: "session stop-attack", desc: "KARMA AP만 중지 (캡처 유지)" },
+          { cmd: "session stop", desc: "전체 종료 · 최종 S5 분석 · 장치 복원" }
+        ],
+        status: () => practiceSession?.attack_status === "stopped" ? "공격이 중지되었습니다. session stop 으로 장치를 복원하세요." : "session stop-attack 또는 session stop 으로 정리하세요.",
         done: () => false
       }
     ];
