@@ -23,20 +23,21 @@
 ```bash
 bash et_check_deps.sh --check-only   # 누락 도구 점검만
 sudo bash et_check_deps.sh           # 누락 도구 자동 설치
-pip install -r requirements.txt      # 오프라인 탐지기(detector)용 패키지
+sudo apt install -y python3-scapy    # 오프라인 탐지기(detector)용 패키지 (또는 가상환경에서 pip install -r requirements.txt)
 ```
 
 ### 2. 대시보드 브리지 실행
 프로젝트 루트(`wfsat/`)에서 실행한 뒤 브라우저로 `http://127.0.0.1:5000/`에 접속합니다.
 
 ```bash
-# 기본 실행 (로컬 127.0.0.1:5000)
-sudo python3 bridge.py
+# 권장: Kali 데스크톱에서 실행 (실습 세션 전용 새 터미널 창 + AP 정보 창 지원)
+sudo -E python3 bridge.py
 
-# Evil Twin AP 정보 창(xterm)까지 표시할 때
-sudo --preserve-env=DISPLAY,XAUTHORITY python3 bridge.py
+# SSH/헤드리스 환경 (새 GUI 터미널 창 없이 실행)
+sudo WFSAT_SESSION_CONSOLE=0 python3 bridge.py
 ```
 
+- `sudo -E`는 현재 데스크톱 세션의 `DISPLAY`/`XAUTHORITY` 등 환경변수를 유지해 `session start` 시 전용 콘솔 창이 정상적으로 열리게 합니다.
 - 원격 기기에서 안전하게 열람할 때는 [보안 및 원격 접속 가이드](docs/security-and-remote.md)를 따릅니다.
 - 세션별 장치 배정·초기화·PCAP 보존 규칙은 [실습 세션 운영 가이드](docs/practice-guide.md)를 참고하세요.
 
@@ -48,8 +49,8 @@ sudo --preserve-env=DISPLAY,XAUTHORITY python3 bridge.py
 
 | 공격 | 폴더 문서 | 계층 / 핵심 도구 | 필요 환경 |
 | --- | --- | --- | --- |
-| **Evil Twin** | [`evil_twin/README.md`](evil_twin/README.md) | Rogue AP · `hostapd`, `dnsmasq`, `aireplay-ng` | 무선 어댑터 3개 + 인터넷 업링크 |
-| **Beacon Flood** | [`beacon_flood/README.md`](beacon_flood/README.md) | 802.11 관리 프레임 DoS · `mdk4`/`mdk3` | 무선 어댑터 1~2개 |
+| **Evil Twin** | [`evil_twin/README.md`](evil_twin/README.md) | Rogue AP · `hostapd`, `dnsmasq`, `aireplay-ng`, `mac80211_hwsim` | 가상 랩 자동 지원 (또는 무선 어댑터 3개 + 인터넷 업링크) |
+| **Beacon Flood** | [`beacon_flood/README.md`](beacon_flood/README.md) | 802.11 관리 프레임 DoS · `mdk4`/`mdk3`, `mac80211_hwsim` | 가상 랩 자동 지원 (또는 무선 어댑터 1~2개) |
 | **KARMA** | [`karma/README.md`](karma/README.md) | Probe Response 위장 · `airbase-ng -P`, `dnsmasq`, `mac80211_hwsim` | 가상 랩 자동 지원 (또는 무선 어댑터 2개) |
 | **ARP 스푸핑** | [`arp_spoofing/README.md`](arp_spoofing/README.md) | LAN L2/L3 MITM · `arpspoof`, `ip netns` | Kali VM 단독 (격리 가상망 내장, 무선 어댑터 불필요) |
 | **WPS 공격** | [`wps/README.md`](wps/README.md) | WPS PIN / Pixie Dust · `hostapd`, `reaver`, `wash`, `pixiewps`, `mac80211_hwsim` | 가상 WPS AP 자동 지원 (또는 무선 어댑터 2개) |
@@ -75,7 +76,7 @@ python3 detector/et_detector.py capture.pcap --scenario wps
 
 | 명령 / 별칭 | 설명 |
 | --- | --- |
-| `session start` / `attack` / `probe-test` / `pin-test` / `lock-wps` / `stop-attack` / `stop` | 패킷 기반 실습 세션 시작 · 공격 실행 · KARMA 통제 Probe · WPS 유효 PIN 검증/잠금 · 공격만 중지 · 전체 종료 |
+| `session start` / `attack` / `defend-*` / `probe-test` / `pin-test` / `lock-wps` / `stop-attack` / `stop` | 패킷 기반 실습 세션 시작 · 공격 실행 · 시나리오별 방어 토글(PMF/WPA3/로밍차단/허용목록/Rate-Limit/채널전환/정적ARP/DAI 등) · 검증 · 중지 · 전체 종료 |
 | `help` (`help evil` · `help beacon` · `help karma` · `help arp` · `help wps`) | 현재 시나리오 단계별 실행 안내 |
 | `deps` · `iface` · `wifi` · `config` | 의존성 점검 · 무선 인터페이스 및 `et_config.conf` 조회 |
 | `ap` · `attack` · `beacon` · `karma` · `arp` · `wps` | 시나리오별 공격 실행 (세션 경로 연동) |
@@ -95,7 +96,7 @@ wfsat/
 ├─ et_check_deps.sh          # 필수 도구 점검/설치 스크립트
 ├─ et_stop.sh                # 실행 중인 공격 프로세스 일괄 중지
 ├─ dashboard_html/           # 프론트엔드 정적 파일 (index.html, app.js, scenarios.js, *-practice.js, styles.css)
-├─ practice/                 # 패킷 기반 실습 세션 엔진 (session.py, control.py, devices.py, packets.py, evil_lab.py, karma_lab.py, arp_network.py)
+├─ practice/                 # 패킷 기반 실습 세션 엔진 (session.py, control.py, console.py, devices.py, packets.py, *_lab.py, arp_network.py)
 ├─ detector/                 # 오프라인 PCAP 탐지 분석기 및 README.md
 ├─ evil_twin/                # Evil Twin 스크립트 및 README.md
 ├─ beacon_flood/             # Beacon Flood 스크립트 및 README.md
@@ -113,4 +114,4 @@ wfsat/
 
 - **Evil Twin에서 가짜 AP가 안 보임**: `xterm` 미설치 시 `sudo apt install -y xterm`으로 설치하거나, SSH 환경에서는 `AIRGEDDON_WINDOWS_HANDLING=tmux`를 사용합니다.
 - **ARP 스푸핑 실습망이 이미 존재한다는 오류**: 이전 실행이 강제 종료되어 `wfsat-*` 네임스페이스가 남았을 때 `sudo python3 -m practice.arp_network --cleanup`으로 정리합니다.
-- **실습 탭이 비어 있거나 연결 오류 표시**: 프로젝트 루트에서 `sudo python3 bridge.py`가 실행 중인지 확인하고, 브라우저를 새로고침(`Ctrl+F5`)하세요.
+- **실습 탭이 비어 있거나 연결 오류 표시**: 프로젝트 루트에서 `sudo -E python3 bridge.py`가 실행 중인지 확인하고, 브라우저를 새로고침(`Ctrl+F5`)하세요.
