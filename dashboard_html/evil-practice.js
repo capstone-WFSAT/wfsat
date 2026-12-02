@@ -288,8 +288,8 @@
     const stats = e.attack_at ? e.post_counts || {} : e.counts || {};
     const rows = [
       ["SSID · 원본 bytes", baseline?.ap?.ssid_raw, normal?.ssid_raw], ["정상 AP BSSID", baseline?.ap?.bssid, normal?.bssid],
-      ["AP 보안 광고 / AKM / Cipher", baseline ? `${baseline.ap.security} / ${baseline.ap.akm_label || baseline.ap.akm || "—"} / ${baseline.ap.cipher ?? "—"}` : null, normal ? `${normal.security} / ${v.akmLabel} / ${normal.cipher ?? "—"}` : null],
-      ["PMF (802.11w) MFPC / MFPR", baseline ? formatPmf(baseline.ap) : null, formatPmf(normal)],
+      ["AP 보안 광고 / AKM / Cipher", baseline?.ap ? `${baseline.ap.security} / ${baseline.ap.akm_label || baseline.ap.akm || "—"} / ${baseline.ap.cipher ?? "—"}` : null, normal ? `${normal.security} / ${v.akmLabel} / ${normal.cipher ?? "—"}` : null],
+      ["PMF (802.11w) MFPC / MFPR", baseline?.ap ? formatPmf(baseline.ap) : null, formatPmf(normal)],
       ["단말 Open 로밍 정책 / 방어 검증", baseline ? (baseline.open_roam_blocked ? "Open 로밍 차단" : "Open 로밍 허용") : null, `${v.openRoamBlocked ? "Open 로밍 차단" : "Open 로밍 허용"}${v.deauthResisted ? " · 비보호 Deauth 차단 확인" : ""}`],
       ["피해자 데이터 BSSID", oldLink?.data ? e.normal_bssid : "데이터 미관측", v.actual || "미확인"],
       ["정상 AP EAPOL 메시지", oldLink?.messages?.join(", "), client?.aps?.[e.normal_bssid]?.messages?.join(", ")],
