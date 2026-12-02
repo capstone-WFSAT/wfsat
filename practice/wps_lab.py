@@ -245,7 +245,7 @@ class WpsVirtualLab:
         state_txt = "WPS 잠금(AP Setup Locked = 1)" if locked else "WPS 잠금 해제(Unlocked)"
         return True, f"{self.essid} → {state_txt} 적용 완료"
 
-    def run_pin_enrollment(self, client_iface, workdir, *, target_bssid, pin):
+    def run_pin_enrollment(self, client_iface, workdir, *, target_bssid, pin, blocking=False):
         """Run a controlled Wi-Fi Alliance WPS registrar/enrollee check via wpa_supplicant + wpa_cli.
 
         Generates genuine 802.11 EAP-WSC M1-M8 / WSC_DONE frames against the isolated virtual AP
@@ -279,7 +279,11 @@ class WpsVirtualLab:
             finally:
                 _stop_proc(proc, timeout=3)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        t = threading.Thread(target=_worker, daemon=not blocking)
+        t.start()
+        if blocking:
+            t.join()
+        return t
 
     def stop_target_ap(self):
         _stop_proc(self._hostapd_proc, timeout=5)
